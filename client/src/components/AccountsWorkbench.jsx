@@ -405,15 +405,6 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
               {deals.filter((d) => d.stage === 'STAGE_04_ACCOUNTS_REJECTED').length} Discrepancies
             </div>
           )}
-          <button
-            type="button"
-            onClick={handleExportAccountsExcel}
-            disabled={exportingExcel || deals.length === 0}
-            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-xs transition disabled:opacity-50 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{exportingExcel ? 'Exporting...' : 'Export Excel'}</span>
-          </button>
         </div>
       </div>
 

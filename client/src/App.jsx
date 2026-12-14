@@ -935,20 +935,6 @@ export default function App() {
                 <div className="text-xs sm:text-sm text-slate-500 font-medium">
                   Showing <strong className="text-slate-900 font-bold font-mono tabular-nums">{isBdmUser ? bdmFilteredDeals.length : deals.length}</strong> {isBdmUser ? 'personal deals' : 'active deals'}
                 </div>
-
-                {isBdmUser && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const safeName = (currentUser?.fullName || 'BDM').replace(/\s+/g, '_');
-                      exportDealsToCsv(bdmFilteredDeals, `${safeName}_Deals_Report.xlsx`);
-                    }}
-                    className="h-9 px-3.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Export Excel</span>
-                  </button>
-                )}
               </div>
             </div>
 

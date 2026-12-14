@@ -4101,15 +4101,17 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
               <span>All Leads</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              disabled={exportCount === 0 || exportingCsv}
-              className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>{exportingCsv ? 'Exporting...' : `Export CSV (${exportCount})`}</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={exportCount === 0 || exportingCsv}
+                className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{exportingCsv ? 'Exporting...' : `Export CSV (${exportCount})`}</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
