@@ -62,7 +62,6 @@ export const LMS_BDMS = [
   'Jayesh Rohit',
   'Neel Boda',
   'Krishna Parmar',
-  'Akash Chauhan',
   'Bhavin Manghani',
   'Mauli Koshti',
   'Vishishta Dixit',
@@ -87,7 +86,6 @@ export const BDM_LEADER_MAP = {
   'Jayesh Rohit': 'Jayesh Rohit',
   'Neel Boda': 'Management',
   'Krishna Parmar': 'Vishishta Dixit',
-  'Akash Chauhan': 'Vishishta Dixit',
   'Bhavin Manghani': 'Management',
   'Mauli Koshti': 'Management',
   'Vishishta Dixit': 'Vishishta Dixit',
@@ -112,7 +110,6 @@ export const BDM_TARGET_MAP = {
   'Jayesh Rohit': 200000,
   'Neel Boda': 1271,
   'Krishna Parmar': 140000,
-  'Akash Chauhan': 148000,
   'Bhavin Manghani': 100000,
   'Mauli Koshti': 100000,
   'Vishishta Dixit': 240000,
@@ -329,7 +326,8 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
 
   // Admin Cockpit & Detailed BDM Dossier Modal State
   const [selectedBdmDetailModal, setSelectedBdmDetailModal] = useState(null);
-  const [adminCockpitTab, setAdminCockpitTab] = useState('ALL'); // 'ALL' | 'LEADERS' | 'MEMBERS' | 'ACTIVE_ONLY'
+  const [adminCockpitTab, setAdminCockpitTab] = useState('ALL'); // 'ALL' | 'MEMBERS' | 'PENDING_FOLLOWUPS' | 'ACTIVE_ONLY'
+  const [selectedCockpitLeader, setSelectedCockpitLeader] = useState('ALL');
   const [adminCockpitSearch, setAdminCockpitSearch] = useState('');
   const [dailyProspectDate, setDailyProspectDate] = useState(() => new Date().toLocaleDateString('en-CA'));
   const [bdmDetailModalTab, setBdmDetailModalTab] = useState('FOLLOWUPS'); // 'FOLLOWUPS' | 'METRICS' | 'PROSPECT_REPORT'
@@ -1734,9 +1732,16 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
   const filteredAdminCards = useMemo(() => {
     let result = adminBdmCards;
 
-    if (adminCockpitTab === 'LEADERS') {
-      result = result.filter((c) => c.isLeader);
-    } else if (adminCockpitTab === 'MEMBERS') {
+    if (selectedCockpitLeader !== 'ALL') {
+      const targetLdr = selectedCockpitLeader.toLowerCase();
+      result = result.filter(
+        (c) =>
+          c.name.toLowerCase() === targetLdr ||
+          (c.leaderName || '').toLowerCase() === targetLdr
+      );
+    }
+
+    if (adminCockpitTab === 'MEMBERS') {
       result = result.filter((c) => !c.isLeader);
     } else if (adminCockpitTab === 'PENDING_FOLLOWUPS') {
       result = result.filter((c) => (c.pendingFollowupsCount || 0) > 0);
@@ -1765,7 +1770,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
     });
 
     return result;
-  }, [adminBdmCards, adminCockpitTab, adminCockpitSort, adminCockpitSearch, dailyProspectDate, getMemberDailyProspectLeads]);
+  }, [adminBdmCards, adminCockpitTab, selectedCockpitLeader, adminCockpitSort, adminCockpitSearch, dailyProspectDate, getMemberDailyProspectLeads]);
 
   const pendingFollowupsBdmCount = useMemo(() => {
     return adminBdmCards.filter((c) => (c.pendingFollowupsCount || 0) > 0).length;
@@ -2465,28 +2470,43 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
               <button
                 type="button"
-                onClick={() => setAdminCockpitTab('ALL')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap cursor-pointer border ${adminCockpitTab === 'ALL'
+                onClick={() => {
+                  setAdminCockpitTab('ALL');
+                  setSelectedCockpitLeader('ALL');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap cursor-pointer border ${adminCockpitTab === 'ALL' && selectedCockpitLeader === 'ALL'
                   ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
                   : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
                   }`}
               >
                 All ({adminBdmCards.length})
               </button>
-              <button
-                type="button"
-                onClick={() => setAdminCockpitTab('LEADERS')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap cursor-pointer border flex items-center gap-1.5 ${adminCockpitTab === 'LEADERS'
+              <select
+                value={selectedCockpitLeader}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedCockpitLeader(val);
+                  if (val !== 'ALL' && adminCockpitTab === 'MEMBERS') {
+                    setAdminCockpitTab('ALL');
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap cursor-pointer border focus:outline-none ${selectedCockpitLeader !== 'ALL'
                   ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
+                title="Filter by Team Leader and their team"
               >
-                <span>Team Leaders</span>
-                <span className={`text-[10px] px-1.5 py-0.2 rounded font-semibold ${adminCockpitTab === 'LEADERS' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
-                  }`}>
-                  {leadersCount}
-                </span>
-              </button>
+                <option value="ALL" className="bg-white text-slate-800">
+                  Team Leaders: All ({leadersCount})
+                </option>
+                {adminBdmCards
+                  .filter((c) => c.isLeader)
+                  .map((ldr) => (
+                    <option key={ldr.name} value={ldr.name} className="bg-white text-slate-800">
+                      {ldr.name}
+                    </option>
+                  ))}
+              </select>
               <button
                 type="button"
                 onClick={() => setAdminCockpitTab('MEMBERS')}
@@ -2779,10 +2799,32 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                         </div>
                       </div>
 
-                      {/* Daily Prospects Counter (always shown on each BDM & Leader card) */}
+                      {/* Daily Prospects & Monthly Docs/Meetings (always shown on each BDM & Leader card) */}
                       {(() => {
                         const dayLeads = getMemberDailyProspectLeads(member, dailyProspectDate);
                         const dayCount = dayLeads.length;
+                        const selectedMonthPrefix = (dailyProspectDate || new Date().toLocaleDateString('en-CA')).slice(0, 7);
+                        const selectedMonthLabel = new Date(`${selectedMonthPrefix}-01T00:00:00`).toLocaleDateString('en-IN', {
+                          month: 'short',
+                        });
+                        const monthLeads = (member.leads || []).filter((l) => {
+                          if (!l.createdAt) return false;
+                          const parsed = new Date(l.createdAt);
+                          if (Number.isNaN(parsed.getTime())) return false;
+                          return parsed.toLocaleDateString('en-CA').startsWith(selectedMonthPrefix);
+                        });
+                        const docsCount = monthLeads.filter(
+                          (l) =>
+                            (l.meetingStatus || '').toLowerCase().trim() === 'document received' ||
+                            l.leadStatus === 'DOCUMENT_COLLECTED'
+                        ).length;
+                        const meetingsCount = monthLeads.filter((l) => {
+                          const ms = (l.meetingStatus || '').toLowerCase().trim();
+                          return (
+                            ['google/team meet', 'conference call', 'physical meeting'].includes(ms) ||
+                            (Boolean(l.meetingDate) && ms !== 'document received')
+                          );
+                        }).length;
                         const dayLabel =
                           dailyProspectDate === new Date().toLocaleDateString('en-CA')
                             ? "Today's Prospects"
@@ -2799,20 +2841,30 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                               setProspectReportMonth(dailyProspectDate.slice(0, 7));
                               setSelectedProspectDay(dailyProspectDate);
                             }}
-                            className={`mt-2.5 px-3 py-1.5 rounded-lg border flex items-center justify-between text-xs cursor-pointer transition ${
+                            className={`mt-2.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition space-y-1.5 ${
                               dayCount > 0
                                 ? 'bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100/70'
                                 : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
                             }`}
                             title="Click to inspect leads filled on this date"
                           >
-                            <span className="font-semibold flex items-center gap-1.5">
-                              <Calendar className={`w-3.5 h-3.5 ${dayCount > 0 ? 'text-emerald-600' : 'text-slate-400'}`} />
-                              <span>{dayLabel}</span>
-                            </span>
-                            <span className={`font-mono font-extrabold text-sm ${dayCount > 0 ? 'text-emerald-700' : 'text-slate-500'}`}>
-                              {dayCount}
-                            </span>
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold flex items-center gap-1.5">
+                                <Calendar className={`w-3.5 h-3.5 ${dayCount > 0 ? 'text-emerald-600' : 'text-slate-400'}`} />
+                                <span>{dayLabel}</span>
+                              </span>
+                              <span className={`font-mono font-extrabold text-sm ${dayCount > 0 ? 'text-emerald-700' : 'text-slate-500'}`}>
+                                {dayCount}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between text-[11px] pt-1 border-t border-black/5">
+                              <span>
+                                Docs ({selectedMonthLabel}): <strong className="font-mono font-bold text-slate-900">{docsCount}</strong>
+                              </span>
+                              <span>
+                                Meetings ({selectedMonthLabel}): <strong className="font-mono font-bold text-slate-900">{meetingsCount}</strong>
+                              </span>
+                            </div>
                           </div>
                         );
                       })()}
