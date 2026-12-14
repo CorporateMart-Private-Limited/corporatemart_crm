@@ -404,4 +404,62 @@ router.patch('/:id/sales-target', authenticateToken, async (req, res) => {
   }
 });
 
+/**
+ * GET /api/users/:id/password-info
+ * Admin-only: Check whether user's password is encrypted (bcrypt) or plaintext (seed), and return plaintext if unencrypted.
+ */
+router.get('/:id/password-info', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const user = await prisma.user.findUnique({
+      where: { id },
+      select: { id: true, fullName: true, email: true, passwordHash: true },
+    });
+    if (!user) {
+      return res.status(404).json({ error: 'Employee not found.' });
+    }
+    const raw = user.passwordHash || '';
+    const isEncrypted = raw.startsWith('$2a$') || raw.startsWith('$2b$') || raw.startsWith('$2y$');
+    return res.json({
+      user: { id: user.id, fullName: user.fullName, email: user.email },
+      isEncrypted,
+      currentPassword: isEncrypted ? null : raw,
+    });
+  } catch (error) {
+    console.error('Get password info error:', error);
+    return res.status(500).json({ error: 'Failed to retrieve password details.' });
+  }
+});
+
+/**
+ * PATCH /api/users/:id/password
+ * Admin-only: Change an employee's password.
+ */
+router.patch('/:id/password', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { newPassword } = req.body || {};
+
+    if (!newPassword || String(newPassword).trim().length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+    }
+
+    const user = await prisma.user.findUnique({ where: { id } });
+    if (!user) {
+      return res.status(404).json({ error: 'Employee not found.' });
+    }
+
+    const passwordHash = await bcrypt.hash(String(newPassword).trim(), 10);
+    await prisma.user.update({
+      where: { id },
+      data: { passwordHash },
+    });
+
+    return res.json({ message: `Password updated successfully for ${user.fullName}.` });
+  } catch (error) {
+    console.error('Update password error:', error);
+    return res.status(500).json({ error: 'Failed to update password.' });
+  }
+});
+
 module.exports = router;

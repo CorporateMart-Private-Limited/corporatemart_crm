@@ -36,6 +36,8 @@ import {
   Crown,
   ClipboardList,
   Calendar,
+  KeyRound,
+  EyeOff,
 } from 'lucide-react';
 import api from '../lib/api';
 import { toast } from '../context/ToastContext';
@@ -425,6 +427,57 @@ export default function AdminDashboard({
   // Delete employee confirmation state
   const [deletingMember, setDeletingMember] = useState(null);
   const [deletingLoading, setDeletingLoading] = useState(false);
+
+  // Change password modal state
+  const [passwordModalUser, setPasswordModalUser] = useState(null);
+  const [passwordInfoLoading, setPasswordInfoLoading] = useState(false);
+  const [passwordInfo, setPasswordInfo] = useState({ isEncrypted: true, currentPassword: null });
+  const [showCurrentPwd, setShowCurrentPwd] = useState(false);
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  const handleOpenChangePassword = async (bdm) => {
+    setPasswordModalUser(bdm);
+    setNewPasswordInput('');
+    setShowCurrentPwd(false);
+    setShowNewPwd(false);
+    setPasswordInfo({ isEncrypted: true, currentPassword: null });
+    try {
+      setPasswordInfoLoading(true);
+      const res = await api.get(`/users/${bdm.id}/password-info`);
+      setPasswordInfo({
+        isEncrypted: Boolean(res.data?.isEncrypted),
+        currentPassword: res.data?.currentPassword || null,
+      });
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to load password details.');
+    } finally {
+      setPasswordInfoLoading(false);
+    }
+  };
+
+  const handleSaveNewPassword = async (e) => {
+    e.preventDefault();
+    if (!passwordModalUser) return;
+    if (!newPasswordInput || newPasswordInput.trim().length < 6) {
+      toast.warning('New password must be at least 6 characters long.');
+      return;
+    }
+    try {
+      setSavingPassword(true);
+      const res = await api.patch(`/users/${passwordModalUser.id}/password`, {
+        newPassword: newPasswordInput.trim(),
+      });
+      toast.success(res.data?.message || `Password updated for ${passwordModalUser.fullName}.`);
+      setPasswordModalUser(null);
+      setNewPasswordInput('');
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to update password.');
+    } finally {
+      setSavingPassword(false);
+    }
+  };
 
   const fetchAdminData = async () => {
     try {
@@ -1905,20 +1958,28 @@ export default function AdminDashboard({
                         {Math.round(Number(bdm.achievementPercent || 0))}% Goal
                       </span>
 
-                      {/* Edit & Remove Action Buttons */}
-                      <div className="flex items-center gap-1.5 mt-1">
+                      {/* Edit, Change Password & Remove Action Buttons */}
+                      <div className="flex items-center gap-1.5 mt-1 flex-wrap justify-end">
                         <button
                           onClick={() => handleOpenEditMember(bdm)}
                           title="Edit employee details"
-                          className="px-2.5 py-1 text-slate-700 hover:text-indigo-700 bg-slate-50 hover:bg-indigo-50/80 rounded-lg border border-slate-300 hover:border-indigo-300 transition-colors flex items-center gap-1 text-[11px] font-bold shadow-2xs"
+                          className="px-2 py-1 text-slate-700 hover:text-indigo-700 bg-slate-50 hover:bg-indigo-50/80 rounded-lg border border-slate-300 hover:border-indigo-300 transition-colors flex items-center gap-1 text-[11px] font-bold shadow-2xs cursor-pointer"
                         >
                           <Edit3 className="w-3 h-3 text-slate-600" />
                           <span>Edit</span>
                         </button>
                         <button
+                          onClick={() => handleOpenChangePassword(bdm)}
+                          title="View or change password"
+                          className="px-2 py-1 text-amber-800 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 rounded-lg border border-amber-300 hover:border-amber-400 transition-colors flex items-center gap-1 text-[11px] font-bold shadow-2xs cursor-pointer"
+                        >
+                          <KeyRound className="w-3 h-3 text-amber-700" />
+                          <span>Change Password</span>
+                        </button>
+                        <button
                           onClick={() => setDeletingMember(bdm)}
                           title="Remove employee"
-                          className="px-2.5 py-1 text-rose-700 hover:text-rose-900 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-300 hover:border-rose-400 transition-colors flex items-center gap-1 text-[11px] font-bold shadow-2xs"
+                          className="px-2 py-1 text-rose-700 hover:text-rose-900 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-300 hover:border-rose-400 transition-colors flex items-center gap-1 text-[11px] font-bold shadow-2xs cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3 text-rose-600" />
                           <span>Remove</span>
@@ -2917,6 +2978,110 @@ export default function AdminDashboard({
                 {deletingLoading ? 'Removing...' : 'Yes, Remove'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Change Password Modal */}
+      {passwordModalUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 max-w-md w-full shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Change Password</h3>
+                  <p className="text-[11px] text-slate-500">
+                    {passwordModalUser.fullName} ({passwordModalUser.email})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasswordModalUser(null)}
+                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveNewPassword} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Current Password</label>
+                {passwordInfoLoading ? (
+                  <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-500">
+                    Checking current password...
+                  </div>
+                ) : passwordInfo.isEncrypted ? (
+                  <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600 flex items-center justify-between">
+                    <span className="font-mono">••••••••••••</span>
+                    <span className="text-[10px] font-semibold bg-slate-200 text-slate-700 px-2 py-0.5 rounded">
+                      Encrypted (bcrypt)
+                    </span>
+                  </div>
+                ) : (
+                  <div className="relative">
+                    <input
+                      type={showCurrentPwd ? 'text' : 'password'}
+                      readOnly
+                      value={passwordInfo.currentPassword || ''}
+                      className="w-full px-3 py-2 pr-9 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono text-slate-800 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentPwd((p) => !p)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      title={showCurrentPwd ? 'Hide password' : 'Show password'}
+                    >
+                      {showCurrentPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">New Password</label>
+                <div className="relative">
+                  <input
+                    type={showNewPwd ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={newPasswordInput}
+                    onChange={(e) => setNewPasswordInput(e.target.value)}
+                    placeholder="Enter new password (min 6 characters)"
+                    className="w-full px-3 py-2 pr-9 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-slate-800"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPwd((p) => !p)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    title={showNewPwd ? 'Hide password' : 'Show password'}
+                  >
+                    {showNewPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={savingPassword}
+                  onClick={() => setPasswordModalUser(null)}
+                  className="flex-1 py-2 px-3 border border-slate-300 text-slate-700 hover:bg-slate-50 rounded-lg text-xs font-semibold transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPassword || !newPasswordInput || newPasswordInput.trim().length < 6}
+                  className="flex-1 py-2 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                >
+                  {savingPassword ? 'Saving...' : 'Save New Password'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
