@@ -336,9 +336,7 @@ export default function App() {
   const dateFilteredBdmDeals = isBdmRole
     ? bdmPersonalDeals.filter((d) => {
         if (dealFilterDate || dealFilterYear || dealFilterMonth) {
-          const dealMatches = matchesDateFilterValue(d.createdAt);
-          const paymentMatches = Array.isArray(d.payments) && d.payments.some((p) => matchesDateFilterValue(p.paymentDate || p.createdAt));
-          return dealMatches || paymentMatches;
+          return matchesDateFilterValue(d.createdAt);
         }
         return true;
       })
@@ -650,7 +648,7 @@ export default function App() {
                     let dealVerifiedCollected = 0;
                     if (Array.isArray(d.payments) && d.payments.length > 0) {
                       dealVerifiedCollected = d.payments
-                        .filter((p) => p.status === 'VERIFIED' && matchesDateFilterValue(p.paymentDate || p.createdAt))
+                        .filter((p) => p.status === 'VERIFIED')
                         .reduce((sum, p) => sum + Number(p.amount || 0), 0);
                     } else if (
                       matchesDateFilterValue(d.createdAt) &&

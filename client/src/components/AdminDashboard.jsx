@@ -923,9 +923,7 @@ export default function AdminDashboard({
         if (dealFilterMonth && key.slice(5, 7) !== dealFilterMonth) return false;
         return true;
       };
-      const dealMatches = matchesDateVal(d.createdAt);
-      const paymentMatches = Array.isArray(d.payments) && d.payments.some((p) => matchesDateVal(p.paymentDate || p.createdAt));
-      if (!dealMatches && !paymentMatches) return false;
+      if (!matchesDateVal(d.createdAt)) return false;
     }
     if (pipelineStageKey) {
       if (pipelineStageKey === 'STAGE_04_ACCOUNTS_VERIFICATION') {
