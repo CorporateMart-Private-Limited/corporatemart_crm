@@ -3160,17 +3160,6 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                 ))}
               </select>
             </div>
-
-            {/* Export Reports Buttons */}
-            <div className="flex items-center gap-2 self-end lg:self-auto">
-              <button
-                onClick={() => exportOpsServicesToCsv(filteredServices)}
-                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow-xs whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export Allocation ({filteredServices.length})</span>
-              </button>
-            </div>
           </div>
 
           {/* Services Allocation Matrix Table */}

@@ -583,16 +583,6 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
           <div className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 font-medium">
             {forwardedQueueDeals.length} Forwarded
           </div>
-          <button
-            type="button"
-            onClick={handleExportLegalExcel}
-            disabled={exportingExcel || deals.length === 0}
-            className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold flex items-center gap-1.5 shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            title="Export all Legal deals with Unsigned & Signed Agreement links to Excel"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{exportingExcel ? 'Exporting...' : 'Export Excel'}</span>
-          </button>
         </div>
       </div>
 
