@@ -515,12 +515,14 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
     const dbLeadersMap = new Map();
 
     LEADERS_LIST.forEach((ldr) => {
-      dbLeadersMap.set(ldr.toLowerCase(), ldr);
+      if (ldr.toLowerCase() !== 'management') {
+        dbLeadersMap.set(ldr.toLowerCase(), ldr);
+      }
     });
 
     dbUsers.forEach((u) => {
       const canonicalName = getCanonicalBdmName(u.fullName);
-      if (!canonicalName) return;
+      if (!canonicalName || canonicalName.toLowerCase() === 'management') return;
       const lowerName = canonicalName.toLowerCase();
       dbBdmsMap.set(lowerName, canonicalName);
       if (u.salesTarget) {
@@ -532,7 +534,9 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
         if (canonicalLeader) {
           dbBdmLeaderMap[canonicalName] = canonicalLeader;
           dbBdmLeaderMap[lowerName] = canonicalLeader;
-          dbLeadersMap.set(canonicalLeader.toLowerCase(), canonicalLeader);
+          if (canonicalLeader.toLowerCase() !== 'management') {
+            dbLeadersMap.set(canonicalLeader.toLowerCase(), canonicalLeader);
+          }
         }
       }
     });
@@ -1204,11 +1208,12 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
     // Compute comprehensive BDM & Leader performance cards for Admin and Executive Tracking
     const allBdmMap = {};
 
-    // 1. Initialize all known leaders and BDMs from DB
+    // 1. Initialize all known leaders and BDMs from DB (excluding Management)
     activeLeaders.forEach((rawLdr) => {
       const canonical = getCanonicalBdmName(rawLdr);
       if (!canonical) return;
       const key = canonical.toLowerCase();
+      if (key === 'management') return;
       if (!allBdmMap[key]) {
         allBdmMap[key] = {
           name: canonical,
@@ -1224,6 +1229,7 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       const canonical = getCanonicalBdmName(rawBdm);
       if (!canonical) return;
       const key = canonical.toLowerCase();
+      if (key === 'management') return;
       const isLdr = LEADERS_LIST.some((l) => l.toLowerCase() === key);
       if (!allBdmMap[key]) {
         allBdmMap[key] = {
@@ -1243,11 +1249,12 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       const ldr = getCanonicalBdmName(l.leaderName);
 
       const namesToAssign = new Set();
-      if (bdm1) namesToAssign.add(bdm1);
-      if (bdm2 && bdm2.toLowerCase() !== bdm1.toLowerCase()) namesToAssign.add(bdm2);
+      if (bdm1 && bdm1.toLowerCase() !== 'management') namesToAssign.add(bdm1);
+      if (bdm2 && bdm2.toLowerCase() !== 'management' && bdm2.toLowerCase() !== bdm1.toLowerCase()) namesToAssign.add(bdm2);
 
       namesToAssign.forEach((canonical) => {
         const key = canonical.toLowerCase();
+        if (key === 'management') return;
         const isLdr = LEADERS_LIST.some((l) => l.toLowerCase() === key);
         if (!allBdmMap[key]) {
           allBdmMap[key] = {
@@ -1268,10 +1275,12 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       const isLeadSharing = (l.closerStatus || '').toUpperCase().includes('LEAD SHARING');
       if (ldr) {
         const ldrKey = ldr.toLowerCase();
-        const hasDirectly = Array.from(namesToAssign).some((n) => n.toLowerCase() === ldrKey);
-        if (allBdmMap[ldrKey] && !hasDirectly && isLeadSharing) {
-          if (!allBdmMap[ldrKey].teamLeads) allBdmMap[ldrKey].teamLeads = [];
-          allBdmMap[ldrKey].teamLeads.push(l);
+        if (ldrKey !== 'management') {
+          const hasDirectly = Array.from(namesToAssign).some((n) => n.toLowerCase() === ldrKey);
+          if (allBdmMap[ldrKey] && !hasDirectly && isLeadSharing) {
+            if (!allBdmMap[ldrKey].teamLeads) allBdmMap[ldrKey].teamLeads = [];
+            allBdmMap[ldrKey].teamLeads.push(l);
+          }
         }
       }
     });
@@ -1662,7 +1671,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
       emailId ? emailId.trim().toUpperCase() : null,
       finalLeaderName ? finalLeaderName.trim().toUpperCase() : 'MANAGEMENT',
       bdmName1 ? bdmName1.trim().toUpperCase() : bdmName1,
-      bdmName2 && bdmName2.trim() ? bdmName2.trim().toUpperCase() : null,
+      bdmName2 && bdmName2.trim() && bdmName2.trim().toUpperCase() !== 'MANAGEMENT' ? bdmName2.trim().toUpperCase() : null,
       closerStatus ? closerStatus.trim().toUpperCase() : closerStatus,
       sourcingStatus ? sourcingStatus.trim().toUpperCase() : sourcingStatus,
       meetingStatus ? meetingStatus.trim().toUpperCase() : meetingStatus,
@@ -1870,7 +1879,8 @@ router.patch('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req
     }
     if (bdmName2 !== undefined) {
       updates.push(`"bdmName2" = $${pIdx++}`);
-      params.push(bdmName2 ? bdmName2.trim().toUpperCase() : null);
+      const cleanBdm2 = bdmName2 ? bdmName2.trim().toUpperCase() : null;
+      params.push(cleanBdm2 && cleanBdm2 !== 'MANAGEMENT' ? cleanBdm2 : null);
     }
     if (closerStatus !== undefined) {
       updates.push(`"closerStatus" = $${pIdx++}`);

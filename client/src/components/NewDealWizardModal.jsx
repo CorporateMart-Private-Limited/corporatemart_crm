@@ -276,7 +276,12 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
     if (isOpen) {
       api.get('/users?role=BDM')
         .then((res) => {
-          setBdmList(res.data.users || []);
+          const filtered = (res.data.users || []).filter(
+            (u) =>
+              (u.fullName || '').trim().toLowerCase() !== 'management' &&
+              !(u.email || '').trim().toLowerCase().startsWith('management@')
+          );
+          setBdmList(filtered);
         })
         .catch((err) => {
           console.error('Failed to load BDMs list:', err);
@@ -1072,7 +1077,12 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
                     >
                       <option value="">+ Select BDM from list to add...</option>
                       {bdmList
-                        .filter((b) => !form.coBdmIds.includes(b.id))
+                        .filter(
+                          (b) =>
+                            !form.coBdmIds.includes(b.id) &&
+                            (b.fullName || '').trim().toLowerCase() !== 'management' &&
+                            !(b.email || '').trim().toLowerCase().startsWith('management@')
+                        )
                         .map((b) => (
                           <option key={b.id} value={b.id}>
                             {b.fullName} ({b.email})

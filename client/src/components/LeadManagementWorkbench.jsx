@@ -239,6 +239,17 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
       .catch(() => {});
   }, []);
 
+  const dynamicBdmOptions = useMemo(() => {
+    const dbBdms = dbUsers
+      .filter((u) => u.role === 'BDM' && u.isActive !== false)
+      .map((u) => (u.fullName || '').replace(/\s*\([^)]*\)/g, '').trim())
+      .filter((name) => name && name.toLowerCase() !== 'management');
+    if (dbBdms.length > 0) {
+      return Array.from(new Set(dbBdms)).sort((a, b) => a.localeCompare(b));
+    }
+    return LMS_BDMS.filter((b) => b.toLowerCase() !== 'management');
+  }, [dbUsers]);
+
   // Check if current user is an LMS Leader from live DB leaderName (falling back to LMS_LEADERS only if unset)
   const matchedLeaderName = useMemo(() => {
     if (!currentUser?.fullName) return null;
@@ -571,6 +582,9 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
     }
   };
 
+  const isManagementMember = (fetchedLeaderName || '').trim().toLowerCase() === 'management';
+  const isSelfCloserOnly = isLeader || isManagementMember;
+
   // Form State (includes clientStatus default 'Warm')
   const initialFormState = {
     companyName: '',
@@ -580,7 +594,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
     leaderName: fetchedLeaderName || LMS_LEADERS[0],
     bdmName1: loggedInBdmName,
     bdmName2: '',
-    closerStatus: isLeader ? 'Self Closer' : LMS_CLOSER_STATUSES[0],
+    closerStatus: isSelfCloserOnly ? 'Self Closer' : LMS_CLOSER_STATUSES[0],
     clientStatus: 'Warm',
     sourcingStatus: LMS_SOURCING_STATUSES[0],
     meetingStatus: LMS_MEETING_STATUSES[0],
@@ -597,17 +611,17 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
   // Lock form fields:
   // - BDM-I locked to logged-in BDM
   // - Leader Name strictly fetched from stored user records (not editable)
-  // - For Leaders: Closer Status locked to 'Self Closer'
+  // - For Leaders and Management members (no leader): Closer Status locked to 'Self Closer'
   useEffect(() => {
     if (!isAdmin) {
       setForm((prev) => ({
         ...prev,
         bdmName1: loggedInBdmName || prev.bdmName1,
         leaderName: fetchedLeaderName || prev.leaderName,
-        ...(isLeader ? { closerStatus: 'Self Closer' } : {}),
+        ...(isSelfCloserOnly ? { closerStatus: 'Self Closer' } : {}),
       }));
     }
-  }, [isAdmin, loggedInBdmName, fetchedLeaderName, isLeader]);
+  }, [isAdmin, loggedInBdmName, fetchedLeaderName, isSelfCloserOnly]);
 
   // Real-time check for duplicate phone number in form (matches digits with or without country code)
   const duplicatePhoneLead = useMemo(() => {
@@ -1509,6 +1523,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
         const ldr = getCanonicalBdmName(rawLdr);
         if (!ldr) return;
         const key = ldr.toLowerCase();
+        if (key === 'management') return;
         if (!map[key]) {
           map[key] = {
             name: ldr,
@@ -1892,7 +1907,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
       const targetBdm = loggedInBdmName || form.bdmName1;
 
       const targetLeader = fetchedLeaderName || (isLeader && matchedLeaderName ? matchedLeaderName : form.leaderName) || 'Management';
-      const targetCloser = isLeader ? 'Self Closer' : form.closerStatus;
+      const targetCloser = isSelfCloserOnly ? 'Self Closer' : form.closerStatus;
 
       let quotationMeta = {};
       if (quotationFile) {
@@ -3269,9 +3284,16 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                   className="w-full h-10 bg-slate-50 border border-slate-300 rounded-xl px-3 text-xs text-slate-900 font-medium focus:bg-white focus:border-slate-800 focus:outline-none transition-colors"
                 >
                   <option value="">-- None (Single BDM) --</option>
-                  {LMS_BDMS.filter((b) => b !== loggedInBdmName && (isLeader || !LMS_LEADERS.some((l) => l.toLowerCase() === b.toLowerCase()))).map((bdm) => (
-                    <option key={bdm} value={bdm}>{bdm}</option>
-                  ))}
+                  {dynamicBdmOptions
+                    .filter(
+                      (b) =>
+                        b.toLowerCase() !== 'management' &&
+                        b.toLowerCase() !== (loggedInBdmName || '').toLowerCase() &&
+                        (isLeader || !LMS_LEADERS.some((l) => l.toLowerCase() === b.toLowerCase()))
+                    )
+                    .map((bdm) => (
+                      <option key={bdm} value={bdm}>{bdm}</option>
+                    ))}
                 </select>
               </div>
 
@@ -3279,7 +3301,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                 <label className="text-xs font-semibold text-slate-700 block mb-1.5">
                   Closer Status <span className="text-rose-500">*</span>
                 </label>
-                {isLeader ? (
+                {isSelfCloserOnly ? (
                   <div className="w-full h-10 bg-slate-100 border border-slate-300 rounded-xl px-3 text-xs text-slate-900 font-bold flex items-center justify-between">
                     <span className="flex items-center gap-1.5">
                       <Briefcase className="w-4 h-4 text-emerald-600" />
@@ -3685,7 +3707,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
               className="h-9 bg-slate-50 border border-slate-200 rounded-lg px-2.5 text-xs text-slate-700 font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-800 transition-colors"
             >
               <option value="ALL">All BDMs</option>
-              {LMS_BDMS.map((b) => (
+              {dynamicBdmOptions.map((b) => (
                 <option key={b} value={b}>{b}</option>
               ))}
             </select>
@@ -4578,7 +4600,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                                           emailId: lead.emailId || '',
                                           leaderName: fetchedLeaderName || lead.leaderName || initialFormState.leaderName,
                                           bdmName1: loggedInBdmName || lead.bdmName1 || '',
-                                          closerStatus: isLeader ? 'Self Closer' : LMS_CLOSER_STATUSES[0],
+                                          closerStatus: isSelfCloserOnly ? 'Self Closer' : LMS_CLOSER_STATUSES[0],
                                         });
                                         setQuotationFile(null);
                                         setFileError(null);
@@ -5879,7 +5901,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                     className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-800 cursor-pointer"
                   >
                     <option value="">-- Select New BDM from Team --</option>
-                    {LMS_BDMS.filter((b) => b.toUpperCase() !== (reassignModalLead.bdmName1 || '').toUpperCase()).map((b) => (
+                    {dynamicBdmOptions.filter((b) => b.toUpperCase() !== (reassignModalLead.bdmName1 || '').toUpperCase()).map((b) => (
                       <option key={b} value={b}>{b}</option>
                     ))}
                   </select>
