@@ -345,6 +345,12 @@ router.get('/services-catalog', authenticateToken, async (req, res) => {
   }
 });
 
+const isDualOpsBdmUser = (user) => {
+  const email = (user?.email || '').toLowerCase().trim();
+  const name = (user?.fullName || '').toLowerCase().trim();
+  return email === 'm.mahalakshmi@corporatemart.com' || name === 'm mahalakshmi';
+};
+
 router.get('/', authenticateToken, async (req, res) => {
   try {
     const { stage, roleFilter, search } = req.query;
@@ -355,7 +361,7 @@ router.get('/', authenticateToken, async (req, res) => {
     }
 
     // Role-specific queues & RBAC
-    if (req.user.role === 'BDM' || roleFilter === 'BDM') {
+    if ((req.user.role === 'BDM' && !(roleFilter === 'OPERATIONS' && isDualOpsBdmUser(req.user))) || roleFilter === 'BDM') {
       conditions.push({
         OR: [
           { bdmId: req.user.id },
@@ -2503,8 +2509,11 @@ router.patch('/:id/deal-amount', authenticateToken, requireRoles('BDM', 'ADMIN',
   }
 });
 
-router.post('/:id/service-complete', authenticateToken, requireRoles('OPERATIONS', 'ADMIN', 'ACCOUNTS'), async (req, res) => {
+router.post('/:id/service-complete', authenticateToken, requireRoles('OPERATIONS', 'ADMIN', 'ACCOUNTS', 'BDM'), async (req, res) => {
   try {
+    if (req.user.role === 'BDM' && !isDualOpsBdmUser(req.user)) {
+      return res.status(403).json({ error: 'Access denied. Only Operations personnel can complete services.' });
+    }
     const { outcomeNotes, skipEmail } = req.body;
 
     const deal = await prisma.deal.findUnique({
@@ -2567,8 +2576,11 @@ router.post('/:id/service-complete', authenticateToken, requireRoles('OPERATIONS
 // -----------------------------------------------------------------------------
 // POST /api/deals/:id/final-delivery - Stage 08: Deliver Documents to Client
 // -----------------------------------------------------------------------------
-router.post('/:id/final-delivery', authenticateToken, requireRoles('OPERATIONS', 'ADMIN', 'ACCOUNTS'), async (req, res) => {
+router.post('/:id/final-delivery', authenticateToken, requireRoles('OPERATIONS', 'ADMIN', 'ACCOUNTS', 'BDM'), async (req, res) => {
   try {
+    if (req.user.role === 'BDM' && !isDualOpsBdmUser(req.user)) {
+      return res.status(403).json({ error: 'Access denied. Only Operations personnel can dispatch final deliverables.' });
+    }
     const { deliveryProof, skipEmail } = req.body;
 
     const deal = await prisma.deal.findUnique({

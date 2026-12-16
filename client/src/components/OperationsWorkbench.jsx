@@ -84,7 +84,7 @@ export const EXPERTISE_SECTORS = [
     badgeColor: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     description: 'ISO 9001/14001, CE Mark, Halal, GMP, Startup India, MSME/Udyam, Trademark & Compliance',
     keywords: ['iso', 'certification', 'halal', 'ce', 'gmp', 'startup', 'msme', 'udyam', 'gst', 'compliance', 'audit', 'trademark', 'incorporation', 'gem'],
-    specialists: ['RONAK DONGA', 'PRUTHVI THAKOR', 'Akash Prajapati (Accounts)', 'Operation Manager'],
+    specialists: ['RONAK DONGA', 'PRUTHVI THAKOR', 'M MahaLakshmi', 'Akash Prajapati (Accounts)', 'Operation Manager'],
   },
   {
     id: 'PITCH_DECK',
@@ -179,6 +179,14 @@ const MOCK_TEAM_SPECIALISTS = [
     fullName: 'PRUTHVI THAKOR',
     email: 'pruthvi.thakor@corporatemart.com',
     phone: '7041867095',
+    sectorId: 'CERTIFICATION',
+    designation: 'Certifications Specialist',
+  },
+  {
+    id: 'mock-m-mahalakshmi',
+    fullName: 'M MahaLakshmi',
+    email: 'm.mahalakshmi@corporatemart.com',
+    phone: '',
     sectorId: 'CERTIFICATION',
     designation: 'Certifications Specialist',
   },
@@ -658,10 +666,11 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
   const fetchOpsData = async ({ silent = false } = {}) => {
     try {
       if (!silent) setLoading(true);
-      const [dealsRes, opsTeamRes, accountsTeamRes, catalogRes] = await Promise.all([
+      const [dealsRes, opsTeamRes, accountsTeamRes, bdmTeamRes, catalogRes] = await Promise.all([
         api.get('/deals', { params: { roleFilter: 'OPERATIONS', limit: 'all' } }),
         api.get('/users', { params: { role: 'OPERATIONS' } }),
         api.get('/users', { params: { role: 'ACCOUNTS' } }).catch(() => ({ data: { users: [] } })),
+        api.get('/users', { params: { role: 'BDM' } }).catch(() => ({ data: { users: [] } })),
         api.get('/deals/services-catalog').catch(() => ({ data: { schemes: [] } })),
       ]);
 
@@ -674,9 +683,15 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
       }
 
       const fetchedDeals = dealsRes.data.deals || [];
+      const dualOpsBdmUsers = (bdmTeamRes.data?.users || []).filter(
+        (u) =>
+          (u.email || '').toLowerCase().trim() === 'm.mahalakshmi@corporatemart.com' ||
+          (u.fullName || '').toLowerCase().trim() === 'm mahalakshmi'
+      );
       const fetchedTeam = [
         ...(opsTeamRes.data.users || []),
         ...(accountsTeamRes.data?.users || []),
+        ...dualOpsBdmUsers,
       ];
 
       setDeals(fetchedDeals);
@@ -893,15 +908,22 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
     setDismissedOverdueSig(null);
   }, [currentUser?.id, currentUser?.email]);
 
+  const isDualOpsUser = Boolean(
+    currentUser?.role === 'OPERATIONS' ||
+    (currentUser?.role === 'BDM' &&
+      ((currentUser?.email || '').toLowerCase().trim() === 'm.mahalakshmi@corporatemart.com' ||
+        (currentUser?.fullName || '').toLowerCase().trim() === 'm mahalakshmi'))
+  );
+
   useEffect(() => {
-    if (loading || currentUser?.role !== 'OPERATIONS' || !overdueSignature) {
+    if (loading || !isDualOpsUser || !overdueSignature) {
       if (!overdueSignature) setShowOverduePopup(false);
       return;
     }
     if (dismissedOverdueSig !== overdueSignature) {
       setShowOverduePopup(true);
     }
-  }, [loading, currentUser?.role, overdueSignature, dismissedOverdueSig]);
+  }, [loading, isDualOpsUser, overdueSignature, dismissedOverdueSig]);
 
   const handleDismissOverduePopup = () => {
     setDismissedOverdueSig(overdueSignature);

@@ -362,11 +362,21 @@ export default function App() {
       ];
     }
 
-        if (role === 'BDM') {
-      return [
+    const isDualOpsBdm = Boolean(
+      role === 'BDM' &&
+      ((currentUser?.email || '').toLowerCase().trim() === 'm.mahalakshmi@corporatemart.com' ||
+        (currentUser?.fullName || '').toLowerCase().trim() === 'm mahalakshmi')
+    );
+
+    if (role === 'BDM') {
+      const tabs = [
         { id: 'lms', label: 'LMS', icon: UserPlus },
         { id: 'pipeline', label: 'CRM', icon: Layers, badge: dateFilteredBdmDeals.length },
       ];
+      if (isDualOpsBdm) {
+        tabs.push({ id: 'operations', label: 'Operations', icon: Cog, badge: stats?.counts?.myOpsTasks ?? 0 });
+      }
+      return tabs;
     }
 
     if (role === 'ACCOUNTS') {
@@ -977,8 +987,14 @@ export default function App() {
           />
         )}
 
-        {/* 4. OPERATIONS WORKBENCH (Operations & Accounts MSME/GST Filing) */}
-        {currentUser?.role !== 'ADMIN' && activeTab === 'operations' && (currentUser?.role === 'OPERATIONS' || currentUser?.role === 'ACCOUNTS') && (
+        {/* 4. OPERATIONS WORKBENCH (Operations, Accounts MSME/GST Filing & Dual-Role BDM M MahaLakshmi) */}
+        {currentUser?.role !== 'ADMIN' &&
+          activeTab === 'operations' &&
+          (currentUser?.role === 'OPERATIONS' ||
+            currentUser?.role === 'ACCOUNTS' ||
+            (currentUser?.role === 'BDM' &&
+              ((currentUser?.email || '').toLowerCase().trim() === 'm.mahalakshmi@corporatemart.com' ||
+                (currentUser?.fullName || '').toLowerCase().trim() === 'm mahalakshmi'))) && (
           <OperationsWorkbench
             currentUser={currentUser}
             onRefreshParent={fetchData}
