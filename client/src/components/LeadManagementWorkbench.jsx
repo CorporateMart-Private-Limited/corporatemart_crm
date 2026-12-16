@@ -1276,11 +1276,14 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
       });
     } else if (/^\d{4}-\d{2}$/.test(selectedMonthFilter || '')) {
       list = list.filter((l) => {
+        const createdKey = l.createdAt
+          ? new Date(l.createdAt).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
+          : '';
         const effRaw = l.nextFollowUpDate || l.meetingDate || l.createdAt;
-        if (!effRaw) return false;
-        const d = new Date(effRaw);
-        if (isNaN(d.getTime())) return false;
-        return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7) === selectedMonthFilter;
+        const effKey = effRaw
+          ? new Date(effRaw).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
+          : '';
+        return createdKey === selectedMonthFilter || effKey === selectedMonthFilter;
       });
     } else if (selectedMonthFilter === 'ALL') {
       // Show all leads across all months (including past-month & CLOSED_WON leads)
