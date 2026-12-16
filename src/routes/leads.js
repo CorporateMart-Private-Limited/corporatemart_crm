@@ -728,8 +728,11 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
         ? new Date(l.nextFollowUpDate)
         : (l.meetingDate ? new Date(l.meetingDate) : new Date(l.createdAt));
       if (isCustomYearMonth) {
+        const createdIstMonth = l.createdAt
+          ? new Date(new Date(l.createdAt).getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7)
+          : '';
         const effDateIstMonth = new Date(effDate.getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
-        return effDateIstMonth === monthFilter;
+        return createdIstMonth === monthFilter || effDateIstMonth === monthFilter;
       }
       const isThisM = effDate >= startOfThisMonth && effDate <= endOfThisMonth;
       const isNextM = effDate >= startOfNextMonth && effDate <= endOfNextMonth;
