@@ -137,6 +137,7 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
   // Filters
   const [activeTab, setActiveTab] = useState('ALL'); // 'ALL' | 'ACTIVE_FILING' | 'READY_HANDOVER' | 'CLOSED'
   const [searchQuery, setSearchQuery] = useState('');
+  const [ageFilter, setAgeFilter] = useState('ALL'); // 'ALL' | '60' | '90'
 
   // RM Communication state
   const [copiedServiceId, setCopiedServiceId] = useState(null);
@@ -374,6 +375,12 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
     }
   };
 
+  const getDaysSinceCreated = (createdAt) => {
+    if (!createdAt) return 0;
+    const diffMs = Date.now() - new Date(createdAt).getTime();
+    return Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+  };
+
   // Filter deals
   const filteredDeals = useMemo(() => {
     return deals.filter((d) => {
@@ -388,6 +395,12 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
         if (d.stage === 'CLOSED' || !allServicesDone) return false;
       } else if (activeTab === 'CLOSED') {
         if (d.stage !== 'CLOSED') return false;
+      }
+
+      // Deal age filter (since created)
+      if (ageFilter === '60' || ageFilter === '90') {
+        const minDays = Number(ageFilter);
+        if (getDaysSinceCreated(d.createdAt) < minDays) return false;
       }
 
       // Search filter
@@ -405,7 +418,7 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
 
       return true;
     });
-  }, [deals, activeTab, searchQuery]);
+  }, [deals, activeTab, ageFilter, searchQuery]);
 
   // Derived selected deal status
   const selectedDealTotalServices = selectedDeal?.services?.length || 0;
@@ -418,6 +431,8 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
   const activeFilingCount = deals.filter((d) => d.stage !== 'CLOSED' && !(d.services?.length > 0 && d.services.every((s) => s.status === 'COMPLETED'))).length;
   const readyHandoverCount = deals.filter((d) => d.stage !== 'CLOSED' && d.services?.length > 0 && d.services.every((s) => s.status === 'COMPLETED')).length;
   const closedCount = deals.filter((d) => d.stage === 'CLOSED').length;
+  const age60Count = deals.filter((d) => getDaysSinceCreated(d.createdAt) >= 60).length;
+  const age90Count = deals.filter((d) => getDaysSinceCreated(d.createdAt) >= 90).length;
 
   if (loading && deals.length === 0) {
     return (
@@ -534,6 +549,48 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
                 className="w-full bg-white border border-slate-200 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-slate-800"
               />
             </div>
+
+            {/* Deal Age Filter (Days Since Created) */}
+            <div className="flex items-center justify-between gap-1.5 pt-0.5">
+              <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1 shrink-0">
+                <Calendar className="w-3 h-3 text-slate-400" /> Since Created:
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setAgeFilter('ALL')}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium border transition ${
+                    ageFilter === 'ALL'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAgeFilter((prev) => (prev === '60' ? 'ALL' : '60'))}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium border transition ${
+                    ageFilter === '60'
+                      ? 'bg-amber-600 text-white border-amber-600'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                  }`}
+                >
+                  60 Days ({age60Count})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAgeFilter((prev) => (prev === '90' ? 'ALL' : '90'))}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium border transition ${
+                    ageFilter === '90'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50'
+                  }`}
+                >
+                  90 Days ({age90Count})
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 p-2 space-y-1.5">
@@ -582,6 +639,11 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
                     <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
                       <span className="text-slate-500">
                         BDM: <strong className="text-slate-700">{d.bdm?.fullName?.split(' ')[0] || 'N/A'}</strong>
+                        {d.createdAt && (
+                          <span className="ml-1.5 text-[10px] text-slate-400 font-medium">
+                            • {getDaysSinceCreated(d.createdAt)}d
+                          </span>
+                        )}
                       </span>
                       <span
                         className={`font-semibold flex items-center gap-1 ${

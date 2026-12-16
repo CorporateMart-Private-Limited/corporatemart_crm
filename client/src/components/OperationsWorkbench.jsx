@@ -58,6 +58,7 @@ import {
 } from '../lib/sectorUtils';
 import { CORPORATEMART_SERVICES_CATALOG } from '../constants/servicesCatalog';
 import PortalLoader from './PortalLoader';
+import OverdueServicePopup from './OverdueServicePopup';
 
 // -----------------------------------------------------------------------------
 // DOCUMENT CATEGORIES FOR OPERATIONS
@@ -876,6 +877,36 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
 
     return [...assigned, ...kinjalCompleted];
   }, [allServices, isServiceAssignedToManager, isCurrentUserKinjal, currentUser?.id]);
+
+  const overdueMyServices = useMemo(() => {
+    return (myServices || []).filter((s) => s.isOverdue && s.status !== 'COMPLETED' && !s.isKinjalCompletedHandover);
+  }, [myServices]);
+
+  const [showOverduePopup, setShowOverduePopup] = useState(false);
+  const [dismissedOverdueSig, setDismissedOverdueSig] = useState(null);
+  const overdueSignature = useMemo(
+    () => overdueMyServices.map((s) => s.id).sort().join(','),
+    [overdueMyServices]
+  );
+
+  useEffect(() => {
+    setDismissedOverdueSig(null);
+  }, [currentUser?.id, currentUser?.email]);
+
+  useEffect(() => {
+    if (loading || currentUser?.role !== 'OPERATIONS' || !overdueSignature) {
+      if (!overdueSignature) setShowOverduePopup(false);
+      return;
+    }
+    if (dismissedOverdueSig !== overdueSignature) {
+      setShowOverduePopup(true);
+    }
+  }, [loading, currentUser?.role, overdueSignature, dismissedOverdueSig]);
+
+  const handleDismissOverduePopup = () => {
+    setDismissedOverdueSig(overdueSignature);
+    setShowOverduePopup(false);
+  };
 
   // Deals containing only the Operations Manager's personal assigned services
   const managerPersonalDeals = useMemo(() => {
@@ -4037,6 +4068,38 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
             </div>
           </div>
         </div>
+      )}
+
+      {showOverduePopup && (
+        <OverdueServicePopup
+          services={overdueMyServices}
+          isManager={isManager}
+          onClose={handleDismissOverduePopup}
+          onSelectService={(svc) => {
+            if (isManager) {
+              setActiveTab('dossier');
+              if (svc.deal) setSelectedDeal(svc.deal);
+            } else {
+              setActiveTab('my_tasks');
+              setViewMode('workspace');
+              setSelectedStatusFilter('ACTIVE');
+              setSelectedTaskId(svc.id);
+            }
+            handleDismissOverduePopup();
+          }}
+          onViewAllOverdue={(firstSvc) => {
+            if (isManager) {
+              setActiveTab('dossier');
+              if (firstSvc?.deal) setSelectedDeal(firstSvc.deal);
+            } else {
+              setActiveTab('my_tasks');
+              setSelectedStatusFilter('ACTIVE');
+              setSelectedUrgencyFilter('OVERDUE');
+              if (firstSvc?.id) setSelectedTaskId(firstSvc.id);
+            }
+            handleDismissOverduePopup();
+          }}
+        />
       )}
     </div>
   );
