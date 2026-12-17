@@ -59,6 +59,15 @@ const getLocalDateKey = (dateValue) => {
 const getLegalRequestDateKey = (deal) =>
   getLocalDateKey(deal?.accountsVerifiedAt || deal?.bdmHandoverAt || deal?.createdAt);
 
+const getLegalForwardedDateKey = (deal) =>
+  getLocalDateKey(
+    deal?.legalVerifiedAt ||
+      deal?.operationsStartedAt ||
+      deal?.updatedAt ||
+      deal?.accountsVerifiedAt ||
+      deal?.createdAt
+  );
+
 export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDossier }) {
   const [deals, setDeals] = useState([]);
   const [selectedDeal, setSelectedDeal] = useState(null);
@@ -98,6 +107,10 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
       let targetDeal = null;
       if (selectNextPending) {
         targetDeal = pendingDeals[0] || null;
+      } else if (activeQueueTab === 'pending') {
+        targetDeal = selectedDeal
+          ? pendingDeals.find((d) => d.id === selectedDeal.id) || pendingDeals[0] || null
+          : pendingDeals[0] || null;
       } else if (fetchedDeals.length > 0) {
         targetDeal = selectedDeal
           ? fetchedDeals.find((d) => d.id === selectedDeal.id) || pendingDeals[0] || fetchedDeals[0]
@@ -469,9 +482,15 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
       selectedDeal.stage !== 'STAGE_05_LEGAL_VERIFICATION' &&
       selectedDeal.stage !== 'STAGE_05_LEGAL_REJECTED'
   );
-  const dateFilteredDeals = selectedDate
-    ? deals.filter((d) => getLegalRequestDateKey(d) === selectedDate)
-    : deals;
+  const isForwardedStage = (d) =>
+    d.stage !== 'STAGE_05_LEGAL_VERIFICATION' && d.stage !== 'STAGE_05_LEGAL_REJECTED';
+  const matchesSelectedDate = (d) => {
+    if (!selectedDate) return true;
+    return isForwardedStage(d)
+      ? getLegalForwardedDateKey(d) === selectedDate
+      : getLegalRequestDateKey(d) === selectedDate;
+  };
+  const dateFilteredDeals = selectedDate ? deals.filter(matchesSelectedDate) : deals;
   const dealHasAgreement = (d) =>
     Boolean(
       d?.legalAgreementUrl ||
@@ -489,8 +508,6 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
           doc.title?.toLowerCase().includes('signed agreement')
       )
     );
-  const isForwardedStage = (d) =>
-    d.stage !== 'STAGE_05_LEGAL_VERIFICATION' && d.stage !== 'STAGE_05_LEGAL_REJECTED';
   const pendingQueueDeals = dateFilteredDeals.filter((d) => !isForwardedStage(d));
   const forwardedQueueDeals = dateFilteredDeals.filter(
     (d) => isForwardedStage(d) && !dealHasSignedAgreement(d)
@@ -518,6 +535,20 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
         ? signedAgreementsQueueDeals
         : pendingQueueDeals
   ).filter(matchesQueueSearch);
+
+  useEffect(() => {
+    if (loading) return;
+    if (visibleQueueDeals.length === 0) {
+      if (selectedDeal !== null) {
+        setSelectedDeal(null);
+      }
+      return;
+    }
+    const stillVisible = selectedDeal && visibleQueueDeals.some((d) => d.id === selectedDeal.id);
+    if (!stillVisible) {
+      handleSelectDeal(visibleQueueDeals[0]);
+    }
+  }, [activeQueueTab, loading, visibleQueueDeals.map((d) => d.id).join(','), selectedDeal?.id]);
   const paymentProofDocs = allDocs.filter((d) => d.documentType === 'PAYMENT_PROOF');
   const directorKycDocs = allDocs.filter((d) => ['KYC_PAN', 'KYC_AADHAAR', 'ADDRESS_PROOF'].includes(d.documentType));
   const statutoryDocs = allDocs.filter((d) =>
@@ -1686,8 +1717,22 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
               )}
             </div>
           ) : (
-            <div className="flex-1 flex items-center justify-center p-8 text-center text-slate-400 text-xs">
-              Select a file from the legal queue to review compliance.
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400">
+              <CheckCircle2 className="w-10 h-10 text-slate-300 mb-3" />
+              <div className="text-sm font-semibold text-slate-600">
+                {activeQueueTab === 'pending' && visibleQueueDeals.length === 0
+                  ? 'There are no pending deals for now.'
+                  : activeQueueTab === 'forwarded' && visibleQueueDeals.length === 0
+                    ? 'No forwarded deals match this filter.'
+                    : activeQueueTab === 'signed' && visibleQueueDeals.length === 0
+                      ? 'No deals with signed agreements yet.'
+                      : 'Select a file from the legal queue to review compliance.'}
+              </div>
+              {activeQueueTab === 'pending' && visibleQueueDeals.length === 0 && (
+                <p className="text-xs text-slate-400 mt-1">
+                  All accounts-verified deals have been processed or forwarded.
+                </p>
+              )}
             </div>
           )}
         </div>
