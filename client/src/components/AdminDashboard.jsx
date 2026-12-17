@@ -271,7 +271,13 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
 
   // Operations Performance
   const opsMap = new Map();
-  (users || []).filter((u) => u.role === 'OPERATIONS').forEach((u) => {
+  (users || [])
+    .filter(
+      (u) =>
+        u.role === 'OPERATIONS' ||
+        (u.email || '').toLowerCase().trim() === 'm.mahalakshmi@corporatemart.com'
+    )
+    .forEach((u) => {
     opsMap.set(u.id, {
       id: u.id,
       fullName: u.fullName,

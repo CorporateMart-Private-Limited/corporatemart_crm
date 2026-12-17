@@ -291,7 +291,10 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
       }),
       prisma.user.findMany({
         where: {
-          role: 'OPERATIONS',
+          OR: [
+            { role: 'OPERATIONS' },
+            { email: 'm.mahalakshmi@corporatemart.com' },
+          ],
           NOT: { email: { startsWith: 'removed_' } },
         },
         include: {
