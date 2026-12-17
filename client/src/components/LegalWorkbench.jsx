@@ -68,6 +68,23 @@ const getLegalForwardedDateKey = (deal) =>
       deal?.createdAt
   );
 
+const isSignedAgreementDoc = (doc) =>
+  Boolean(
+    doc?.title?.toLowerCase().includes('signed document') ||
+      doc?.title?.toLowerCase().includes('signed agreement')
+  );
+
+const getLegalSignedDateKey = (deal) => {
+  const signedDocs = (deal?.documents || []).filter(isSignedAgreementDoc);
+  if (signedDocs.length === 0) return getLegalForwardedDateKey(deal);
+  const latestSignedDoc = [...signedDocs].sort(
+    (a, b) => new Date(b.createdAt || b.updatedAt || 0) - new Date(a.createdAt || a.updatedAt || 0)
+  )[0];
+  return getLocalDateKey(
+    latestSignedDoc?.createdAt || latestSignedDoc?.updatedAt || deal?.legalVerifiedAt || deal?.updatedAt
+  );
+};
+
 export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDossier }) {
   const [deals, setDeals] = useState([]);
   const [selectedDeal, setSelectedDeal] = useState(null);
@@ -484,11 +501,16 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
   );
   const isForwardedStage = (d) =>
     d.stage !== 'STAGE_05_LEGAL_VERIFICATION' && d.stage !== 'STAGE_05_LEGAL_REJECTED';
+  const dealHasSignedAgreement = (d) => Boolean(d?.documents?.some(isSignedAgreementDoc));
   const matchesSelectedDate = (d) => {
     if (!selectedDate) return true;
-    return isForwardedStage(d)
-      ? getLegalForwardedDateKey(d) === selectedDate
-      : getLegalRequestDateKey(d) === selectedDate;
+    if (!isForwardedStage(d)) {
+      return getLegalRequestDateKey(d) === selectedDate;
+    }
+    if (dealHasSignedAgreement(d)) {
+      return getLegalSignedDateKey(d) === selectedDate;
+    }
+    return getLegalForwardedDateKey(d) === selectedDate;
   };
   const dateFilteredDeals = selectedDate ? deals.filter(matchesSelectedDate) : deals;
   const dealHasAgreement = (d) =>
@@ -499,14 +521,6 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
             doc.documentType === 'LEGAL_AGREEMENT' ||
             doc.title?.toLowerCase().includes('legal service agreement')
         )
-    );
-  const dealHasSignedAgreement = (d) =>
-    Boolean(
-      d?.documents?.some(
-        (doc) =>
-          doc.title?.toLowerCase().includes('signed document') ||
-          doc.title?.toLowerCase().includes('signed agreement')
-      )
     );
   const pendingQueueDeals = dateFilteredDeals.filter((d) => !isForwardedStage(d));
   const forwardedQueueDeals = dateFilteredDeals.filter(
