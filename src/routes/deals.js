@@ -672,6 +672,25 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
     const dealCode = await generateDealCode();
 
     // Transaction to create Client, Directors, Deal, Services, and Initial Payment
+    // Prevent accidental duplicate deal creation (e.g., double-click or retry within 2 minutes)
+    const twoMinsAgo = new Date(Date.now() - 2 * 60 * 1000);
+    const recentDuplicate = await prisma.deal.findFirst({
+      where: {
+        bdmId: req.user.id,
+        totalAmount: totalVal,
+        createdAt: { gte: twoMinsAgo },
+        client: {
+          companyName: companyName.trim().toUpperCase(),
+        },
+      },
+      select: { id: true, dealCode: true },
+    });
+    if (recentDuplicate) {
+      return res.status(409).json({
+        error: `A deal for "${companyName.trim().toUpperCase()}" (${recentDuplicate.dealCode}) was just created. Please refresh the page instead of submitting again.`,
+      });
+    }
+
     const result = await prisma.$transaction(async (tx) => {
       // 1. Create Client
       const client = await tx.client.create({
@@ -800,14 +819,6 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
     }, { maxWait: 15000, timeout: 30000 });
 
     const isPreCrmDeal = priorVal > 0;
-    const portalCredentials = isPreCrmDeal
-      ? null
-      : await provisionClientPortalAccount({
-          name: clientName,
-          companyName,
-          email: clientEmail,
-          phone: clientPhone,
-        });
 
     await recordAuditLog({
       dealId: result.id,
@@ -817,7 +828,6 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       toStage: 'STAGE_04_ACCOUNTS_VERIFICATION',
       remarks: `Deal ${dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue. Total: ₹${totalVal}, Received: ₹${receivedVal}.`,
       skipNotification: isPreCrmDeal,
-      portalCredentials,
     });
 
     // If converted from an LMS lead OR matching an existing active LMS lead (by phone, email, or company name),
