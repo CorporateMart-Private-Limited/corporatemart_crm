@@ -655,11 +655,19 @@ export default function App() {
                     const splitCount = 1 + (Array.isArray(d.coBdms) ? d.coBdms.length : 0);
                     const splitFactor = 1 / splitCount;
 
-                    let dealVerifiedCollected = 0;
+                    const getAccountGstDivisor = (acc) =>
+                      String(acc || '').trim().toLowerCase() === 'tendermart private limited' ? 1 : 1.18;
+                    const gstDivisor = getAccountGstDivisor(d.receivingAccount);
+
+                    let baseVerifiedCollected = 0;
                     if (Array.isArray(d.payments) && d.payments.length > 0) {
-                      dealVerifiedCollected = d.payments
+                      baseVerifiedCollected = d.payments
                         .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
-                        .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+                        .reduce(
+                          (sum, p) =>
+                            sum + Number(p.amount || 0) / getAccountGstDivisor(p.accountName || d.receivingAccount),
+                          0
+                        );
                     } else if (
                       matchesDateFilterValue(d.createdAt) &&
                       (d.isAccountsVerified ||
@@ -670,18 +678,12 @@ export default function App() {
                           'STAGE_04_ACCOUNTS_REJECTED',
                         ].includes(d.stage))
                     ) {
-                      dealVerifiedCollected = Number(d.amountReceived || 0);
+                      baseVerifiedCollected = Number(d.amountReceived || 0) / gstDivisor;
                     }
-
-                    const gstDivisor =
-                      String(d.receivingAccount || '').trim().toLowerCase() === 'tendermart private limited'
-                        ? 1
-                        : 1.18;
 
                     const baseTotalRevenue = matchesDateFilterValue(d.createdAt)
                       ? Number(d.totalAmount || 0) / gstDivisor
                       : 0;
-                    const baseVerifiedCollected = dealVerifiedCollected / gstDivisor;
 
                     acc.totalDealValue += baseTotalRevenue * splitFactor;
                     acc.totalCollected += baseVerifiedCollected * splitFactor;

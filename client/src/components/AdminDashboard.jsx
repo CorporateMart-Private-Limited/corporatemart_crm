@@ -64,6 +64,22 @@ const STAGE_LABELS = {
   CLOSED: { label: 'Deal Closed', color: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
 };
 
+function getAccountGstDivisor(accountName) {
+  return String(accountName || '').trim().toLowerCase() === 'tendermart private limited' ? 1 : 1.18;
+}
+
+function getDealBaseVerifiedCollected(d) {
+  if (d.payments && Array.isArray(d.payments) && d.payments.length > 0) {
+    return d.payments
+      .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+      .reduce((sum, p) => sum + Number(p.amount || 0) / getAccountGstDivisor(p.accountName || d.receivingAccount), 0);
+  }
+  if (d.isAccountsVerified || !['STAGE_01_PAYMENT_RECEIVED', 'STAGE_02_DOCUMENTS_COLLECTED', 'STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'].includes(d.stage)) {
+    return Number(d.amountReceived || 0) / getAccountGstDivisor(d.receivingAccount);
+  }
+  return 0;
+}
+
 function getDealVerifiedCollected(d) {
   if (d.payments && Array.isArray(d.payments) && d.payments.length > 0) {
     return d.payments
@@ -126,12 +142,10 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
     const splitCount = participantIds.length || 1;
     const splitFactor = 1 / splitCount;
 
-    const verifiedCollectedOnDeal = getDealVerifiedCollected(d);
-    // 1. Remove 18% GST for GST accounts (skip for Non-GST Tendermart private limited)
-    const gstDivisor =
-      String(d.receivingAccount || '').trim().toLowerCase() === 'tendermart private limited' ? 1 : 1.18;
+    // 1. Remove 18% GST for GST accounts (per-tranche for collected amounts, skip for Non-GST Tendermart private limited)
+    const gstDivisor = getAccountGstDivisor(d.receivingAccount);
     const baseTotalRevenue = Number(d.totalAmount || 0) / gstDivisor;
-    const baseVerifiedCollected = verifiedCollectedOnDeal / gstDivisor;
+    const baseVerifiedCollected = getDealBaseVerifiedCollected(d);
     const basePending = Math.max(0, baseTotalRevenue - baseVerifiedCollected);
 
     // 2. Then divide equally among primary BDM and co-BDMs (half each for 1 co-BDM)

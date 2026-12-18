@@ -37,6 +37,7 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
   const currentReceived = rawReceived + pendingBalanceTranchesSum;
 
   const [accountName, setAccountName] = useState(deal.receivingAccount || RECEIVING_ACCOUNTS[0]);
+  const [waiveRemainingGst, setWaiveRemainingGst] = useState(false);
   const [amount, setAmount] = useState(currentPending.toString());
   const [paymentMode, setPaymentMode] = useState('UPI');
   const [cashCollectorName, setCashCollectorName] = useState('');
@@ -47,9 +48,18 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
 
+  const isDealGstAccount =
+    String(deal.receivingAccount || '').trim().toLowerCase() !== 'tendermart private limited';
+  const isSelectedNonGst =
+    String(accountName || '').trim().toLowerCase() === 'tendermart private limited';
+  const canWaiveGst = isDealGstAccount && isSelectedNonGst && currentPending > 0;
+  const effectiveWaiveGst = canWaiveGst && waiveRemainingGst;
+  const exGstPending = Math.round(currentPending / 1.18);
+
   const enteredVal = parseFloat(amount) || 0;
   const totalReceivedAfter = currentReceived + enteredVal;
-  const pendingAmountAfter = Math.max(0, currentPending - enteredVal);
+  const waivedGstAmount = effectiveWaiveGst ? Math.max(0, currentPending - enteredVal) : 0;
+  const pendingAmountAfter = effectiveWaiveGst ? 0 : Math.max(0, currentPending - enteredVal);
   const isCash = paymentMode === 'CASH';
 
   const handleSubmit = async (e) => {
@@ -110,6 +120,7 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
         ...(isCash ? { cashCollectorName: cashCollectorName.trim() } : {}),
         paymentDate,
         notes: notes.trim(),
+        waiveRemainingGst: effectiveWaiveGst,
         ...uploadedMeta,
       });
 
@@ -164,7 +175,14 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
               </p>
               <select
                 value={accountName}
-                onChange={(e) => setAccountName(e.target.value)}
+                onChange={(e) => {
+                  const nextAcc = e.target.value;
+                  setAccountName(nextAcc);
+                  if (String(nextAcc).trim().toLowerCase() !== 'tendermart private limited') {
+                    setWaiveRemainingGst(false);
+                    setAmount(currentPending.toString());
+                  }
+                }}
                 className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-800"
               >
                 {RECEIVING_ACCOUNTS.map((acc) => (
@@ -173,6 +191,29 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
                   </option>
                 ))}
               </select>
+
+              {canWaiveGst && (
+                <label className="mt-2.5 flex items-start gap-2.5 p-2.5 bg-amber-50 border border-amber-200 rounded-lg cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={waiveRemainingGst}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setWaiveRemainingGst(checked);
+                      setAmount((checked ? exGstPending : currentPending).toString());
+                    }}
+                    className="mt-0.5 rounded border-amber-400 text-slate-900 focus:ring-slate-900"
+                  />
+                  <div className="text-[11px] leading-snug">
+                    <span className="font-bold text-amber-950 block">
+                      Non-GST Balance Settlement (Waive Remaining GST)
+                    </span>
+                    <span className="text-amber-800">
+                      Settle the ex-GST balance (₹{exGstPending.toLocaleString('en-IN')}) in Tendermart private limited and waive the remaining ₹{Math.max(0, currentPending - exGstPending).toLocaleString('en-IN')} GST so pending balance becomes ₹0.
+                    </span>
+                  </div>
+                </label>
+              )}
             </div>
 
             {/* 2. Pending Amount Metrics Box:
@@ -188,9 +229,9 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
                   ₹{enteredVal.toLocaleString('en-IN')}
                 </span>
                 <div className="mt-1.5 pt-1.5 border-t border-emerald-100 flex items-center justify-between text-[11px] text-emerald-700">
-                  <span>GST (18%):</span>
+                  <span>{isSelectedNonGst ? 'GST (Non-GST):' : 'GST (18%):'}</span>
                   <span className="font-semibold font-mono">
-                    ₹{calculateGst(enteredVal).toLocaleString('en-IN')}
+                    ₹{(isSelectedNonGst ? 0 : calculateGst(enteredVal)).toLocaleString('en-IN')}
                   </span>
                 </div>
               </div>
@@ -220,9 +261,9 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
                   ₹{pendingAmountAfter.toLocaleString('en-IN')}
                 </span>
                 <div className="mt-1.5 pt-1.5 border-t border-amber-100 flex items-center justify-between text-[11px] text-amber-700">
-                  <span>GST (18%):</span>
+                  <span>{effectiveWaiveGst ? 'GST Waived:' : 'GST (18%):'}</span>
                   <span className="font-semibold font-mono">
-                    ₹{calculateGst(pendingAmountAfter).toLocaleString('en-IN')}
+                    ₹{(effectiveWaiveGst ? waivedGstAmount : calculateGst(pendingAmountAfter)).toLocaleString('en-IN')}
                   </span>
                 </div>
               </div>

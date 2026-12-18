@@ -815,20 +815,39 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
         },
       });
 
+      await tx.auditLog.create({
+        data: {
+          dealId: deal.id,
+          userId: req.user.id,
+          action: 'DEAL_CREATED',
+          fromStage: null,
+          toStage: 'STAGE_04_ACCOUNTS_VERIFICATION',
+          remarks: `Deal ${dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue. Total: ₹${totalVal}, Received: ₹${receivedVal}.`,
+        },
+      });
+
       return deal;
     }, { maxWait: 15000, timeout: 30000 });
 
     const isPreCrmDeal = priorVal > 0;
-
-    await recordAuditLog({
-      dealId: result.id,
-      userId: req.user.id,
-      action: 'DEAL_CREATED',
-      fromStage: null,
-      toStage: 'STAGE_04_ACCOUNTS_VERIFICATION',
-      remarks: `Deal ${dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue. Total: ₹${totalVal}, Received: ₹${receivedVal}.`,
-      skipNotification: isPreCrmDeal,
-    });
+    if (!isPreCrmDeal) {
+      try {
+        const portalCredentials = await provisionClientPortalAccount({
+          name: clientName,
+          companyName,
+          email: clientEmail,
+          phone: clientPhone,
+        });
+        await notifyCustomerStageChange({
+          dealId: result.id,
+          event: 'DEAL_CREATED',
+          notes: `Deal ${dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue.`,
+          portalCredentials,
+        });
+      } catch (notifyErr) {
+        console.warn('[Deals] Post-create notification/provisioning warning:', notifyErr.message);
+      }
+    }
 
     // If converted from an LMS lead OR matching an existing active LMS lead (by phone, email, or company name),
     // automatically mark the lead(s) as CLOSED_WON in LMS
@@ -1565,11 +1584,15 @@ router.post(
         fileName,
         fileSize,
         mimeType,
+        waiveRemainingGst,
       } = req.body;
       const file = req.file;
       const isCash = paymentMode === 'CASH';
 
       const selectedAccount = (accountName || 'Corporatemart private limited').trim();
+      const isNonGstWaiver =
+        (waiveRemainingGst === true || waiveRemainingGst === 'true') &&
+        selectedAccount.toLowerCase() === 'tendermart private limited';
 
       if (!file && !filePath) {
         return res.status(400).json({ error: 'Payment screenshot / proof is mandatory. Please attach the payment screenshot.' });
@@ -1669,6 +1692,11 @@ router.post(
         }
 
         // Payment record
+        const baseRemarks = notes ? notes.trim() : '';
+        const finalRemarks = isNonGstWaiver
+          ? (baseRemarks ? `${baseRemarks} [NON_GST_SETTLEMENT_WAIVER]` : '[NON_GST_SETTLEMENT_WAIVER]')
+          : (baseRemarks || null);
+
         const paymentRecord = await tx.payment.create({
           data: {
             dealId: deal.id,
@@ -1681,7 +1709,7 @@ router.post(
             accountName: selectedAccount,
             cashCollectorName: isCash ? cashCollectorName.trim() : null,
             status: 'PENDING_VERIFICATION',
-            remarks: notes ? notes.trim() : null,
+            remarks: finalRemarks,
             verificationNotes: null,
           },
         });
@@ -1752,7 +1780,13 @@ router.post(
           }
           return sum;
         }, 0);
-        const newPendingAmount = Math.max(0, totalDealAmount - newAmountReceived);
+        const hasNonGstWaiver =
+          String(paymentToVerify.remarks || '').includes('[NON_GST_SETTLEMENT_WAIVER]') &&
+          String(paymentToVerify.accountName || '').trim().toLowerCase() === 'tendermart private limited';
+        const effectiveTotalAmount = hasNonGstWaiver
+          ? Math.min(totalDealAmount, newAmountReceived)
+          : totalDealAmount;
+        const newPendingAmount = Math.max(0, effectiveTotalAmount - newAmountReceived);
         const isFullyPaid = newPendingAmount === 0;
 
         const narrationText = transactionRemark && transactionRemark.trim() ? transactionRemark.trim() : undefined;
@@ -1764,13 +1798,18 @@ router.post(
               status: 'VERIFIED',
               verifiedById: req.user.id,
               verifiedAt: new Date(),
-              verificationNotes: notes || 'Balance payment verified in bank credit.',
+              verificationNotes:
+                notes ||
+                (hasNonGstWaiver
+                  ? 'Balance payment verified (Non-GST settlement: remaining GST waived).'
+                  : 'Balance payment verified in bank credit.'),
               ...(narrationText ? { narration: narrationText } : {}),
             },
           }),
           prisma.deal.update({
             where: { id: deal.id },
             data: {
+              ...(hasNonGstWaiver ? { totalAmount: effectiveTotalAmount } : {}),
               amountReceived: newAmountReceived,
               pendingAmount: newPendingAmount,
               paymentType: isFullyPaid ? 'FULL_PAYMENT' : 'PART_PAYMENT',

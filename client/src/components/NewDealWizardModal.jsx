@@ -761,6 +761,8 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
     }
     setSubmitting(true);
 
+    let createdNewDealId = null;
+
     try {
       const payload = {
         ...form,
@@ -809,6 +811,7 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       } else {
         const dealRes = await api.post('/deals', payload);
         targetDealId = dealRes.data.dealId;
+        createdNewDealId = targetDealId;
       }
 
       const dealId = targetDealId;
@@ -896,11 +899,21 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       onClose();
     } catch (err) {
       console.error('Submit deal error:', err);
+      if (createdNewDealId) {
+        try {
+          await api.delete(`/deals/${createdNewDealId}`);
+        } catch (rollbackErr) {
+          console.warn('Failed to rollback incomplete deal:', createdNewDealId, rollbackErr);
+        }
+      }
       const errMsg = typeof err.response?.data?.error === 'string'
         ? err.response.data.error
         : (err.response?.data?.message || err.message || 'Failed to submit deal.');
-      setError(String(errMsg));
-      toast.error(String(errMsg));
+      const finalMsg = createdNewDealId
+        ? `Document upload failed (${errMsg}). The incomplete deal was rolled back—please try submitting again.`
+        : String(errMsg);
+      setError(finalMsg);
+      toast.error(finalMsg);
     } finally {
       setSubmitting(false);
     }
