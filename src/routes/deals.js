@@ -618,6 +618,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       standardAmount,
       totalAmount,
       amountReceived,
+      priorAmountReceived,
       paymentType, // FULL_PAYMENT or PART_PAYMENT
       paymentMode,
       transactionReference,
@@ -651,7 +652,9 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
 
     const totalVal = parseFloat(totalAmount) || 0;
     const receivedVal = parseFloat(amountReceived) || 0;
-    const pendingVal = Math.max(0, totalVal - receivedVal);
+    const priorVal = Math.max(0, parseFloat(priorAmountReceived) || 0);
+    const totalSettledVal = priorVal + receivedVal;
+    const pendingVal = Math.max(0, totalVal - totalSettledVal);
     const standardVal = parseFloat(standardAmount) || totalVal;
 
     if (totalVal <= 0) {
@@ -660,6 +663,10 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
 
     if (receivedVal <= 0) {
       return res.status(400).json({ error: 'Amount received must be greater than zero.' });
+    }
+
+    if (totalSettledVal > totalVal + 0.01) {
+      return res.status(400).json({ error: 'Prior collected amount + current amount received cannot exceed total deal amount.' });
     }
 
     const dealCode = await generateDealCode();
@@ -721,11 +728,11 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
           assignedLegalUserId: soleLegalUser?.id || null,
           standardAmount: standardVal,
           totalAmount: totalVal,
-          amountReceived: receivedVal,
+          amountReceived: totalSettledVal,
           pendingAmount: pendingVal,
           receivingAccount: selectedAccount.toUpperCase(),
           disbursementPercentage: resolveDisbursementPercentage(hasDisbursement, disbursementPercentage),
-          paymentType: paymentType || (pendingVal > 0 ? 'PART_PAYMENT' : 'FULL_PAYMENT'),
+          paymentType: pendingVal > 0 ? 'PART_PAYMENT' : 'FULL_PAYMENT',
           isBdmEntryComplete: true,
           bdmHandoverAt: new Date(),
           remarks: (paymentRemarks || remarks || '').trim().toUpperCase() || null,
@@ -747,7 +754,28 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
         })),
       });
 
-      // 5. Create Payment record for initial tranche with payment remarks, account, and cash info
+      // 5. Create Payment record(s): optional Tranche #0 for Pre-CRM prior collection + Tranche #1 for current collection
+      if (priorVal > 0) {
+        await tx.payment.create({
+          data: {
+            dealId: deal.id,
+            trancheNumber: 0,
+            amount: priorVal,
+            paymentDate: new Date(),
+            paymentMode: paymentMode || 'UPI',
+            transactionReference: 'PRE-CRM PRIOR COLLECTION (EXCLUDED FROM CURRENT ACHIEVEMENT)',
+            paymentProofUrl: null,
+            accountName: selectedAccount.toUpperCase(),
+            cashCollectorName: null,
+            status: 'VERIFIED',
+            verifiedById: req.user.id,
+            verifiedAt: new Date(),
+            verificationNotes: 'Pre-CRM prior payment recorded for settlement balance.',
+            remarks: 'PRE-CRM PRIOR COLLECTION',
+          },
+        });
+      }
+
       const finalTxRef = isCashPayment
         ? (transactionReference && transactionReference.trim() ? transactionReference.trim().toUpperCase() : `CASH: COLLECTED BY ${cashCollectorName.trim().toUpperCase()}`)
         : (transactionReference && transactionReference.trim() ? transactionReference.trim().toUpperCase() : `${(paymentMode || 'Online').toUpperCase()} - ${selectedAccount.toUpperCase()}`);
@@ -771,6 +799,16 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       return deal;
     }, { maxWait: 15000, timeout: 30000 });
 
+    const isPreCrmDeal = priorVal > 0;
+    const portalCredentials = isPreCrmDeal
+      ? null
+      : await provisionClientPortalAccount({
+          name: clientName,
+          companyName,
+          email: clientEmail,
+          phone: clientPhone,
+        });
+
     await recordAuditLog({
       dealId: result.id,
       userId: req.user.id,
@@ -778,6 +816,8 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       fromStage: null,
       toStage: 'STAGE_04_ACCOUNTS_VERIFICATION',
       remarks: `Deal ${dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue. Total: ₹${totalVal}, Received: ₹${receivedVal}.`,
+      skipNotification: isPreCrmDeal,
+      portalCredentials,
     });
 
     // If converted from an LMS lead OR matching an existing active LMS lead (by phone, email, or company name),
@@ -895,6 +935,7 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
       standardAmount,
       totalAmount,
       amountReceived,
+      priorAmountReceived,
       paymentType,
       paymentMode,
       transactionReference,
@@ -927,7 +968,9 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
 
     const totalVal = parseFloat(totalAmount) || 0;
     const receivedVal = parseFloat(amountReceived) || 0;
-    const pendingVal = Math.max(0, totalVal - receivedVal);
+    const priorVal = Math.max(0, parseFloat(priorAmountReceived) || 0);
+    const totalSettledVal = priorVal + receivedVal;
+    const pendingVal = Math.max(0, totalVal - totalSettledVal);
     const standardVal = parseFloat(standardAmount) || totalVal;
 
     if (totalVal <= 0) {
@@ -936,6 +979,10 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
 
     if (receivedVal <= 0) {
       return res.status(400).json({ error: 'Amount received must be greater than zero.' });
+    }
+
+    if (totalSettledVal > totalVal + 0.01) {
+      return res.status(400).json({ error: 'Prior collected amount + current amount received cannot exceed total deal amount.' });
     }
 
     const validCoBdmIds = Array.isArray(coBdmIds)
@@ -1055,10 +1102,50 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
         });
       }
 
+      const tranche0 = (deal.payments || []).find((p) => p.trancheNumber === 0);
+      let effectivePriorVal = tranche0 ? parseFloat(tranche0.amount) || 0 : 0;
+      if (priorAmountReceived !== undefined) {
+        const requestedPriorVal = Math.max(0, parseFloat(priorAmountReceived) || 0);
+        effectivePriorVal = requestedPriorVal;
+        if (requestedPriorVal > 0) {
+          if (tranche0) {
+            await tx.payment.update({
+              where: { id: tranche0.id },
+              data: {
+                amount: requestedPriorVal,
+                accountName: selectedAccount.toUpperCase(),
+                status: 'VERIFIED',
+              },
+            });
+          } else {
+            await tx.payment.create({
+              data: {
+                dealId: deal.id,
+                trancheNumber: 0,
+                amount: requestedPriorVal,
+                paymentDate: new Date(),
+                paymentMode: paymentMode || 'UPI',
+                transactionReference: 'PRE-CRM PRIOR COLLECTION (EXCLUDED FROM CURRENT ACHIEVEMENT)',
+                paymentProofUrl: null,
+                accountName: selectedAccount.toUpperCase(),
+                cashCollectorName: null,
+                status: 'VERIFIED',
+                verifiedById: req.user.id,
+                verifiedAt: new Date(),
+                verificationNotes: 'Pre-CRM prior payment recorded for settlement balance.',
+                remarks: 'PRE-CRM PRIOR COLLECTION',
+              },
+            });
+          }
+        } else if (tranche0) {
+          await tx.payment.delete({ where: { id: tranche0.id } });
+        }
+      }
+
       const otherVerifiedTranchesTotal = (deal.payments || [])
         .filter((p) => p.trancheNumber > 1 && p.status === 'VERIFIED')
         .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
-      const totalReceivedAll = receivedVal + otherVerifiedTranchesTotal;
+      const totalReceivedAll = effectivePriorVal + receivedVal + otherVerifiedTranchesTotal;
       const finalPendingVal = Math.max(0, totalVal - totalReceivedAll);
 
       // If BDM changed Tranche 1 amount, total deal amount, or settled the full deal, clear stale unverified Tranche 2+ entries

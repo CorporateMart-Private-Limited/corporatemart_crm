@@ -52,7 +52,7 @@ router.get('/stats', authenticateToken, async (req, res) => {
         payment_stats AS (
           SELECT
             COUNT(*) FILTER (WHERE p.status = 'PENDING_VERIFICATION' AND p."trancheNumber" > 1)::int as pending_balance_verifications,
-            COALESCE(SUM((p.amount / (CASE WHEN LOWER(TRIM(COALESCE(p."accountName", d."receivingAccount", ''))) = 'tendermart private limited' THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = p."dealId") + 1.0)) FILTER (WHERE p.status = 'VERIFIED'), 0)::float as total_collected
+            COALESCE(SUM((p.amount / (CASE WHEN LOWER(TRIM(COALESCE(p."accountName", d."receivingAccount", ''))) = 'tendermart private limited' THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = p."dealId") + 1.0)) FILTER (WHERE p.status = 'VERIFIED' AND p."trancheNumber" > 0), 0)::float as total_collected
           FROM "payments" p
           INNER JOIN "deals" d ON d.id = p."dealId"
           WHERE p."dealId" IN (SELECT id FROM bdm_deals)
@@ -419,7 +419,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         let dealVerifiedCollected = 0;
         if (d.payments && d.payments.length > 0) {
           dealVerifiedCollected = d.payments
-            .filter((p) => p.status === 'VERIFIED')
+            .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
             .reduce((sum, p) => sum + Number(p.amount || 0), 0);
         } else if (d.isAccountsVerified || !['STAGE_01_PAYMENT_RECEIVED', 'STAGE_02_DOCUMENTS_COLLECTED', 'STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'].includes(d.stage)) {
           dealVerifiedCollected = Number(d.amountReceived || 0);

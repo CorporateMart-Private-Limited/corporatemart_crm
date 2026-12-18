@@ -67,7 +67,7 @@ const STAGE_LABELS = {
 function getDealVerifiedCollected(d) {
   if (d.payments && Array.isArray(d.payments) && d.payments.length > 0) {
     return d.payments
-      .filter((p) => p.status === 'VERIFIED')
+      .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
       .reduce((sum, p) => sum + Number(p.amount || 0), 0);
   }
   if (d.isAccountsVerified || !['STAGE_01_PAYMENT_RECEIVED', 'STAGE_02_DOCUMENTS_COLLECTED', 'STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'].includes(d.stage)) {

@@ -377,6 +377,16 @@ async function notifyCustomerStageChange({
       return;
     }
 
+    const isPreCrmDeal = Array.isArray(deal.payments) && deal.payments.some((p) => p.trancheNumber === 0);
+    const isOperationsDeliverableEmail =
+      Boolean(attachCertificates) ||
+      ['SERVICE_COMPLETED', 'FINAL_DOCS_DELIVERED', 'INDIVIDUAL_SERVICE_COMPLETED', 'OPERATIONS_FINAL_DELIVERABLE'].includes(event);
+
+    if (isPreCrmDeal && !isOperationsDeliverableEmail) {
+      console.log(`[EmailService] Skipping stage email (${event}) for Pre-CRM Deal ${deal.dealCode}`);
+      return;
+    }
+
     const clientEmail = deal.client.email.trim();
     if (!clientEmail || !clientEmail.includes('@')) {
       console.log(`[EmailService] Invalid client email "${clientEmail}" for deal ${deal.dealCode}.`);

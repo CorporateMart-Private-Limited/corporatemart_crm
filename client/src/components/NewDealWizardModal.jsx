@@ -112,11 +112,23 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
               ],
           standardAmount: String(dealToEdit.standardAmount || ''),
           totalAmount: String(dealToEdit.totalAmount || ''),
-          amountReceived: String(dealToEdit.payments?.[0]?.amount || dealToEdit.amountReceived || ''),
+          amountReceived: String(
+            (dealToEdit.payments?.find((p) => p.trancheNumber === 1) || dealToEdit.payments?.[0])?.amount ||
+              dealToEdit.amountReceived ||
+              ''
+          ),
+          hasPriorPayment: Boolean(dealToEdit.payments?.some((p) => p.trancheNumber === 0)),
+          priorAmountReceived: (() => {
+            const t0 = dealToEdit.payments?.find((p) => p.trancheNumber === 0);
+            return t0 ? String(t0.amount || '') : '';
+          })(),
           paymentType: dealToEdit.paymentType || 'PART_PAYMENT',
-          paymentMode: dealToEdit.payments?.[0]?.paymentMode || 'UPI',
-          transactionReference: dealToEdit.payments?.[0]?.transactionReference || '',
-          paymentDate: dealToEdit.payments?.[0]?.paymentDate ? dealToEdit.payments[0].paymentDate.split('T')[0] : new Date().toISOString().split('T')[0],
+          paymentMode: (dealToEdit.payments?.find((p) => p.trancheNumber === 1) || dealToEdit.payments?.[0])?.paymentMode || 'UPI',
+          transactionReference: (dealToEdit.payments?.find((p) => p.trancheNumber === 1) || dealToEdit.payments?.[0])?.transactionReference || '',
+          paymentDate: (() => {
+            const t1 = dealToEdit.payments?.find((p) => p.trancheNumber === 1) || dealToEdit.payments?.[0];
+            return t1?.paymentDate ? t1.paymentDate.split('T')[0] : new Date().toISOString().split('T')[0];
+          })(),
           hasDisbursement:
             dealToEdit.disbursementPercentage !== null && dealToEdit.disbursementPercentage !== undefined
               ? 'YES'
@@ -256,6 +268,8 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
     standardAmount: '0',
     totalAmount: '0',
     amountReceived: '',
+    hasPriorPayment: false,
+    priorAmountReceived: '',
     paymentType: 'PART_PAYMENT',
     paymentMode: 'UPI',
     transactionReference: '',
@@ -361,8 +375,9 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
 
   const standardVal = parseFloat(form.standardAmount) || 0;
   const totalVal = parseFloat(form.totalAmount) || 0;
+  const priorVal = form.hasPriorPayment ? Math.max(0, parseFloat(form.priorAmountReceived) || 0) : 0;
   const receivedVal = parseFloat(form.amountReceived) || 0;
-  const pendingVal = Math.max(0, totalVal - receivedVal);
+  const pendingVal = Math.max(0, totalVal - priorVal - receivedVal);
 
   const totalServiceFee = form.services.reduce(
     (sum, s) => sum + (parseFloat(s.dealAmount !== undefined ? s.dealAmount : s.serviceFee) || 0),
@@ -752,6 +767,7 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
         standardAmount: standardVal,
         totalAmount: totalVal,
         amountReceived: receivedVal,
+        priorAmountReceived: priorVal,
         paymentType: pendingVal > 0 ? 'PART_PAYMENT' : 'FULL_PAYMENT',
         hasDisbursement: form.hasDisbursement,
         disbursementPercentage:
@@ -1611,6 +1627,56 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
                 <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-2">
                   <Wallet className="w-4 h-4 text-slate-600" /> Initial Payment Tranche & Proof
                 </h3>
+
+                <div className="p-3 bg-white border border-indigo-200 rounded-lg space-y-2.5">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.hasPriorPayment)}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          hasPriorPayment: e.target.checked,
+                          priorAmountReceived: e.target.checked ? prev.priorAmountReceived : '',
+                        }))
+                      }
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>Pre-CRM / Prior-Month Deal (Some amount was already collected before CRM)</span>
+                  </label>
+
+                  {form.hasPriorPayment && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="text-xs text-slate-700 font-semibold block mb-1">
+                          Amount Already Collected Before CRM (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={totalVal}
+                          value={form.priorAmountReceived}
+                          placeholder="e.g. 20000"
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const num = Math.min(totalVal, Math.max(0, parseFloat(raw) || 0));
+                            setForm((prev) => ({
+                              ...prev,
+                              priorAmountReceived: raw === '' ? '' : String(num),
+                            }));
+                          }}
+                          onWheel={(e) => e.target.blur()}
+                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs text-slate-900 font-bold font-mono focus:bg-white focus:outline-none focus:border-indigo-600"
+                        />
+                      </div>
+                      <div className="flex items-center text-[11px] text-slate-600 bg-indigo-50/70 border border-indigo-100 rounded-lg px-3 py-2">
+                        <span>
+                          Only the remaining payment entered in <strong className="text-slate-800">Amount Received (₹)</strong> below will be counted in current month achievement (after GST &amp; Co-BDM split).
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
                   <div>

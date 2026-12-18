@@ -658,7 +658,7 @@ export default function App() {
                     let dealVerifiedCollected = 0;
                     if (Array.isArray(d.payments) && d.payments.length > 0) {
                       dealVerifiedCollected = d.payments
-                        .filter((p) => p.status === 'VERIFIED')
+                        .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
                         .reduce((sum, p) => sum + Number(p.amount || 0), 0);
                     } else if (
                       matchesDateFilterValue(d.createdAt) &&

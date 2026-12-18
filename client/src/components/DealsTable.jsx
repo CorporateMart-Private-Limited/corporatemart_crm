@@ -77,19 +77,35 @@ export default function DealsTable({
 
               const pending = Math.round(Number(deal.pendingAmount || 0));
               const isRejected = deal.stage.includes('REJECTED');
+              const preCrmPayment = Array.isArray(deal.payments)
+                ? deal.payments.find((p) => p.trancheNumber === 0)
+                : null;
+              const isPreCrmDeal = Boolean(preCrmPayment);
 
               return (
                 <tr
                   key={deal.id}
                   onClick={() => onSelectDeal(deal.id)}
-                  className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                  className={`cursor-pointer transition-colors ${
+                    isPreCrmDeal
+                      ? 'bg-amber-50/60 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                      : 'hover:bg-slate-50/80'
+                  }`}
                 >
                   {/* Deal Code & BDM (Strict 2-Line Rhythm) */}
                   <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                    <div>
+                    <div className="flex items-center gap-1.5">
                       <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200 text-xs inline-block">
                         {deal.dealCode}
                       </span>
+                      {isPreCrmDeal && (
+                        <span
+                          className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                          title={`Pre-CRM Deal • Prior Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                        >
+                          Pre-CRM
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1.5 whitespace-nowrap">
                       <span>BDM:</span>
