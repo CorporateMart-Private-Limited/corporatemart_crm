@@ -254,7 +254,7 @@ export default function App() {
       fetchData(dealsPage, dealsLimit);
       fetchTodayMeetings();
     }
-//added comment
+//added comment 2
     const handleLeadsChanged = () => {
       fetchTodayMeetings();
     };
