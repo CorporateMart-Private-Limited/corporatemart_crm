@@ -46,6 +46,11 @@ import { toast } from '../context/ToastContext';
 import { exportLeadsToCsv, exportLmsBdmTrackerToCsv } from '../lib/exportCsv';
 import CountryCodePhoneInput from './CountryCodePhoneInput';
 import PortalLoader from './PortalLoader';
+import QuotationGeneratorModal, {
+  QuotationDocumentPreview,
+  printQuotationDocument,
+  computeQuotationTotals,
+} from './QuotationGeneratorModal';
 
 // -----------------------------------------------------------------------------
 // MASTER CONFIGURATION & DROPDOWN DATA
@@ -607,6 +612,66 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
   };
 
   const [form, setForm] = useState(initialFormState);
+  const [quotationModalLead, setQuotationModalLead] = useState(null);
+  const [previewQuotationLead, setPreviewQuotationLead] = useState(null);
+  const [generatedQuotations, setGeneratedQuotations] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('lms_generated_quotations') || '{}');
+    } catch {
+      return {};
+    }
+  });
+
+  const handleSaveGeneratedQuotation = (leadId, quotationData) => {
+    setGeneratedQuotations((prev) => {
+      const next = { ...prev, [leadId]: quotationData };
+      try {
+        localStorage.setItem('lms_generated_quotations', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    setQuotationModalLead(null);
+    toast.success('Quotation generated and ready to preview/download.');
+  };
+
+  const handleDeleteGeneratedQuotation = (leadId) => {
+    setGeneratedQuotations((prev) => {
+      const next = { ...prev };
+      delete next[leadId];
+      try {
+        localStorage.setItem('lms_generated_quotations', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    if (previewQuotationLead?.id === leadId) {
+      setPreviewQuotationLead(null);
+    }
+    toast.success('Quotation removed.');
+  };
+
+  const handleDownloadGeneratedQuotation = async (quotation) => {
+    if (!quotation) return;
+    try {
+      const res = await api.post('/leads/quotation-excel', quotation, {
+        responseType: 'blob',
+      });
+      const blob = new Blob([res.data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const safeName = (quotation.companyName || 'Client').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40);
+      a.href = url;
+      a.download = `Quotation_${safeName}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success('Quotation Excel downloaded.');
+    } catch (err) {
+      toast.error('Failed to download quotation Excel: ' + (err.response?.data?.error || err.message));
+    }
+  };
 
   // Lock form fields:
   // - BDM-I locked to logged-in BDM
@@ -1891,6 +1956,12 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
       showDuplicatePhonePopup(
         `This mobile number is already registered in LMS for "${duplicatePhoneLead.companyName}".`
       );
+      return;
+    }
+
+    const cleanEmailId = (form.emailId || '').trim();
+    if (!cleanEmailId || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmailId)) {
+      toast.warning('Client Email ID is mandatory. Please enter a valid email address.', 'Email Required');
       return;
     }
 
@@ -3225,12 +3296,13 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
 
               <div>
                 <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                  Email ID
+                  Email ID <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="email"
+                    required
                     readOnly={Boolean(form.parentLeadId)}
                     value={form.emailId}
                     onChange={(e) => setForm({ ...form, emailId: e.target.value })}
@@ -4719,58 +4791,150 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                                 </div>
                               </div>
 
-                              {/* Follow-up Timeline Summary in Drawer */}
-                              <div className="bg-slate-50 p-3 rounded-lg border border-slate-200/70 text-xs space-y-1.5">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-[10px] uppercase font-bold text-slate-500 flex items-center gap-1.5">
-                                    <Clock className="w-3.5 h-3.5 text-indigo-500" /> Follow-up Status History ({leadFollowUps.length})
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setFollowUpModalLead(lead);
-                                      setFollowUpForm({
-                                        date: getTodayDateStr(),
-                                        status: 'Hot',
-                                        remarks: '',
-                                        expectedDateOfCloser: lead.expectedDateOfCloser ? new Date(lead.expectedDateOfCloser).toISOString().split('T')[0] : '',
-                                      });
-                                    }}
-                                    className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 bg-white hover:bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded transition shadow-2xs flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <Plus className="w-3 h-3" /> Add Follow-up
-                                  </button>
-                                </div>
-                                {leadFollowUps.length > 0 ? (
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 pt-1">
-                                    {leadFollowUps.map((fu, idx) => (
-                                      <div
-                                        key={fu.id || idx}
-                                        className="flex items-center justify-between bg-white border border-slate-200 rounded p-2 text-xs shadow-2xs"
-                                      >
-                                        <div className="flex items-center gap-1 font-mono text-slate-700 font-semibold">
-                                          <Calendar className="w-3 h-3 text-slate-400" />
-                                          <span>{fu.date ? new Date(fu.date).toLocaleDateString('en-IN') : 'N/A'}</span>
-                                          <span className="text-[9px] text-slate-400 font-bold uppercase tracking-tight">[Freeze]</span>
-                                        </div>
-                                        <span
-                                          className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold border ${fu.status === 'Hot'
-                                            ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                            : fu.status === 'Warm'
-                                              ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                              : fu.status === 'Closed'
-                                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                                : 'bg-slate-100 text-slate-600 border-slate-300'
-                                            }`}
-                                        >
-                                          {fu.status}
-                                        </span>
-                                      </div>
-                                    ))}
+                              {/* Follow-up Timeline & Quotation Generation (50/50 split) */}
+                              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                {/* Left Half: Follow-up Timeline Summary in Drawer */}
+                                <div className="bg-slate-50 p-3 rounded-lg border border-slate-200/70 text-xs space-y-1.5 flex flex-col">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[10px] uppercase font-bold text-slate-500 flex items-center gap-1.5">
+                                      <Clock className="w-3.5 h-3.5 text-indigo-500" /> Follow-up Status History ({leadFollowUps.length})
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFollowUpModalLead(lead);
+                                        setFollowUpForm({
+                                          date: getTodayDateStr(),
+                                          status: 'Hot',
+                                          remarks: '',
+                                          expectedDateOfCloser: lead.expectedDateOfCloser ? new Date(lead.expectedDateOfCloser).toISOString().split('T')[0] : '',
+                                        });
+                                      }}
+                                      className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 bg-white hover:bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded transition shadow-2xs flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Plus className="w-3 h-3" /> Add Follow-up
+                                    </button>
                                   </div>
-                                ) : (
-                                  <span className="text-[11px] text-slate-400 italic block">No follow-ups recorded yet.</span>
-                                )}
+                                  {leadFollowUps.length > 0 ? (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                      {leadFollowUps.map((fu, idx) => (
+                                        <div
+                                          key={fu.id || idx}
+                                          className="flex items-center justify-between bg-white border border-slate-200 rounded p-2 text-xs shadow-2xs"
+                                        >
+                                          <div className="flex items-center gap-1 font-mono text-slate-700 font-semibold">
+                                            <Calendar className="w-3 h-3 text-slate-400" />
+                                            <span>{fu.date ? new Date(fu.date).toLocaleDateString('en-IN') : 'N/A'}</span>
+                                            <span className="text-[9px] text-slate-400 font-bold uppercase tracking-tight">[Freeze]</span>
+                                          </div>
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold border ${fu.status === 'Hot'
+                                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                              : fu.status === 'Warm'
+                                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                                : fu.status === 'Closed'
+                                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                                  : 'bg-slate-100 text-slate-600 border-slate-300'
+                                              }`}
+                                          >
+                                            {fu.status}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span className="text-[11px] text-slate-400 italic block">No follow-ups recorded yet.</span>
+                                  )}
+                                </div>
+
+                                {/* Right Half: Quotation Generation & Preview */}
+                                <div className="bg-slate-50 p-3 rounded-lg border border-slate-200/70 text-xs space-y-2 flex flex-col">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="text-[10px] uppercase font-bold text-slate-500 flex items-center gap-1.5">
+                                      <FileText className="w-3.5 h-3.5 text-indigo-500" /> Quotation Generation &amp; Preview
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setQuotationModalLead(lead)}
+                                      className="text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 border border-indigo-600 px-2.5 py-1 rounded transition shadow-2xs flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Sparkles className="w-3 h-3" /> {generatedQuotations[lead.id] ? 'Edit Quotation' : 'Generate Quotation'}
+                                    </button>
+                                  </div>
+
+                                  <div className="flex-1 bg-white border border-slate-200 rounded-lg p-3 flex flex-col justify-center min-h-[72px]">
+                                    {generatedQuotations[lead.id] ? (() => {
+                                      const q = generatedQuotations[lead.id];
+                                      const { grandTotal } = computeQuotationTotals(q);
+                                      return (
+                                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                                          <div className="flex items-center gap-2 min-w-0">
+                                            <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center shrink-0">
+                                              <FileText className="w-4 h-4" />
+                                            </div>
+                                            <div className="min-w-0">
+                                              <div className="text-xs font-bold text-slate-900 truncate">
+                                                Quotation — {q.companyName}
+                                              </div>
+                                              <div className="text-[10px] text-slate-500 font-mono">
+                                                {q.date} • {(q.services || []).length} service(s) • ₹{Math.round(grandTotal).toLocaleString('en-IN')}
+                                              </div>
+                                            </div>
+                                          </div>
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            <button
+                                              type="button"
+                                              onClick={() => setPreviewQuotationLead(lead)}
+                                              className="px-2.5 py-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 flex items-center gap-1 cursor-pointer"
+                                            >
+                                              <Eye className="w-3 h-3" /> Preview
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => printQuotationDocument(q)}
+                                              className="px-2.5 py-1 rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-semibold text-indigo-700 flex items-center gap-1 cursor-pointer"
+                                            >
+                                              <Download className="w-3 h-3" /> Download PDF
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleDeleteGeneratedQuotation(lead.id)}
+                                              title="Delete quotation"
+                                              className="p-1 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 flex items-center justify-center cursor-pointer"
+                                            >
+                                              <Trash2 className="w-3 h-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      );
+                                    })() : lead.quotationFileUrl ? (
+                                      <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <FileText className="w-4 h-4 text-indigo-600 shrink-0" />
+                                          <div className="min-w-0">
+                                            <div className="text-xs font-semibold text-slate-800 truncate">
+                                              {lead.quotationFileName || 'Attached Quotation'}
+                                            </div>
+                                            <div className="text-[10px] text-slate-400">
+                                              Attached file — or click Generate Quotation above
+                                            </div>
+                                          </div>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleViewQuotation(lead)}
+                                          className="px-2.5 py-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 flex items-center gap-1 shrink-0 cursor-pointer"
+                                        >
+                                          <Eye className="w-3 h-3" /> Preview
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="text-center text-[11px] text-slate-400">
+                                        No quotation generated yet. Click <strong className="text-slate-600">Generate Quotation</strong> to create one.
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
                               </div>
 
                               {/* Remarks / Notes (if present) */}
@@ -6027,6 +6191,51 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* QUOTATION GENERATOR MODAL */}
+      {quotationModalLead && (
+        <QuotationGeneratorModal
+          lead={quotationModalLead}
+          existingQuotation={generatedQuotations[quotationModalLead.id]}
+          onClose={() => setQuotationModalLead(null)}
+          onSaveQuotation={handleSaveGeneratedQuotation}
+        />
+      )}
+
+      {/* GENERATED QUOTATION PREVIEW MODAL */}
+      {previewQuotationLead && generatedQuotations[previewQuotationLead.id] && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-indigo-600" />
+                <span className="text-sm font-bold text-slate-900">
+                  Quotation Preview — {previewQuotationLead.companyName}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => printQuotationDocument(generatedQuotations[previewQuotationLead.id])}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" /> Download PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewQuotationLead(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200/60 transition"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 bg-slate-100">
+              <QuotationDocumentPreview quotation={generatedQuotations[previewQuotationLead.id]} />
+            </div>
           </div>
         </div>
       )}

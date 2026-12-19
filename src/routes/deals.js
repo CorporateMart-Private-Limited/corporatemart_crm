@@ -135,7 +135,69 @@ async function resolveOpsUserId(input) {
   return null;
 }
 
-async function recordAuditLog({ dealId, userId, action, fromStage, toStage, remarks, skipNotification = false }) {
+function generateClientPortalPassword() {
+  const crypto = require('crypto');
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  let suffix = '';
+  const bytes = crypto.randomBytes(6);
+  for (let i = 0; i < 6; i++) {
+    suffix += chars[bytes[i] % chars.length];
+  }
+  return `CM@${suffix}`;
+}
+
+async function provisionClientPortalAccount({ name, companyName, email, phone }) {
+  try {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) return null;
+
+    const portalBaseUrl = (process.env.CLIENT_PORTAL_URL || 'https://www.corporate-mart.com').replace(/\/+$/, '');
+    const apiKey = process.env.CLIENT_PORTAL_API_KEY || '';
+    if (!apiKey) return null;
+
+    const password = generateClientPortalPassword();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const resp = await fetch(`${portalBaseUrl}/api/portal/crm/provision-client`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-crm-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          name: name || companyName || 'Client',
+          companyName: companyName || name || 'Corporate Client',
+          email: cleanEmail,
+          phone: phone || '',
+          password,
+        }),
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        console.warn('[ClientPortal Provision] Non-OK response:', resp.status);
+        return null;
+      }
+      const data = await resp.json();
+      if (data && data.success) {
+        return {
+          url: `${portalBaseUrl}/client`,
+          email: data.email || cleanEmail,
+          password: data.created ? (data.password || password) : null,
+          isExistingAccount: !data.created,
+        };
+      }
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch (err) {
+    console.warn('[ClientPortal Provision] Skipped:', err.message);
+    return null;
+  }
+}
+
+async function recordAuditLog({ dealId, userId, action, fromStage, toStage, remarks, skipNotification = false, portalCredentials = null }) {
   try {
     await prisma.auditLog.create({
       data: {
@@ -166,6 +228,7 @@ async function recordAuditLog({ dealId, userId, action, fromStage, toStage, rema
         dealId,
         event: action,
         notes: remarks,
+        portalCredentials,
       }).catch((e) => console.error('[EmailService] Stage notification error:', e));
     }
   } catch (err) {
@@ -771,6 +834,13 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       return deal;
     }, { maxWait: 15000, timeout: 30000 });
 
+    const portalCredentials = await provisionClientPortalAccount({
+      name: clientName,
+      companyName,
+      email: clientEmail,
+      phone: clientPhone,
+    });
+
     await recordAuditLog({
       dealId: result.id,
       userId: req.user.id,
@@ -778,6 +848,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       fromStage: null,
       toStage: 'STAGE_04_ACCOUNTS_VERIFICATION',
       remarks: `Deal ${dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue. Total: ₹${totalVal}, Received: ₹${receivedVal}.`,
+      portalCredentials,
     });
 
     // If converted from an LMS lead OR matching an existing active LMS lead (by phone, email, or company name),

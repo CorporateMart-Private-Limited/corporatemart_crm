@@ -4,9 +4,11 @@ const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
+const ExcelJS = require('exceljs');
 const prisma = require('../lib/prisma');
 const { uploadFile, getSignedUrl, BUCKET_NAME, supabase } = require('../lib/storage');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
+const { sendLmsEnquiryEmail, sendLmsFollowUpEmail, sendLmsLostEmail } = require('../lib/emailService');
 
 // -----------------------------------------------------------------------------
 // MULTER CONFIGURATION FOR QUOTATION UPLOAD (PDF & WORD ONLY)
@@ -368,6 +370,15 @@ async function ensureLeadsTable() {
           ALTER TABLE "leads" ADD COLUMN "parentLeadId" TEXT;
         EXCEPTION WHEN duplicate_column THEN END;
         BEGIN
+          ALTER TABLE "leads" ADD COLUMN "lastFollowUpEmailDate" TEXT;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "lostEmailSentCount" INTEGER DEFAULT 0;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "lastLostEmailSentAt" TIMESTAMP(3);
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
           UPDATE "leads" SET "clientStatus" = 'Hot' WHERE UPPER("clientStatus") = 'HOT';
           UPDATE "leads" SET "clientStatus" = 'Warm' WHERE UPPER("clientStatus") = 'WARM';
           UPDATE "leads" SET "clientStatus" = 'Lost' WHERE UPPER("clientStatus") = 'LOST';
@@ -455,11 +466,267 @@ router.get('/meta', authenticateToken, (req, res) => {
 });
 
 // -----------------------------------------------------------------------------
+// POST /api/leads/quotation-excel - Fill QUOTATION.xlsx template & download
+// -----------------------------------------------------------------------------
+router.post('/quotation-excel', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res) => {
+  try {
+    const {
+      date,
+      companyName,
+      address,
+      city,
+      state,
+      gstApplicable,
+      gstNumber,
+      roundOff,
+      services = [],
+    } = req.body || {};
+
+    const templatePath = path.join(__dirname, '../../QUOTATION.xlsx');
+    if (!fs.existsSync(templatePath)) {
+      return res.status(404).json({ error: 'Quotation template (QUOTATION.xlsx) not found on server.' });
+    }
+
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.readFile(templatePath);
+    const ws = workbook.getWorksheet('Sheet1') || workbook.worksheets[0];
+
+    const todayStr =
+      date ||
+      new Date().toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      });
+
+    ws.getCell('D3').value = todayStr;
+    ws.getCell('A7').value = (companyName || '').trim();
+    ws.getCell('A8').value = [address, city].map((v) => (v || '').trim()).filter(Boolean).join(', ');
+    ws.getCell('A9').value = `State  :   ${(state || '').trim()}`;
+    ws.getCell('A11').value = `GST :  ${gstApplicable && gstNumber ? gstNumber.trim() : 'N/A'}`;
+
+    const cleanServices = Array.isArray(services) ? services.filter((s) => s && s.serviceName) : [];
+    const maxTemplateRows = 7; // Rows 13..19 in QUOTATION.xlsx
+    let subtotal = 0;
+    let totalGst = 0;
+
+    for (let i = 0; i < maxTemplateRows; i++) {
+      const rowNum = 13 + i;
+      const svc = cleanServices[i];
+      if (svc) {
+        const qty = Math.max(1, Number(svc.quantity) || 1);
+        const price = Number(svc.price) || 0;
+        const lineAmt = qty * price;
+        subtotal += lineAmt;
+        totalGst += Number(svc.gst) || 0;
+
+        ws.getCell(`A${rowNum}`).value = qty;
+        ws.getCell(`B${rowNum}`).value = String(svc.serviceName).trim();
+        ws.getCell(`D${rowNum}`).value = lineAmt;
+      } else {
+        ws.getCell(`A${rowNum}`).value = null;
+        ws.getCell(`B${rowNum}`).value = null;
+        ws.getCell(`D${rowNum}`).value = null;
+      }
+    }
+
+    // If more than 7 services, add remaining into total as well
+    if (cleanServices.length > maxTemplateRows) {
+      for (let i = maxTemplateRows; i < cleanServices.length; i++) {
+        const svc = cleanServices[i];
+        const qty = Math.max(1, Number(svc.quantity) || 1);
+        subtotal += qty * (Number(svc.price) || 0);
+        totalGst += Number(svc.gst) || 0;
+      }
+    }
+
+    const roundOffVal = Number(roundOff) || 0;
+    const grandTotal = subtotal + totalGst + roundOffVal;
+
+    ws.getCell('D20').value = subtotal;
+    ws.getCell('A21').value = '    GST';
+    ws.getCell('D21').value = totalGst;
+    ws.getCell('D22').value = roundOffVal;
+    ws.getCell('D23').value = grandTotal;
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const safeName = (companyName || 'Client').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40);
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Quotation_${safeName}.xlsx"`);
+    return res.send(Buffer.from(buffer));
+  } catch (error) {
+    console.error('[LMS] Generate quotation excel error:', error);
+    return res.status(500).json({ error: error.message || 'Failed to generate quotation Excel.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// FOLLOW-UP & LOST FEEDBACK EMAIL SCHEDULER
+// -----------------------------------------------------------------------------
+const isLeadLostStatus = (lead) => {
+  const cs = (lead?.clientStatus || '').trim().toLowerCase();
+  const ls = (lead?.leadStatus || '').trim().toUpperCase();
+  return cs === 'lost' || ls === 'CLOSED_LOST';
+};
+
+async function findBdmUserForLead(lead, fallbackUser = null) {
+  const targetBdmName = (lead?.bdmName1 || fallbackUser?.fullName || '').trim();
+  if (!targetBdmName && !fallbackUser?.id) return fallbackUser || null;
+  const user = await prisma.user.findFirst({
+    where: {
+      OR: [
+        ...(fallbackUser?.id ? [{ id: fallbackUser.id }] : []),
+        ...(targetBdmName ? [{ fullName: { equals: targetBdmName, mode: 'insensitive' } }] : []),
+      ],
+    },
+    select: { fullName: true, phone: true, email: true, workEmail: true },
+  });
+  return user || fallbackUser || null;
+}
+
+async function dispatchInitialLostEmailIfNeeded({ previousLead, updatedLead, fallbackUser } = {}) {
+  try {
+    if (!updatedLead || !isLeadLostStatus(updatedLead)) return false;
+    if (previousLead && isLeadLostStatus(previousLead)) return false;
+    if (Number(updatedLead.lostEmailSentCount || 0) >= 4) return false;
+
+    const bdmUser = await findBdmUserForLead(updatedLead, fallbackUser);
+    const ok = await sendLmsLostEmail({ lead: updatedLead, bdmUser });
+    if (ok) {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "leads"
+         SET "lostEmailSentCount" = COALESCE("lostEmailSentCount", 0) + 1,
+             "lastLostEmailSentAt" = NOW()
+         WHERE "id" = $1`,
+        updatedLead.id
+      );
+    }
+    return ok;
+  } catch (err) {
+    console.error('[LMS] Initial lost email dispatch warning:', err.message);
+    return false;
+  }
+}
+
+let lastFollowUpSweepAt = 0;
+let followUpSweepInFlight = false;
+
+async function processTodayFollowUpEmails({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && (followUpSweepInFlight || now - lastFollowUpSweepAt < 30 * 60 * 1000)) {
+    return { skipped: true };
+  }
+  followUpSweepInFlight = true;
+  lastFollowUpSweepAt = now;
+
+  try {
+    await ensureLeadsTable();
+    const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+    const candidateLeads = await prisma.$queryRawUnsafe(
+      `SELECT * FROM "leads"
+       WHERE "emailId" IS NOT NULL AND TRIM("emailId") != ''
+         AND COALESCE("leadStatus", 'OPEN') NOT IN ('CLOSED_WON', 'CLOSED_LOST')
+         AND LOWER(COALESCE("clientStatus", 'Warm')) NOT IN ('lost', 'closed')
+         AND COALESCE("lastFollowUpEmailDate", '') != $1`,
+      todayStr
+    );
+
+    if (!candidateLeads || candidateLeads.length === 0) {
+      return { checked: 0, sent: 0, date: todayStr };
+    }
+
+    const bdmUsers = await prisma.user.findMany({
+      where: { role: 'BDM', isActive: true },
+      select: { id: true, fullName: true, phone: true, email: true, workEmail: true },
+    });
+
+    const bdmByName = new Map();
+    for (const u of bdmUsers) {
+      const clean = (u.fullName || '').replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
+      if (clean) bdmByName.set(clean, u);
+    }
+
+    let sentCount = 0;
+    for (const lead of candidateLeads) {
+      const status = getLeadFollowUpStatus(lead, todayStr);
+      if (status.targetDateStr === todayStr) {
+        const bdmKey = (lead.bdmName1 || '').trim().toLowerCase();
+        const bdmUser = bdmByName.get(bdmKey) || null;
+        const ok = await sendLmsFollowUpEmail({ lead, bdmUser });
+        if (ok) {
+          await prisma.$executeRawUnsafe(
+            `UPDATE "leads" SET "lastFollowUpEmailDate" = $1 WHERE "id" = $2`,
+            todayStr,
+            lead.id
+          );
+          sentCount++;
+        }
+      }
+    }
+
+    // Lost Lead 10-day interval hammering (1 immediate + 3 follow-ups = max 4 times total per Lost lead)
+    const lostCandidates = await prisma.$queryRawUnsafe(
+      `SELECT * FROM "leads"
+       WHERE "emailId" IS NOT NULL AND TRIM("emailId") != ''
+         AND (LOWER(COALESCE("clientStatus", '')) = 'lost' OR COALESCE("leadStatus", '') = 'CLOSED_LOST')
+         AND COALESCE("lostEmailSentCount", 0) < 4
+         AND (
+           "lastLostEmailSentAt" IS NULL
+           OR "lastLostEmailSentAt" <= NOW() - INTERVAL '10 days'
+         )`
+    );
+
+    let lostSentCount = 0;
+    for (const lead of lostCandidates || []) {
+      const bdmKey = (lead.bdmName1 || '').trim().toLowerCase();
+      const bdmUser = bdmByName.get(bdmKey) || null;
+      const ok = await sendLmsLostEmail({ lead, bdmUser });
+      if (ok) {
+        await prisma.$executeRawUnsafe(
+          `UPDATE "leads"
+           SET "lostEmailSentCount" = COALESCE("lostEmailSentCount", 0) + 1,
+               "lastLostEmailSentAt" = NOW()
+           WHERE "id" = $1`,
+          lead.id
+        );
+        lostSentCount++;
+      }
+    }
+
+    return { checked: candidateLeads.length, sent: sentCount, lostSent: lostSentCount, date: todayStr };
+  } catch (err) {
+    console.error('[LMS] Follow-up email sweep error:', err.message);
+    return { error: err.message };
+  } finally {
+    followUpSweepInFlight = false;
+  }
+}
+
+router.all('/cron/follow-up-emails', async (req, res) => {
+  try {
+    const cronSecret = process.env.CRON_SECRET;
+    if (cronSecret) {
+      const authHeader = req.headers.authorization || '';
+      if (authHeader !== `Bearer ${cronSecret}`) {
+        return res.status(401).json({ error: 'Unauthorized cron request.' });
+      }
+    }
+    const result = await processTodayFollowUpEmails({ force: true });
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Failed to process follow-up emails.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
 // GET /api/leads - Fetch Leads with Filtering & Analytics
 // -----------------------------------------------------------------------------
 router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res) => {
   try {
     await ensureLeadsTable();
+    processTodayFollowUpEmails().catch(() => {});
 
     const {
       scope, // 'my' | 'all'
@@ -1487,6 +1754,12 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
     const phoneDigits = phoneVal.digits;
     const coreDigits = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : phoneDigits;
 
+    const cleanEmailId = emailId ? String(emailId).trim() : '';
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!cleanEmailId || !emailRegex.test(cleanEmailId)) {
+      return res.status(400).json({ error: 'Client Email ID is mandatory. Please enter a valid email address.' });
+    }
+
     // 2. Duplicate check by Company Name & Mobile Number
     // Only enforced for primary/new leads; bypassed when creating an additional requirement linked via parentLeadId
     const normCompanyName = (companyName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -1693,6 +1966,25 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
     );
 
     const [created] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
+
+    // Send LMS initial email: Lost feedback email if created as Lost, otherwise Enquiry confirmation email
+    try {
+      if (isLeadLostStatus(created)) {
+        await dispatchInitialLostEmailIfNeeded({
+          previousLead: null,
+          updatedLead: created,
+          fallbackUser: req.user,
+        });
+      } else {
+        const bdmUser = await findBdmUserForLead(created, req.user);
+        await sendLmsEnquiryEmail({
+          lead: created,
+          bdmUser: bdmUser || req.user,
+        });
+      }
+    } catch (mailErr) {
+      console.error('[LMS] Lead creation email dispatch warning:', mailErr.message);
+    }
 
     return res.status(201).json({
       message: quotationFileName ? 'Lead created successfully with quotation document.' : 'Lead created successfully.',
@@ -1947,6 +2239,14 @@ router.patch('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req
 
     const [updated] = await prisma.$queryRawUnsafe(updateSql, ...params);
 
+    if (!isLeadLostStatus(existing) && isLeadLostStatus(updated)) {
+      await dispatchInitialLostEmailIfNeeded({
+        previousLead: existing,
+        updatedLead: updated,
+        fallbackUser: req.user,
+      });
+    }
+
     return res.json({
       message: 'Lead updated successfully.',
       lead: updated,
@@ -2065,6 +2365,19 @@ router.post('/:id/follow-up', authenticateToken, requireRoles('BDM', 'ADMIN'), a
       WHERE "id" = $${idParamPos}`,
       ...queryParams
     );
+
+    const updatedLeadForLostCheck = {
+      ...lead,
+      clientStatus: finalClientStatus,
+      leadStatus: finalLeadStatus,
+    };
+    if (!isLeadLostStatus(lead) && isLeadLostStatus(updatedLeadForLostCheck)) {
+      await dispatchInitialLostEmailIfNeeded({
+        previousLead: lead,
+        updatedLead: updatedLeadForLostCheck,
+        fallbackUser: req.user,
+      });
+    }
 
     const [updated] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
     const updatedFollowUps = typeof updated.followUps === 'string' ? JSON.parse(updated.followUps) : (updated.followUps || []);

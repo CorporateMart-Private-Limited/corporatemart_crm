@@ -30,6 +30,7 @@ function buildStageEmailHtml({
   bdmPhone,
   bdmEmail,
   isLegalAgreementSent = false,
+  portalCredentials = null,
 }) {
   const cleanDealCode = (dealCode || 'CM-DEAL').trim();
 
@@ -272,6 +273,30 @@ function buildStageEmailHtml({
                 </tr>
               </table>
 
+              <!-- Client Portal Credentials (Sent on Deal Creation) -->
+              ${portalCredentials && portalCredentials.email ? `
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border: 2.5px solid #000000; background-color: #f8fafc; margin-bottom: 24px;">
+                <tr>
+                  <td style="padding: 18px 20px;">
+                    <div style="font-size: 18px; font-weight: 900; color: #000000; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px; border-bottom: 2px solid #000000; padding-bottom: 6px;">
+                      Your Client Portal Access &amp; Credentials
+                    </div>
+                    <div style="font-size: 17px; color: #000000; line-height: 1.7; font-weight: 600;">
+                      <div><strong>Client Portal URL:</strong> <a href="${portalCredentials.url || 'https://www.corporate-mart.com/client'}" style="color: #000000; font-weight: 900; text-decoration: underline;">${portalCredentials.url || 'https://www.corporate-mart.com/client'}</a></div>
+                      <div><strong>Login Email ID:</strong> ${portalCredentials.email}</div>
+                      ${portalCredentials.password
+                        ? `<div><strong>Password:</strong> <span style="font-family: monospace; background-color: #e2e8f0; padding: 2px 6px; border: 1px solid #000000;">${portalCredentials.password}</span></div>`
+                        : `<div><strong>Password:</strong> Use your existing Client Portal password (or reset via Forgot Password on the login page)</div>`
+                      }
+                    </div>
+                    <div style="margin-top: 8px; font-size: 15px; color: #222222; font-weight: 500;">
+                      Log in to track live service progression, KYC documents, and download certificates.
+                    </div>
+                  </td>
+                </tr>
+              </table>
+              ` : ''}
+
               <!-- Representative & Support Contact Box -->
               <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-top: 2.5px solid #000000; padding-top: 20px;">
                 <tr>
@@ -340,6 +365,7 @@ async function notifyCustomerStageChange({
   attachCertificates = false,
   cc,
   replyTo,
+  portalCredentials = null,
 }) {
   try {
     if (!dealId) return;
@@ -659,6 +685,7 @@ async function notifyCustomerStageChange({
       bdmPhone,
       bdmEmail,
       isLegalAgreementSent: isLegalEvent && attachments.length > 0,
+      portalCredentials,
     });
 
     const isLegalCcEvent = LEGAL_EMAIL_EVENTS.has(event) || Boolean(attachAgreement);
@@ -712,7 +739,336 @@ async function notifyCustomerStageChange({
   }
 }
 
+async function sendLmsEnquiryEmail({ lead, bdmUser } = {}) {
+  try {
+    const clientEmail = (lead?.emailId || '').trim().toLowerCase();
+    if (!clientEmail || !clientEmail.includes('@')) {
+      return;
+    }
+
+    const clientName = lead?.directorName || lead?.companyName || 'Valued Client';
+    const companyName = lead?.companyName || 'your organization';
+    const bdmName = bdmUser?.fullName || lead?.bdmName1 || 'Corporate Mart Advisory Desk';
+    const bdmPhone = bdmUser?.phone || '';
+    const bdmEmail = bdmUser?.workEmail || bdmUser?.email || '';
+
+    const supportPhone = process.env.SUPPORT_PHONE || '';
+    const supportEmail = process.env.SUPPORT_EMAIL || process.env.ADMIN_EMAIL || 'Admin@corporate-mart.com';
+    const salesHeadName = process.env.SALES_HEAD_NAME || '';
+    const salesHeadPhone = process.env.SALES_HEAD_PHONE || '';
+    const companyWebsite = process.env.COMPANY_WEBSITE || 'https://corporate-mart.com';
+
+    const subject = 'Thank You for Connecting with Corporate Mart – Your Dedicated Advisor Details';
+
+    const supportLine = supportPhone
+      ? `${supportPhone} (${supportEmail})`
+      : supportEmail;
+    const salesHeadLine = salesHeadName && salesHeadPhone
+      ? `${salesHeadName} — ${salesHeadPhone}`
+      : salesHeadPhone || salesHeadName || supportEmail;
+    const footerLine = supportPhone
+      ? `${companyWebsite} | ${supportPhone}`
+      : companyWebsite;
+
+    const html = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${subject}</title>
+</head>
+<body style="margin:0; padding:0; background-color:#f4f4f5; font-family: Arial, Helvetica, sans-serif; color:#111827;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f4f4f5; padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px; background-color:#ffffff; border:1px solid #e5e7eb; border-radius:10px; overflow:hidden;">
+          <tr>
+            <td style="background-color:#0f172a; padding:20px 24px;">
+              <div style="font-size:18px; font-weight:800; color:#ffffff; letter-spacing:0.3px;">CORPORATE MART</div>
+              <div style="font-size:12px; color:#cbd5e1; margin-top:4px;">Business &amp; Compliance Advisory Desk</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:24px; font-size:15px; line-height:1.65; color:#111827;">
+              <p style="margin:0 0 16px;">Dear <strong>${clientName}</strong>,</p>
+              <p style="margin:0 0 16px;">
+                Thank you for speaking with us regarding your business and compliance requirements for <strong>${companyName}</strong>.
+                We appreciate the opportunity to understand your goals and explore how <strong>Corporate Mart</strong> can support your growth.
+              </p>
+              <p style="margin:0 0 12px;">Your enquiry has been logged with our advisory desk, and your dedicated point of contact is:</p>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; margin:0 0 18px;">
+                <tr>
+                  <td style="padding:14px 16px; font-size:14px; line-height:1.7; color:#0f172a;">
+                    <div><strong>Assigned Business Development Manager (BDM):</strong> ${bdmName}</div>
+                    ${bdmPhone ? `<div><strong>BDM Contact Number:</strong> ${bdmPhone}</div>` : ''}
+                    ${bdmEmail ? `<div><strong>BDM Email:</strong> <a href="mailto:${bdmEmail}" style="color:#0f172a;">${bdmEmail}</a></div>` : ''}
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 12px;">
+                If you require any assistance, have additional questions, or need help regarding any matter at any stage, please feel free to reach out to our support and leadership desk directly:
+              </p>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; margin:0 0 18px;">
+                <tr>
+                  <td style="padding:14px 16px; font-size:14px; line-height:1.7; color:#0f172a;">
+                    <div><strong>Client Support Helpline:</strong> ${supportLine}</div>
+                    <div><strong>Sales Head:</strong> ${salesHeadLine}</div>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 18px;">We look forward to assisting you and building a long-term partnership.</p>
+
+              <p style="margin:0;">
+                Warm regards,<br />
+                <strong>Team Corporate Mart</strong><br />
+                <span style="font-size:13px; color:#475569;">${footerLine}</span>
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+    `.trim();
+
+    const ccList = bdmEmail && bdmEmail.toLowerCase() !== clientEmail ? [bdmEmail] : undefined;
+
+    await sendEmail({
+      to: clientEmail,
+      ...(ccList ? { cc: ccList } : {}),
+      subject,
+      html,
+      fromName: 'Corporate Mart',
+    });
+
+    console.log(`[EmailService] ✓ LMS Enquiry email delivered to ${clientEmail} for ${companyName}`);
+  } catch (error) {
+    console.error('[EmailService] ✗ Failed to send LMS Enquiry email:', error.message);
+  }
+}
+
+async function sendLmsFollowUpEmail({ lead, bdmUser } = {}) {
+  try {
+    const clientEmail = (lead?.emailId || '').trim().toLowerCase();
+    if (!clientEmail || !clientEmail.includes('@')) {
+      return false;
+    }
+
+    const clientName = lead?.directorName || lead?.companyName || 'Valued Client';
+    const companyName = lead?.companyName || 'your organization';
+    const requirementName = (lead?.remarks && lead.remarks.trim().length > 2 && lead.remarks.trim().length <= 120)
+      ? lead.remarks.trim()
+      : 'your business and compliance requirements';
+    const bdmName = bdmUser?.fullName || lead?.bdmName1 || 'Corporate Mart Advisory Desk';
+    const bdmPhone = bdmUser?.phone || '';
+    const bdmEmail = bdmUser?.workEmail || bdmUser?.email || '';
+
+    const supportPhone = process.env.SUPPORT_PHONE || '';
+    const supportEmail = process.env.SUPPORT_EMAIL || process.env.ADMIN_EMAIL || 'Admin@corporate-mart.com';
+    const supportContact = supportPhone || supportEmail;
+
+    const subject = `Following Up on Our Previous Discussion – ${companyName} | Corporate Mart`;
+    const signatureFooter = [bdmPhone, bdmEmail].filter(Boolean).join(' | ');
+
+    const html = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${subject}</title>
+</head>
+<body style="margin:0; padding:0; background-color:#f4f4f5; font-family: Arial, Helvetica, sans-serif; color:#111827;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f4f4f5; padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px; background-color:#ffffff; border:1px solid #e5e7eb; border-radius:10px; overflow:hidden;">
+          <tr>
+            <td style="background-color:#0f172a; padding:20px 24px;">
+              <div style="font-size:18px; font-weight:800; color:#ffffff; letter-spacing:0.3px;">CORPORATE MART</div>
+              <div style="font-size:12px; color:#cbd5e1; margin-top:4px;">Follow-Up &amp; Client Advisory Desk</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:24px; font-size:15px; line-height:1.65; color:#111827;">
+              <p style="margin:0 0 16px;">Dear <strong>${clientName}</strong>,</p>
+              <p style="margin:0 0 14px;">I hope you are doing well.</p>
+              <p style="margin:0 0 16px;">
+                We are reaching out in continuation of our previous conversation regarding <strong>${requirementName}</strong> for <strong>${companyName}</strong>.
+                We were scheduled to connect today to discuss your next steps and answer any questions you may have had.
+              </p>
+              <p style="margin:0 0 16px;">
+                Could you please share an update on your current status and let us know a convenient time to reconnect?
+                Whether you need additional details, or clarification on timelines and documentation, we would be happy to assist right away.
+              </p>
+
+              <p style="margin:0 0 10px;">You can reply directly to this email or reach us at:</p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; margin:0 0 18px;">
+                <tr>
+                  <td style="padding:14px 16px; font-size:14px; line-height:1.7; color:#0f172a;">
+                    <div><strong>Dedicated BDM (${bdmName}):</strong> ${bdmPhone || bdmEmail || supportContact}</div>
+                    <div><strong>Client Support Desk:</strong> ${supportContact}</div>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 18px;">Looking forward to hearing from you.</p>
+
+              <p style="margin:0;">
+                Warm regards,<br />
+                <strong>${bdmName}</strong><br />
+                Business Development Manager, <strong>Corporate Mart</strong><br />
+                ${signatureFooter ? `<span style="font-size:13px; color:#475569;">${signatureFooter}</span>` : ''}
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+    `.trim();
+
+    const ccList = bdmEmail && bdmEmail.toLowerCase() !== clientEmail ? [bdmEmail] : undefined;
+
+    await sendEmail({
+      to: clientEmail,
+      ...(ccList ? { cc: ccList } : {}),
+      ...(bdmEmail ? { replyTo: bdmEmail } : {}),
+      subject,
+      html,
+      fromName: 'Corporate Mart',
+    });
+
+    console.log(`[EmailService] ✓ LMS Follow-Up email delivered to ${clientEmail} for ${companyName}`);
+    return true;
+  } catch (error) {
+    console.error('[EmailService] ✗ Failed to send LMS Follow-Up email:', error.message);
+    return false;
+  }
+}
+
+async function sendLmsLostEmail({ lead, bdmUser } = {}) {
+  try {
+    const clientEmail = (lead?.emailId || '').trim().toLowerCase();
+    if (!clientEmail || !clientEmail.includes('@')) {
+      return false;
+    }
+
+    const clientName = lead?.directorName || lead?.companyName || 'Valued Client';
+    const companyName = lead?.companyName || 'your organization';
+    const bdmEmail = bdmUser?.workEmail || bdmUser?.email || '';
+
+    const supportPhone = process.env.SUPPORT_PHONE || '';
+    const supportEmail = process.env.SUPPORT_EMAIL || process.env.ADMIN_EMAIL || 'Admin@corporate-mart.com';
+    const salesHeadName = process.env.SALES_HEAD_NAME || '';
+    const salesHeadPhone = process.env.SALES_HEAD_PHONE || '';
+    const companyWebsite = process.env.COMPANY_WEBSITE || 'https://corporate-mart.com';
+    const feedbackUrl = 'https://www.corporate-mart.com/feedback.html';
+
+    const subject = 'Thank You for Considering Corporate Mart – We Value Your Feedback';
+    const supportLine = supportPhone ? `${supportPhone} (${supportEmail})` : supportEmail;
+    const salesHeadLine = salesHeadName && salesHeadPhone
+      ? `${salesHeadName} — ${salesHeadPhone}`
+      : salesHeadPhone || salesHeadName || supportEmail;
+    const footerLine = supportPhone ? `${companyWebsite} | ${supportPhone}` : companyWebsite;
+
+    const html = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${subject}</title>
+</head>
+<body style="margin:0; padding:0; background-color:#f4f4f5; font-family: Arial, Helvetica, sans-serif; color:#111827;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f4f4f5; padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px; background-color:#ffffff; border:1px solid #e5e7eb; border-radius:10px; overflow:hidden;">
+          <tr>
+            <td style="background-color:#0f172a; padding:20px 24px;">
+              <div style="font-size:18px; font-weight:800; color:#ffffff; letter-spacing:0.3px;">CORPORATE MART</div>
+              <div style="font-size:12px; color:#cbd5e1; margin-top:4px;">Client Experience &amp; Advisory Desk</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:24px; font-size:15px; line-height:1.65; color:#111827;">
+              <p style="margin:0 0 16px;">Dear <strong>${clientName}</strong>,</p>
+              <p style="margin:0 0 16px;">
+                Thank you for taking the time to connect with <strong>Corporate Mart</strong> and discuss your requirements for <strong>${companyName}</strong>.
+              </p>
+              <p style="margin:0 0 16px;">
+                Even if your plans are on hold for now, we genuinely appreciate the opportunity to have interacted with you.
+                To help us continue improving our services and client experience, we would be grateful if you could spare a minute to share your thoughts—whether regarding pricing, timelines, service scope, or our communication.
+              </p>
+              <p style="margin:0 0 16px;">Please share your quick feedback through the link below:</p>
+
+              <p style="margin:0 0 22px;">
+                <a href="${feedbackUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background-color:#0f172a; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 20px; border-radius:8px;">
+                  👉 Share Your Feedback
+                </a>
+              </p>
+
+              <p style="margin:0 0 12px;">
+                Whenever you are ready to revisit your requirements or if there is anything we can assist you with in the future, we would be delighted to reconnect:
+              </p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; margin:0 0 18px;">
+                <tr>
+                  <td style="padding:14px 16px; font-size:14px; line-height:1.7; color:#0f172a;">
+                    <div><strong>Client Support Desk:</strong> ${supportLine}</div>
+                    <div><strong>Sales Head:</strong> ${salesHeadLine}</div>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 18px;">Wishing you and <strong>${companyName}</strong> continued success ahead.</p>
+
+              <p style="margin:0;">
+                Warm regards,<br />
+                <strong>Team Corporate Mart</strong><br />
+                <span style="font-size:13px; color:#475569;">${footerLine}</span>
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+    `.trim();
+
+    const ccList = bdmEmail && bdmEmail.toLowerCase() !== clientEmail ? [bdmEmail] : undefined;
+
+    await sendEmail({
+      to: clientEmail,
+      ...(ccList ? { cc: ccList } : {}),
+      subject,
+      html,
+      fromName: 'Corporate Mart',
+    });
+
+    console.log(`[EmailService] ✓ LMS Lost Feedback email delivered to ${clientEmail} for ${companyName}`);
+    return true;
+  } catch (error) {
+    console.error('[EmailService] ✗ Failed to send LMS Lost Feedback email:', error.message);
+    return false;
+  }
+}
+
 module.exports = {
   notifyCustomerStageChange,
   buildStageEmailHtml,
+  sendLmsEnquiryEmail,
+  sendLmsFollowUpEmail,
+  sendLmsLostEmail,
 };

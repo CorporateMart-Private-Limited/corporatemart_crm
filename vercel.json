@@ -11,6 +11,12 @@
       "memory": 1024
     }
   },
+  "crons": [
+    {
+      "path": "/api/leads/cron/follow-up-emails",
+      "schedule": "30 4 * * *"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
