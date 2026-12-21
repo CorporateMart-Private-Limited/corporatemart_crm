@@ -1015,8 +1015,32 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
     : 'PENDING';
   const isMilestoneSetToComplete = currentMilestone === 'COMPLETED';
 
-  const isKinjalHandoverService = (s) =>
-    Boolean((s?.notes || '').toLowerCase().includes('pitch deck is sent to client'));
+  const isKinjalUser = (u) =>
+    Boolean(
+      u &&
+      ((u.email || '').toLowerCase().trim() === 'kinjal.pandya@corporatemart.com' ||
+        (u.fullName || '').toLowerCase().includes('kinjal'))
+    );
+
+  const kinjalUserIds = useMemo(() => {
+    const ids = new Set();
+    (opsTeam || []).forEach((m) => {
+      if (isKinjalUser(m) && m.id) ids.add(m.id);
+    });
+    if (isKinjalUser(currentUser) && currentUser?.id) ids.add(currentUser.id);
+    return ids;
+  }, [opsTeam, currentUser]);
+
+  const isKinjalHandoverService = (s) => {
+    if (!s) return false;
+    if ((s.notes || '').toLowerCase().includes('pitch deck is sent to client')) return true;
+    if (s.sectorId === 'PITCH_DECK' && kinjalUserIds.size > 0) {
+      return (s.deal?.documents || []).some(
+        (doc) => doc.documentType === 'FINAL_DELIVERABLE_CERTIFICATE' && kinjalUserIds.has(doc.uploadedByUserId)
+      );
+    }
+    return false;
+  };
 
   // Filtered Services for Manager View
   const filteredServices = useMemo(() => {
@@ -1044,17 +1068,18 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
       } else if (selectedAssigneeFilter !== 'ALL') {
         if (selectedStatusFilter === 'COMPLETED') {
           const selectedMember = (opsTeam || []).find((m) => m.id === selectedAssigneeFilter);
-          const isSelectedKinjal = Boolean(
-            selectedMember &&
-            ((selectedMember.email || '').toLowerCase().trim() === 'kinjal.pandya@corporatemart.com' ||
-              (selectedMember.fullName || '').toLowerCase().includes('kinjal'))
-          );
-          if (statusUpper === 'COMPLETED') {
-            if (s.assignedOpsUserId !== selectedAssigneeFilter) return false;
-          } else if (isKinjalHandoverService(s)) {
-            if (!isSelectedKinjal) return false;
+          const isSelectedKinjal = isKinjalUser(selectedMember);
+          if (isSelectedKinjal) {
+            if (
+              !(statusUpper === 'COMPLETED' && s.assignedOpsUserId === selectedAssigneeFilter) &&
+              !isKinjalHandoverService(s)
+            ) {
+              return false;
+            }
           } else {
-            return false;
+            if (statusUpper !== 'COMPLETED' || s.assignedOpsUserId !== selectedAssigneeFilter) {
+              return false;
+            }
           }
         } else if (s.assignedOpsUserId !== selectedAssigneeFilter) {
           return false;
@@ -1112,10 +1137,18 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
       const assigned = allServices.filter(
         (s) => s.assignedOpsUserId === member.id || (member.email && s.assignedOpsUser?.email === member.email)
       );
+      const assignedIds = new Set(assigned.map((s) => s.id));
+      const kinjalExtraCompleted = isKinjalUser(member)
+        ? allServices.filter((s) => !assignedIds.has(s.id) && isKinjalHandoverService(s))
+        : [];
       const inProgress = assigned.filter((s) => ['IN_PROGRESS', 'DRAFT_SHARED', 'GOVT_SUBMITTED', 'QUERY_RAISED', 'APPROVED'].includes(s.status));
-      const completed = assigned.filter((s) => s.status === 'COMPLETED');
+      const completed = [
+        ...assigned.filter((s) => s.status === 'COMPLETED' || (isKinjalUser(member) && isKinjalHandoverService(s))),
+        ...kinjalExtraCompleted,
+      ];
       const overdue = assigned.filter((s) => s.isOverdue);
-      const completionRate = assigned.length > 0 ? Math.round((completed.length / assigned.length) * 100) : 0;
+      const totalAssignedCount = assigned.length + kinjalExtraCompleted.length;
+      const completionRate = totalAssignedCount > 0 ? Math.round((completed.length / totalAssignedCount) * 100) : 0;
 
       // Find matching sector for this member
       const matchingSector = EXPERTISE_SECTORS.find((sec) =>
@@ -1126,15 +1159,15 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
         ...member,
         sectorName: matchingSector.name,
         badgeColor: matchingSector.badgeColor,
-        totalAssigned: assigned.length,
+        totalAssigned: totalAssignedCount,
         inProgress: inProgress.length,
         completed: completed.length,
         overdue: overdue.length,
         completionRate,
-        tasks: assigned,
+        tasks: [...assigned, ...kinjalExtraCompleted],
       };
     });
-  }, [opsTeam, allServices]);
+  }, [opsTeam, allServices, kinjalUserIds]);
 
   // ---------------------------------------------------------------------------
   // SERVICE & MILESTONE UPDATE HANDLERS
