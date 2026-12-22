@@ -5,6 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
 const prisma = require('../lib/prisma');
+const { archiveDeletedRecord } = require('../lib/deletedRecords');
 const { uploadFile, getSignedUrl, BUCKET_NAME, supabase } = require('../lib/storage');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
 
@@ -2116,6 +2117,16 @@ router.delete('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (re
     if (req.user.role === 'BDM' && existing[0].createdById !== req.user.id) {
       return res.status(403).json({ error: 'You are only authorized to delete leads you created.' });
     }
+
+    const leadSnapshot = existing[0];
+    await archiveDeletedRecord({
+      recordType: 'LEAD',
+      originalId: id,
+      recordCode: leadSnapshot.leadCode || id.slice(0, 8).toUpperCase(),
+      title: leadSnapshot.companyName || leadSnapshot.clientName || leadSnapshot.contactName || 'Deleted Lead',
+      deletedByUser: req.user,
+      snapshot: leadSnapshot,
+    });
 
     await prisma.$executeRawUnsafe(`DELETE FROM "leads" WHERE "id" = $1`, id);
     invalidateLeadsCaches();

@@ -48,6 +48,7 @@ import {
   Users,
   LogOut,
   User,
+  Trash2,
 } from 'lucide-react';
 
 export default function App() {
@@ -374,6 +375,7 @@ export default function App() {
         { id: 'ops_manager', label: 'Operations Manager', icon: ClipboardList },
         { id: 'rm', label: 'RM & Renewals', icon: Send, badge: stats?.counts?.pendingRmHandover },
         { id: 'clients', label: 'Client Directory', icon: Building2 },
+        { id: 'deleted', label: 'Deleted Records', icon: Trash2 },
       ];
     }
 

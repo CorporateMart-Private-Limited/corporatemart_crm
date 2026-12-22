@@ -1164,13 +1164,15 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
         ? allServices.filter((s) => !assignedIds.has(s.id) && isKinjalHandoverService(s))
         : [];
       const inProgress = assigned.filter((s) => ['IN_PROGRESS', 'DRAFT_SHARED', 'GOVT_SUBMITTED', 'QUERY_RAISED', 'APPROVED'].includes(s.status));
+      const hold = assigned.filter((s) => s.status === 'HOLD');
       const completed = [
         ...assigned.filter((s) => s.status === 'COMPLETED' || (isKinjalUser(member) && isKinjalHandoverService(s))),
         ...kinjalExtraCompleted,
       ];
-      const overdue = assigned.filter((s) => s.isOverdue);
+      const overdue = assigned.filter((s) => s.isOverdue && s.status !== 'HOLD');
       const totalAssignedCount = assigned.length + kinjalExtraCompleted.length;
-      const completionRate = totalAssignedCount > 0 ? Math.round((completed.length / totalAssignedCount) * 100) : 0;
+      const countableTotalCount = Math.max(0, totalAssignedCount - hold.length);
+      const completionRate = countableTotalCount > 0 ? Math.round((completed.length / countableTotalCount) * 100) : 0;
 
       // Find matching sector for this member
       const matchingSector = EXPERTISE_SECTORS.find((sec) =>
@@ -1970,6 +1972,7 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                 <option value="PENDING">Pending</option>
                 <option value="IN_PROGRESS">Working on it</option>
                 <option value="DRAFT_SHARED">Draft shared</option>
+                <option value="HOLD">Hold</option>
                 <option value="COMPLETED">Completed</option>
                 <option value="ALL">All Statuses</option>
               </select>
@@ -2082,26 +2085,30 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                             <span
                               className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${svc.status === 'COMPLETED' || svc.status === 'APPROVED'
                                   ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                  : svc.status === 'DRAFT_SHARED'
-                                    ? 'bg-sky-50 text-sky-800 border-sky-200'
-                                    : svc.status === 'GOVT_SUBMITTED'
-                                      ? 'bg-blue-50 text-blue-800 border-blue-200'
-                                      : svc.status === 'QUERY_RAISED'
-                                        ? 'bg-rose-50 text-rose-800 border-rose-200'
-                                        : svc.status === 'IN_PROGRESS'
-                                          ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                                  : svc.status === 'HOLD'
+                                    ? 'bg-orange-50 text-orange-800 border-orange-200'
+                                    : svc.status === 'DRAFT_SHARED'
+                                      ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                      : svc.status === 'GOVT_SUBMITTED'
+                                        ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                        : svc.status === 'QUERY_RAISED'
+                                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                          : svc.status === 'IN_PROGRESS'
+                                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                            : 'bg-slate-100 text-slate-700 border-slate-200'
                                 }`}
                             >
                               {svc.status === 'IN_PROGRESS'
                                 ? 'Working on it'
-                                : svc.status === 'DRAFT_SHARED'
-                                  ? 'Draft shared'
-                                  : svc.status === 'COMPLETED'
-                                    ? 'Completed'
-                                    : svc.status === 'PENDING'
-                                      ? 'Pending'
-                                      : svc.status?.replace(/_/g, ' ')}
+                                : svc.status === 'HOLD'
+                                  ? 'Hold'
+                                  : svc.status === 'DRAFT_SHARED'
+                                    ? 'Draft shared'
+                                    : svc.status === 'COMPLETED'
+                                      ? 'Completed'
+                                      : svc.status === 'PENDING'
+                                        ? 'Pending'
+                                        : svc.status?.replace(/_/g, ' ')}
                             </span>
                           </div>
 
@@ -2266,22 +2273,25 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                                     ? 'bg-emerald-50 text-emerald-800 border-emerald-300 cursor-not-allowed opacity-90'
                                     : currentMilestone === 'COMPLETED'
                                       ? 'bg-emerald-50 text-emerald-800 border-emerald-300 ring-2 ring-emerald-400'
-                                      : currentMilestone === 'DRAFT_SHARED'
-                                        ? 'bg-sky-50 text-sky-800 border-sky-300'
-                                        : currentMilestone === 'APPROVED'
-                                        ? 'bg-teal-50 text-teal-800 border-teal-300'
-                                        : currentMilestone === 'GOVT_SUBMITTED'
-                                          ? 'bg-blue-50 text-blue-800 border-blue-300'
-                                          : currentMilestone === 'QUERY_RAISED'
-                                            ? 'bg-rose-50 text-rose-800 border-rose-300'
-                                            : currentMilestone === 'IN_PROGRESS'
-                                              ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                              : 'bg-white text-slate-700 border-slate-300'
+                                      : currentMilestone === 'HOLD'
+                                        ? 'bg-orange-50 text-orange-800 border-orange-300'
+                                        : currentMilestone === 'DRAFT_SHARED'
+                                          ? 'bg-sky-50 text-sky-800 border-sky-300'
+                                          : currentMilestone === 'APPROVED'
+                                          ? 'bg-teal-50 text-teal-800 border-teal-300'
+                                          : currentMilestone === 'GOVT_SUBMITTED'
+                                            ? 'bg-blue-50 text-blue-800 border-blue-300'
+                                            : currentMilestone === 'QUERY_RAISED'
+                                              ? 'bg-rose-50 text-rose-800 border-rose-300'
+                                              : currentMilestone === 'IN_PROGRESS'
+                                                ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                                : 'bg-white text-slate-700 border-slate-300'
                                   }`}
                               >
                                 <option value="PENDING">Pending</option>
                                 <option value="IN_PROGRESS">Working on it</option>
                                 <option value="DRAFT_SHARED">Draft shared</option>
+                                <option value="HOLD">Hold</option>
                                 <option
                                   value="COMPLETED"
                                   disabled={isPaymentPending && !isServiceLocked}
@@ -2747,20 +2757,23 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                                             ? 'bg-emerald-50 text-emerald-800 border-emerald-300 cursor-not-allowed opacity-90'
                                             : svcMilestone === 'COMPLETED'
                                               ? 'bg-emerald-50 text-emerald-800 border-emerald-300 ring-2 ring-emerald-400'
-                                              : svcMilestone === 'APPROVED'
-                                                ? 'bg-teal-50 text-teal-800 border-teal-300'
-                                                : svcMilestone === 'GOVT_SUBMITTED'
-                                                  ? 'bg-blue-50 text-blue-800 border-blue-300'
-                                                  : svcMilestone === 'QUERY_RAISED'
-                                                    ? 'bg-rose-50 text-rose-800 border-rose-300'
-                                                    : svcMilestone === 'IN_PROGRESS'
-                                                      ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                                      : 'bg-slate-50 text-slate-700 border-slate-300'
+                                              : svcMilestone === 'HOLD'
+                                                ? 'bg-orange-50 text-orange-800 border-orange-300'
+                                                : svcMilestone === 'APPROVED'
+                                                  ? 'bg-teal-50 text-teal-800 border-teal-300'
+                                                  : svcMilestone === 'GOVT_SUBMITTED'
+                                                    ? 'bg-blue-50 text-blue-800 border-blue-300'
+                                                    : svcMilestone === 'QUERY_RAISED'
+                                                      ? 'bg-rose-50 text-rose-800 border-rose-300'
+                                                      : svcMilestone === 'IN_PROGRESS'
+                                                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                                        : 'bg-slate-50 text-slate-700 border-slate-300'
                                           }`}
                                       >
                                         <option value="PENDING">Pending</option>
                                         <option value="IN_PROGRESS">Working on it</option>
                                         <option value="DRAFT_SHARED">Draft shared</option>
+                                        <option value="HOLD">Hold</option>
                                         <option
                                           value="COMPLETED"
                                           disabled={isSvcPaymentPending && !isTableSvcLocked}
@@ -3237,6 +3250,7 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                 <option value="PENDING">Pending</option>
                 <option value="IN_PROGRESS">Working on it</option>
                 <option value="DRAFT_SHARED">Draft shared</option>
+                <option value="HOLD">Hold</option>
                 <option value="COMPLETED">Completed</option>
               </select>
 
@@ -3989,6 +4003,7 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                                         <option value="PENDING">Pending</option>
                                         <option value="IN_PROGRESS">Working on it</option>
                                         <option value="DRAFT_SHARED">Draft shared</option>
+                                        <option value="HOLD">Hold</option>
                                         <option
                                           value="COMPLETED"
                                           disabled={dIsPaymentPending && !isModalSvcLocked}

@@ -3,6 +3,7 @@ const router = express.Router();
 const multer = require('multer');
 const prisma = require('../lib/prisma');
 const { uploadFile, deleteFile } = require('../lib/storage');
+const { archiveDeletedRecord } = require('../lib/deletedRecords');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
 const { notifyCustomerStageChange, buildStageEmailHtml } = require('../lib/emailService');
 const { sendEmail } = require('../lib/mailer');
@@ -3359,14 +3360,33 @@ router.post('/:id/rm-communication', authenticateToken, requireRoles('RM', 'ADMI
 });
 
 // -----------------------------------------------------------------------------
-// DELETE /api/deals/:id - Delete a Deal and all its related records
+// DELETE /api/deals/:id - Archive full snapshot and Delete a Deal
 // -----------------------------------------------------------------------------
 router.delete('/:id', authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
     const deal = await prisma.deal.findUnique({
       where: { id },
-      include: { client: true },
+      include: {
+        client: { include: { directors: true } },
+        bdm: { select: { id: true, fullName: true, email: true, phone: true } },
+        coBdms: { select: { id: true, fullName: true, email: true, phone: true } },
+        assignedAccountsUser: { select: { id: true, fullName: true, email: true } },
+        assignedLegalUser: { select: { id: true, fullName: true, email: true } },
+        assignedOpsUser: { select: { id: true, fullName: true, email: true } },
+        services: {
+          include: {
+            assignedOpsUser: { select: { id: true, fullName: true, email: true } },
+          },
+        },
+        payments: { orderBy: { trancheNumber: 'asc' } },
+        documents: { orderBy: { createdAt: 'desc' } },
+        renewalReminders: true,
+        auditLogs: {
+          include: { user: { select: { id: true, fullName: true, email: true, role: true } } },
+          orderBy: { createdAt: 'desc' },
+        },
+      },
     });
 
     if (!deal) {
@@ -3377,6 +3397,15 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     if (req.user.role !== 'ADMIN' && req.user.id !== deal.bdmId && req.user.role !== 'BDM') {
       return res.status(403).json({ error: 'Permission denied. Only Admins or BDMs can delete deals.' });
     }
+
+    await archiveDeletedRecord({
+      recordType: 'DEAL',
+      originalId: deal.id,
+      recordCode: deal.dealCode,
+      title: deal.client?.companyName || deal.client?.clientName || deal.dealCode,
+      deletedByUser: req.user,
+      snapshot: deal,
+    });
 
     await prisma.$transaction(async (tx) => {
       // 1. Delete associated payments

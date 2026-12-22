@@ -226,6 +226,7 @@ enum ServiceStatus {
   QUERY_RAISED
   APPROVED
   DRAFT_SHARED
+  HOLD
   COMPLETED
 }
 

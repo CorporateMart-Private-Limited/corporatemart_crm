@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../lib/prisma');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
+const { listDeletedRecords } = require('../lib/deletedRecords');
 
 // Lightweight TTL cache for dashboard stats & overviews (15 second debounce)
 const statsCache = new Map();
@@ -571,6 +572,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         : [];
 
       const completed = services.filter((s) => s.status === 'COMPLETED').length + extraKinjalHandovers.length;
+      const holdCount = services.filter((s) => s.status === 'HOLD').length;
       const inProgress = services.filter((s) =>
         ['IN_PROGRESS', 'DRAFT_SHARED', 'GOVT_SUBMITTED', 'QUERY_RAISED', 'APPROVED'].includes(s.status)
       ).length;
@@ -578,6 +580,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         ['PENDING', 'ASSIGNED'].includes(s.status)
       ).length;
       const totalAssigned = services.length + extraKinjalHandovers.length;
+      const countableTotal = Math.max(0, totalAssigned - holdCount);
       const totalFee =
         services.reduce((sum, s) => sum + Number(s.serviceFee || 0), 0) +
         extraKinjalHandovers.reduce((sum, s) => sum + Number(s.serviceFee || 0), 0);
@@ -592,8 +595,9 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         completedServices: completed,
         inProgressServices: inProgress,
         pendingServices: pending,
+        holdServices: holdCount,
         totalFee,
-        completionRate: totalAssigned > 0 ? Math.round((completed / totalAssigned) * 100) : 0,
+        completionRate: countableTotal > 0 ? Math.round((completed / countableTotal) * 100) : 0,
       };
     });
 
@@ -1135,15 +1139,17 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
       ]);
 
       const completed = [...myServices.filter((s) => s.status === 'COMPLETED'), ...kinjalHandovers];
+      const hold = myServices.filter((s) => s.status === 'HOLD');
       const pending = myServices.filter((s) => s.status === 'PENDING' || s.status === 'ASSIGNED');
-      const inProgress = myServices.filter((s) => !['PENDING', 'ASSIGNED', 'COMPLETED'].includes(s.status));
+      const inProgress = myServices.filter((s) => !['PENDING', 'ASSIGNED', 'HOLD', 'COMPLETED'].includes(s.status));
       const overdue = myServices.filter(
-        (s) => s.status !== 'COMPLETED' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) < todayIst
+        (s) => s.status !== 'COMPLETED' && s.status !== 'HOLD' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) < todayIst
       );
       const dueToday = myServices.filter(
-        (s) => s.status !== 'COMPLETED' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) === todayIst
+        (s) => s.status !== 'COMPLETED' && s.status !== 'HOLD' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) === todayIst
       );
       const totalAssignedCount = myServices.length + kinjalHandovers.length;
+      const countableTotalCount = Math.max(0, totalAssignedCount - hold.length);
 
       return res.json({
         role,
@@ -1152,8 +1158,9 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           totalAssigned: totalAssignedCount,
           pendingCount: pending.length,
           inProgressCount: inProgress.length,
+          holdCount: hold.length,
           completedCount: completed.length,
-          completionRate: totalAssignedCount > 0 ? Math.round((completed.length / totalAssignedCount) * 100) : 0,
+          completionRate: countableTotalCount > 0 ? Math.round((completed.length / countableTotalCount) * 100) : 0,
           overdueCount: overdue.length,
           dueTodayCount: dueToday.length,
           todayCompletedCount: completed.filter((s) => toIstDate(s.completedAt) === todayIst).length,
@@ -1196,6 +1203,21 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
   } catch (error) {
     console.error('Sector metrics error:', error);
     return res.status(500).json({ error: error.message || 'Failed to load sector metrics.' });
+  }
+});
+
+/**
+ * GET /api/dashboard/deleted-records
+ * Admin-only: List archived deleted deals and leads with full snapshot metadata
+ */
+router.get('/deleted-records', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
+  try {
+    const { type = 'ALL', search = '' } = req.query;
+    const result = await listDeletedRecords({ type, search });
+    return res.json(result);
+  } catch (error) {
+    console.error('Deleted records fetch error:', error);
+    return res.status(500).json({ error: error.message || 'Failed to load deleted records.' });
   }
 });
 

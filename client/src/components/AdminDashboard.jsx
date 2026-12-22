@@ -330,6 +330,7 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
       completedServices: 0,
       inProgressServices: 0,
       pendingServices: 0,
+      holdServices: 0,
       totalFee: 0,
       completionRate: 0,
     });
@@ -347,6 +348,7 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
         op.totalServices += 1;
         op.totalFee += Number(s.serviceFee || 0);
         if (s.status === 'COMPLETED') op.completedServices += 1;
+        else if (s.status === 'HOLD') op.holdServices += 1;
         else if (['IN_PROGRESS', 'DRAFT_SHARED', 'GOVT_SUBMITTED', 'QUERY_RAISED', 'APPROVED'].includes(s.status)) {
           op.inProgressServices += 1;
         } else op.pendingServices += 1;
@@ -362,10 +364,13 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
       }
     });
   });
-  const opsPerformance = Array.from(opsMap.values()).map((op) => ({
-    ...op,
-    completionRate: op.totalServices > 0 ? Math.round((op.completedServices / op.totalServices) * 100) : 0,
-  }));
+  const opsPerformance = Array.from(opsMap.values()).map((op) => {
+    const countable = Math.max(0, op.totalServices - (op.holdServices || 0));
+    return {
+      ...op,
+      completionRate: countable > 0 ? Math.round((op.completedServices / countable) * 100) : 0,
+    };
+  });
 
   // RM Performance
   const rmMap = new Map();
@@ -471,6 +476,35 @@ export default function AdminDashboard({
   // Clients tab filter & search
   const [clientSearch, setClientSearch] = useState('');
   const [deletingClientId, setDeletingClientId] = useState(null);
+
+  // Deleted Records tab state
+  const [deletedRecords, setDeletedRecords] = useState([]);
+  const [deletedCounts, setDeletedCounts] = useState({ total: 0, deals: 0, leads: 0 });
+  const [deletedLoading, setDeletedLoading] = useState(false);
+  const [deletedFilterType, setDeletedFilterType] = useState('ALL'); // 'ALL' | 'DEAL' | 'LEAD'
+  const [deletedSearch, setDeletedSearch] = useState('');
+  const [selectedDeletedRecord, setSelectedDeletedRecord] = useState(null);
+
+  const fetchDeletedRecords = async () => {
+    try {
+      setDeletedLoading(true);
+      const res = await api.get('/dashboard/deleted-records', {
+        params: { type: deletedFilterType, search: deletedSearch.trim() },
+      });
+      setDeletedRecords(res.data?.records || []);
+      setDeletedCounts(res.data?.counts || { total: 0, deals: 0, leads: 0 });
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to load deleted records.');
+    } finally {
+      setDeletedLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSubTab === 'deleted') {
+      fetchDeletedRecords();
+    }
+  }, [activeSubTab, deletedFilterType]);
 
   // Target editing state
   const [editingTargetUserId, setEditingTargetUserId] = useState(null);
@@ -1523,6 +1557,27 @@ export default function AdminDashboard({
                 accent: 'text-emerald-400',
               },
             ];
+          } else if (activeSubTab === 'deleted') {
+            kpiCards = [
+              {
+                label: 'Total Deleted',
+                value: deletedCounts.total,
+                sub: 'Archived deals & leads',
+                accent: 'text-white',
+              },
+              {
+                label: 'Deleted Deals',
+                value: deletedCounts.deals,
+                sub: 'Full deal snapshots preserved',
+                accent: 'text-rose-300',
+              },
+              {
+                label: 'Deleted Leads',
+                value: deletedCounts.leads,
+                sub: 'Full lead snapshots preserved',
+                accent: 'text-amber-300',
+              },
+            ];
           }
 
           const gridColsClass =
@@ -1568,6 +1623,7 @@ export default function AdminDashboard({
           { id: 'ops_manager', label: 'Operations Manager', icon: ClipboardList, count: unassignedOpsServices.length },
           { id: 'rm', label: 'RM & Renewals', icon: Send, count: rmPerformance.length },
           { id: 'clients', label: 'Client Directory', icon: Building2, count: clients.length },
+          { id: 'deleted', label: 'Deleted Records', icon: Trash2, count: deletedCounts.total },
         ].map((tab) => {
           const isActive = activeSubTab === tab.id;
           const Icon = tab.icon;
@@ -2914,6 +2970,313 @@ export default function AdminDashboard({
           </div>
         </div>
       )}
+
+      {/* -------------------- TAB: DELETED RECORDS (DEALS & LEADS) -------------------- */}
+      {activeSubTab === 'deleted' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="p-4 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {[
+                  { id: 'ALL', label: `All (${deletedCounts.total})` },
+                  { id: 'DEAL', label: `Deleted Deals (${deletedCounts.deals})` },
+                  { id: 'LEAD', label: `Deleted Leads (${deletedCounts.leads})` },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setDeletedFilterType(opt.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      deletedFilterType === opt.id
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={deletedSearch}
+                    onChange={(e) => setDeletedSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') fetchDeletedRecords();
+                    }}
+                    placeholder="Search code, company, user..."
+                    className="pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-slate-400 w-56"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={fetchDeletedRecords}
+                  disabled={deletedLoading}
+                  className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${deletedLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/50 text-slate-500 uppercase tracking-wider text-[11px] font-bold">
+                    <th className="py-3 px-4">Type</th>
+                    <th className="py-3 px-4">Code / ID</th>
+                    <th className="py-3 px-4">Company / Contact</th>
+                    <th className="py-3 px-4">Details</th>
+                    <th className="py-3 px-4">Deleted By</th>
+                    <th className="py-3 px-4">Deleted At</th>
+                    <th className="py-3 px-4 text-center">Info</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {deletedLoading ? (
+                    <tr>
+                      <td colSpan={7} className="py-12 text-center text-slate-400">
+                        Loading deleted records...
+                      </td>
+                    </tr>
+                  ) : deletedRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-12 text-center text-slate-400">
+                        No deleted deals or leads archived yet. Any deals or leads deleted from now on will appear here with full details.
+                      </td>
+                    </tr>
+                  ) : (
+                    deletedRecords.map((rec) => {
+                      const snap = rec.snapshot || {};
+                      const isDeal = rec.recordType === 'DEAL';
+                      return (
+                        <tr key={rec.id} className="hover:bg-slate-50/80 transition">
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                isDeal
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              {isDeal ? 'DEAL' : 'LEAD'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 font-mono font-bold text-slate-900">
+                            {rec.recordCode || rec.originalId?.slice(0, 8)}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-900">
+                              {rec.title || (isDeal ? snap.client?.companyName : snap.companyName) || 'N/A'}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {isDeal
+                                ? `${snap.client?.clientName || '—'}${snap.client?.phone ? ` • ${snap.client.phone}` : ''}`
+                                : `${snap.clientName || snap.contactName || '—'}${snap.phone ? ` • ${snap.phone}` : ''}`}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-slate-600">
+                            {isDeal ? (
+                              <div className="space-y-0.5">
+                                <div>
+                                  Stage: <strong className="text-slate-800">{STAGE_LABELS[snap.stage]?.label || snap.stage || '—'}</strong>
+                                </div>
+                                <div className="font-mono text-[11px]">
+                                  Total: <strong>₹{Number(snap.totalAmount || 0).toLocaleString('en-IN')}</strong> • Recv: <strong className="text-emerald-700">₹{Number(snap.amountReceived || 0).toLocaleString('en-IN')}</strong>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="space-y-0.5">
+                                <div>
+                                  Status: <strong className="text-slate-800">{snap.status || snap.leadStatus || '—'}</strong>
+                                </div>
+                                <div className="text-[11px]">
+                                  {snap.serviceInterest || snap.service || snap.category || '—'}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-800">{rec.deletedByName || 'Unknown'}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {rec.deletedByRole || '—'}{rec.deletedByEmail ? ` • ${rec.deletedByEmail}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                            {rec.deletedAt
+                              ? new Date(rec.deletedAt).toLocaleString('en-IN', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : '—'}
+                          </td>
+                          <td className="py-3 px-4 text-center">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedDeletedRecord(rec)}
+                              className="px-2.5 py-1 bg-slate-100 hover:bg-slate-900 hover:text-white text-slate-700 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> View Info
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* -------------------- DELETED RECORD FULL INFO MODAL -------------------- */}
+      {selectedDeletedRecord && (() => {
+        const rec = selectedDeletedRecord;
+        const snap = rec.snapshot || {};
+        const isDeal = rec.recordType === 'DEAL';
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200 bg-rose-50/70 flex items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
+                      isDeal ? 'bg-rose-100 text-rose-800 border-rose-300' : 'bg-amber-100 text-amber-800 border-amber-300'
+                    }`}>
+                      Deleted {isDeal ? 'Deal' : 'Lead'}
+                    </span>
+                    <span className="font-mono text-xs font-bold text-slate-800 bg-white px-2 py-0.5 rounded border border-slate-300">
+                      {rec.recordCode || rec.originalId}
+                    </span>
+                    <h3 className="text-base font-bold text-slate-900">{rec.title || 'N/A'}</h3>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Deleted by <strong>{rec.deletedByName || 'Unknown'}</strong> ({rec.deletedByRole || '—'}) on{' '}
+                    <span className="font-mono">
+                      {rec.deletedAt ? new Date(rec.deletedAt).toLocaleString('en-IN') : '—'}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDeletedRecord(null)}
+                  className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs">
+                {isDeal ? (
+                  <>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] font-bold uppercase text-slate-500">Client</div>
+                        <div className="font-bold text-slate-900 mt-1">{snap.client?.companyName || '—'}</div>
+                        <div className="text-slate-600">{snap.client?.clientName || '—'}</div>
+                        <div className="text-slate-500 font-mono">{snap.client?.phone || '—'}</div>
+                        <div className="text-slate-500">{snap.client?.email || '—'}</div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] font-bold uppercase text-slate-500">Team & Stage</div>
+                        <div className="mt-1">Stage: <strong>{STAGE_LABELS[snap.stage]?.label || snap.stage || '—'}</strong></div>
+                        <div>BDM: <strong>{snap.bdm?.fullName || '—'}</strong></div>
+                        {snap.coBdms?.length > 0 && (
+                          <div>Co-BDMs: <strong>{snap.coBdms.map((b) => b.fullName).join(', ')}</strong></div>
+                        )}
+                        <div>Account: <strong>{snap.receivingAccount || '—'}</strong></div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] font-bold uppercase text-slate-500">Financials</div>
+                        <div className="mt-1 font-mono">Total: <strong>₹{Number(snap.totalAmount || 0).toLocaleString('en-IN')}</strong></div>
+                        <div className="font-mono text-emerald-700">Received: <strong>₹{Number(snap.amountReceived || 0).toLocaleString('en-IN')}</strong></div>
+                        <div className="font-mono text-amber-700">Pending: <strong>₹{Number(snap.pendingAmount || 0).toLocaleString('en-IN')}</strong></div>
+                      </div>
+                    </div>
+
+                    {Array.isArray(snap.services) && snap.services.length > 0 && (
+                      <div>
+                        <h4 className="font-bold text-slate-800 uppercase text-[11px] mb-2">Services ({snap.services.length})</h4>
+                        <div className="border border-slate-200 rounded-xl divide-y divide-slate-100">
+                          {snap.services.map((s) => (
+                            <div key={s.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-semibold text-slate-900">{s.serviceName}</div>
+                                <div className="text-[11px] text-slate-500">
+                                  Status: {s.status} • Assigned: {s.assignedOpsUser?.fullName || 'Unassigned'}
+                                </div>
+                              </div>
+                              <div className="font-mono font-bold text-slate-800">₹{Number(s.serviceFee || 0).toLocaleString('en-IN')}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {Array.isArray(snap.payments) && snap.payments.length > 0 && (
+                      <div>
+                        <h4 className="font-bold text-slate-800 uppercase text-[11px] mb-2">Payments ({snap.payments.length})</h4>
+                        <div className="border border-slate-200 rounded-xl divide-y divide-slate-100">
+                          {snap.payments.map((p) => (
+                            <div key={p.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-semibold text-slate-900">
+                                  Tranche #{p.trancheNumber} • {p.paymentMode} ({p.status})
+                                </div>
+                                <div className="text-[11px] text-slate-500">
+                                  {p.accountName || '—'}{p.transactionReference ? ` • Ref: ${p.transactionReference}` : ''}
+                                </div>
+                              </div>
+                              <div className="font-mono font-bold text-emerald-700">₹{Number(p.amount || 0).toLocaleString('en-IN')}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {Array.isArray(snap.documents) && snap.documents.length > 0 && (
+                      <div>
+                        <h4 className="font-bold text-slate-800 uppercase text-[11px] mb-2">Documents ({snap.documents.length})</h4>
+                        <div className="border border-slate-200 rounded-xl divide-y divide-slate-100">
+                          {snap.documents.map((doc) => (
+                            <div key={doc.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-semibold text-slate-900">{doc.title}</div>
+                                <div className="text-[11px] text-slate-500">{doc.documentType} • {doc.fileName}</div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {Object.entries(snap)
+                      .filter(([, val]) => val !== null && val !== undefined && val !== '')
+                      .map(([key, val]) => (
+                        <div key={key} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                          <div className="text-[10px] font-bold uppercase text-slate-500">{key}</div>
+                          <div className="text-slate-900 mt-0.5 break-words">
+                            {typeof val === 'object' ? JSON.stringify(val) : String(val)}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* -------------------- ADD / EDIT EMPLOYEE MODAL -------------------- */}
       {memberModalOpen && (
