@@ -2496,7 +2496,10 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
       const totalAmt = Math.round(parseFloat(parentDeal?.totalAmount || 0));
       const receivedAmt = Math.round(parseFloat(parentDeal?.amountReceived || 0));
       const pendingAmt = Math.max(0, Math.round(parseFloat(parentDeal?.pendingAmount ?? (totalAmt - receivedAmt))));
-      if (pendingAmt > 0 || !parentDeal?.isAccountsVerified) {
+      const isKinjalUser =
+        (req.user.email || '').toLowerCase().trim() === 'kinjal.pandya@corporatemart.com' ||
+        (req.user.fullName || '').toLowerCase().includes('kinjal');
+      if (!isKinjalUser && (pendingAmt > 0 || !parentDeal?.isAccountsVerified)) {
         return res.status(400).json({
           error: `Service cannot be marked as COMPLETED until full payment is received and verified by Accounts (Pending: ₹${pendingAmt.toLocaleString('en-IN')}).`,
         });

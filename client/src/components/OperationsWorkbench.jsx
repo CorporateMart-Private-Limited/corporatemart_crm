@@ -1197,7 +1197,7 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
         const receivedAmt = Math.round(Number(deal?.amountReceived || 0));
         const pendingAmt = Math.max(0, Math.round(Number(deal?.pendingAmount ?? (totalAmt - receivedAmt))));
         const hasUnverified = (deal?.payments || []).some((p) => p.status !== 'VERIFIED');
-        if (pendingAmt > 0 || hasUnverified || !deal?.isAccountsVerified) {
+        if (!isCurrentUserKinjal && (pendingAmt > 0 || hasUnverified || !deal?.isAccountsVerified)) {
           toast.error(
             `Service cannot be marked as COMPLETED until full payment is received and verified by Accounts (Pending: ₹${pendingAmt.toLocaleString('en-IN')}).`,
             'Full Payment Required'
@@ -1426,7 +1426,7 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
       const receivedAmt = Math.round(Number(deal?.amountReceived || 0));
       const pendingAmt = Math.max(0, Math.round(Number(deal?.pendingAmount ?? (totalAmt - receivedAmt))));
       const hasUnverified = (deal?.payments || []).some((p) => p.status !== 'VERIFIED');
-      if (pendingAmt > 0 || hasUnverified || !deal?.isAccountsVerified) {
+      if (!isCurrentUserKinjal && (pendingAmt > 0 || hasUnverified || !deal?.isAccountsVerified)) {
         toast.error(
           `Cannot select COMPLETED until full payment is received and verified by Accounts (Pending: ₹${pendingAmt.toLocaleString('en-IN')}).`,
           'Full Payment Required'
