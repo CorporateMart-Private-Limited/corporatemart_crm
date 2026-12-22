@@ -405,7 +405,15 @@ router.get('/', authenticateToken, async (req, res) => {
       });
     } else if (roleFilter === 'OPERATIONS') {
       conditions.push({
-        stage: { in: ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED', 'STAGE_08_FINAL_DOCS_DELIVERED'] },
+        stage: {
+          in: [
+            'STAGE_06_OPERATIONS_PROCESSING',
+            'STAGE_07_SERVICE_COMPLETED',
+            'STAGE_08_FINAL_DOCS_DELIVERED',
+            'STAGE_09_RM_HANDOVER',
+            'CLOSED',
+          ],
+        },
       });
     } else if (roleFilter === 'RM') {
       // RM has full visibility across all deals from BDM form creation through operations to closure
