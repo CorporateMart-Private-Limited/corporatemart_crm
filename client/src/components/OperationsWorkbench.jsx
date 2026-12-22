@@ -2221,7 +2221,9 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                         const receivedDealAmt = Math.round(Number(activeDeal.amountReceived || 0));
                         const pendingDealAmt = Math.max(0, Math.round(Number(activeDeal.pendingAmount ?? (totalDealAmt - receivedDealAmt))));
                         const hasUnverifiedPymts = (activeDeal.payments || []).some((p) => p.status !== 'VERIFIED');
-                        const isPaymentPending = pendingDealAmt > 0 || hasUnverifiedPymts || !activeDeal.isAccountsVerified;
+                        const isPaymentPending =
+                          !isCurrentUserKinjal &&
+                          (pendingDealAmt > 0 || hasUnverifiedPymts || !activeDeal.isAccountsVerified);
                         const activeDealDocs = activeDeal.documents || [];
                         const hasDeliverableUploaded = activeDealDocs.some(
                           (d) =>
@@ -2705,7 +2707,9 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                                   const svcMilestone = milestoneStatusMap[svc.id] || svc.status || 'NOT_STARTED';
                                   const svcPendingAmt = Math.max(0, Math.round(Number(svcDeal?.pendingAmount ?? (Number(svcDeal?.totalAmount || 0) - Number(svcDeal?.amountReceived || 0)))));
                                   const svcHasUnverifiedPymts = (svcDeal?.payments || []).some((p) => p.status !== 'VERIFIED');
-                                  const isSvcPaymentPending = svcPendingAmt > 0 || svcHasUnverifiedPymts || !svcDeal?.isAccountsVerified;
+                                  const isSvcPaymentPending =
+                                    !isCurrentUserKinjal &&
+                                    (svcPendingAmt > 0 || svcHasUnverifiedPymts || !svcDeal?.isAccountsVerified);
 
                                   return (
                                     <div>
@@ -3802,7 +3806,9 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                                 const dReceived = Math.round(Number(activeDossierDeal?.amountReceived || 0));
                                 const dPending = Math.max(0, Math.round(Number(activeDossierDeal?.pendingAmount ?? (dTotal - dReceived))));
                                 const dHasUnverified = (activeDossierDeal?.payments || []).some((p) => p.status !== 'VERIFIED');
-                                const dIsPaymentPending = dPending > 0 || dHasUnverified || !activeDossierDeal?.isAccountsVerified;
+                                const dIsPaymentPending =
+                                  !isCurrentUserKinjal &&
+                                  (dPending > 0 || dHasUnverified || !activeDossierDeal?.isAccountsVerified);
                                 const dHasDeliverable = (activeDossierDeal?.documents || []).some(
                                   (d) =>
                                     d.documentType === 'FINAL_DELIVERABLE_CERTIFICATE' ||
