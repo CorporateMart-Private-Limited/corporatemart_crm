@@ -2063,10 +2063,6 @@ router.post(
       const isCash = paymentMode === 'CASH';
 
       const selectedAccount = (accountName || 'Corporatemart private limited').trim();
-      const resolvedCoBdmId =
-        coBdmId && String(coBdmId).trim() && String(coBdmId).trim() !== deal.bdmId
-          ? String(coBdmId).trim()
-          : null;
       const isNonGstWaiver =
         (waiveRemainingGst === true || waiveRemainingGst === 'true') &&
         selectedAccount.toLowerCase() === 'tendermart private limited';
@@ -2098,6 +2094,11 @@ router.post(
       if (!deal) {
         return res.status(404).json({ error: 'Deal not found.' });
       }
+
+      const resolvedCoBdmId =
+        coBdmId && String(coBdmId).trim() && String(coBdmId).trim() !== deal.bdmId
+          ? String(coBdmId).trim()
+          : null;
 
       const currentPending = parseFloat(deal.pendingAmount) || 0;
       if (currentPending <= 0) {
