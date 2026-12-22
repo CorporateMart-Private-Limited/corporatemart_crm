@@ -113,10 +113,6 @@ export default function LegalWorkbench({ currentUser, queueTab, onQueueTabChange
   useEffect(() => {
     if (queueTab && queueTab !== activeQueueTab) {
       setActiveQueueTab(queueTab);
-      setDeals([]);
-      setSelectedDeal(null);
-      setPage(1);
-      fetchLegalQueue({ targetPage: 1, targetTab: queueTab });
     }
   }, [queueTab]);
   const [forwardedAgreementFilter, setForwardedAgreementFilter] = useState('ALL'); // 'ALL' | 'WITH_AGREEMENT' | 'WITHOUT_AGREEMENT'
@@ -124,39 +120,19 @@ export default function LegalWorkbench({ currentUser, queueTab, onQueueTabChange
   const [selectedDate, setSelectedDate] = useState('');
   const [exportingExcel, setExportingExcel] = useState(false);
 
-  useEffect(() => {
-    if (isFirstSearchRef.current) {
-      isFirstSearchRef.current = false;
-      return;
-    }
-    const timer = setTimeout(() => {
-      fetchLegalQueue({ targetPage: 1, targetTab: activeQueueTab });
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [queueSearch]);
-
-  const fetchLegalQueue = async ({ selectNextPending = false, targetPage = page, targetTab = activeQueueTab } = {}) => {
+  const fetchLegalQueue = async ({ selectNextPending = false } = {}) => {
     const seq = ++fetchSeqRef.current;
     try {
       setLoading(true);
-      const params = {
-        roleFilter: 'LEGAL',
-        queueTab: targetTab,
-        page: targetPage,
-        limit: 10,
-      };
-      if (queueSearch.trim()) params.search = queueSearch.trim();
-      const dealsRes = await api.get('/deals', { params });
+      const dealsRes = await api.get('/deals', {
+        params: { roleFilter: 'LEGAL', limit: 'all' },
+      });
       if (seq !== fetchSeqRef.current) return;
 
       const fetchedDeals = dealsRes.data.deals || [];
       setDeals(fetchedDeals);
-      setPage(targetPage);
-      if (dealsRes.data.pagination) {
-        setPagination(dealsRes.data.pagination);
-      } else {
-        setPagination({ page: targetPage, limit: 10, total: fetchedDeals.length, totalPages: 1 });
-      }
+      setPage(1);
+      setPagination({ page: 1, limit: fetchedDeals.length || 1, total: fetchedDeals.length, totalPages: 1 });
 
       const pendingDeals = fetchedDeals.filter(
         (d) => d.stage === 'STAGE_05_LEGAL_VERIFICATION' || d.stage === 'STAGE_05_LEGAL_REJECTED'
@@ -165,7 +141,7 @@ export default function LegalWorkbench({ currentUser, queueTab, onQueueTabChange
       let targetDeal = null;
       if (selectNextPending) {
         targetDeal = pendingDeals[0] || null;
-      } else if (targetTab === 'pending') {
+      } else if (activeQueueTab === 'pending') {
         targetDeal = selectedDeal
           ? pendingDeals.find((d) => d.id === selectedDeal.id) || pendingDeals[0] || null
           : pendingDeals[0] || null;
@@ -764,6 +740,38 @@ export default function LegalWorkbench({ currentUser, queueTab, onQueueTabChange
               </button>
             </div>
 
+            {/* Horizontal Segmented Tabs: Pending / Forwarded / Signed with Count Badges */}
+            <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 border border-slate-200">
+              {[
+                { id: 'pending', label: 'Pending', count: pendingQueueDeals.length, badgeClass: 'bg-amber-100 text-amber-800' },
+                { id: 'forwarded', label: 'Forwarded', count: forwardedQueueDeals.length, badgeClass: 'bg-emerald-100 text-emerald-800' },
+                { id: 'signed', label: 'Signed', count: signedAgreementsQueueDeals.length, badgeClass: 'bg-indigo-100 text-indigo-800' },
+              ].map((tab) => {
+                const isActive = activeQueueTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveQueueTab(tab.id)}
+                    className={`flex-1 py-1.5 px-2 rounded-md text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      isActive
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none tabular-nums ${
+                        isActive ? tab.badgeClass : 'bg-slate-300/70 text-slate-700'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             {/* Search Company / Deal Code & Single Date Filter */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <div className="relative flex-1 min-w-0">
@@ -926,30 +934,6 @@ export default function LegalWorkbench({ currentUser, queueTab, onQueueTabChange
               })
             )}
           </div>
-
-          {pagination.totalPages > 1 && (
-            <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
-              <button
-                type="button"
-                disabled={page <= 1 || loading}
-                onClick={() => fetchLegalQueue({ targetPage: page - 1, targetTab: activeQueueTab })}
-                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold cursor-pointer"
-              >
-                Prev
-              </button>
-              <span className="font-mono text-[11px]">
-                Page <strong>{page}</strong> / {pagination.totalPages} ({pagination.total})
-              </span>
-              <button
-                type="button"
-                disabled={page >= pagination.totalPages || loading}
-                onClick={() => fetchLegalQueue({ targetPage: page + 1, targetTab: activeQueueTab })}
-                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold cursor-pointer"
-              >
-                Next
-              </button>
-            </div>
-          )}
         </div>
 
         {/* RIGHT PANE: Scrutiny Checklist & Decision (8 cols) */}

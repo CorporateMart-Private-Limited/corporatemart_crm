@@ -136,28 +136,22 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
   };
   const visibleQueueDeals = (activeQueueTab === 'forwarded' ? forwardedDeals : pendingDeals).filter(matchesQueueSearch);
 
-  const fetchAccountsQueue = async (targetPage = page, targetTab = activeQueueTab) => {
+  const fetchAccountsQueue = async (_targetPage = 1, targetTab = activeQueueTab) => {
     const seq = ++fetchSeqRef.current;
     try {
       setLoading(true);
       const params = {
         roleFilter: 'ACCOUNTS',
         queueTab: targetTab,
-        page: targetPage,
-        limit: 10,
+        limit: 'all',
       };
-      if (queueSearch.trim()) params.search = queueSearch.trim();
       const dealsRes = await api.get('/deals', { params });
       if (seq !== fetchSeqRef.current) return;
 
       const fetchedDeals = dealsRes.data.deals || [];
       setDeals(fetchedDeals);
-      setPage(targetPage);
-      if (dealsRes.data.pagination) {
-        setPagination(dealsRes.data.pagination);
-      } else {
-        setPagination({ page: targetPage, limit: 10, total: fetchedDeals.length, totalPages: 1 });
-      }
+      setPage(1);
+      setPagination({ page: 1, limit: fetchedDeals.length || 1, total: fetchedDeals.length, totalPages: 1 });
 
       const currentTabDeals = targetTab === 'forwarded'
         ? fetchedDeals.filter((d) => !isDealPendingInAccounts(d))
@@ -207,14 +201,8 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
   }, []);
 
   useEffect(() => {
-    if (isFirstSearchRef.current) {
-      isFirstSearchRef.current = false;
-      return;
-    }
-    const timer = setTimeout(() => {
-      fetchAccountsQueue(1, activeQueueTab);
-    }, 250);
-    return () => clearTimeout(timer);
+    // Client-side search filters loaded deals immediately without refetching
+    isFirstSearchRef.current = false;
   }, [queueSearch]);
 
   useEffect(() => {
@@ -842,30 +830,6 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
               })
             )}
           </div>
-
-          {pagination.totalPages > 1 && (
-            <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
-              <button
-                type="button"
-                disabled={page <= 1 || loading}
-                onClick={() => fetchAccountsQueue(page - 1, activeQueueTab)}
-                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold cursor-pointer"
-              >
-                Prev
-              </button>
-              <span className="font-mono text-[11px]">
-                Page <strong>{page}</strong> / {pagination.totalPages} ({pagination.total})
-              </span>
-              <button
-                type="button"
-                disabled={page >= pagination.totalPages || loading}
-                onClick={() => fetchAccountsQueue(page + 1, activeQueueTab)}
-                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold cursor-pointer"
-              >
-                Next
-              </button>
-            </div>
-          )}
         </div>
 
         {/* RIGHT PANE: Verification Inspector & Action Desk (8 cols) */}

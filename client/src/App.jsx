@@ -407,9 +407,7 @@ export default function App() {
     if (role === 'LEGAL') {
       return [
         { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-        { id: 'legal-pending', label: 'Pending', icon: Scale, badge: stats?.counts?.pendingLegal },
-        { id: 'legal-forwarded', label: 'Forwarded', icon: Send },
-        { id: 'legal-signed', label: 'Signed', icon: ShieldCheck },
+        { id: 'legal', label: 'Workbench', icon: Scale, badge: stats?.counts?.pendingLegal },
       ];
     }
 
@@ -1151,12 +1149,11 @@ export default function App() {
 
         {/* 3. LEGAL WORKBENCH (Only Legal) */}
         {currentUser?.role !== 'ADMIN' &&
-          (activeTab === 'legal-pending' || activeTab === 'legal-forwarded' || activeTab === 'legal-signed') &&
+          (activeTab === 'legal' || activeTab === 'legal-pending' || activeTab === 'legal-forwarded' || activeTab === 'legal-signed') &&
           currentUser?.role === 'LEGAL' && (
           <LegalWorkbench
             currentUser={currentUser}
-            queueTab={activeTab.replace('legal-', '')}
-            onQueueTabChange={(nextTab) => setActiveTab(`legal-${nextTab}`)}
+            queueTab={activeTab.startsWith('legal-') ? activeTab.replace('legal-', '') : undefined}
             onRefreshParent={fetchData}
             onOpenDossier={(id) => setSelectedDealId(id)}
           />
