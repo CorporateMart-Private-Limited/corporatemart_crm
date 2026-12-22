@@ -235,8 +235,8 @@ const MOCK_TEAM_SPECIALISTS = [
     fullName: 'Kuldeep',
     email: 'kuldeep@internal.corporatemart.com',
     phone: '',
-    sectorId: 'CERTIFICATION',
-    designation: 'Managed by Operation Manager',
+    sectorId: 'OTHER',
+    designation: 'Application (Managed by Operation Manager)',
     isManagerHandled: true,
   },
   {
@@ -244,8 +244,8 @@ const MOCK_TEAM_SPECIALISTS = [
     fullName: 'Rahul',
     email: 'rahul@internal.corporatemart.com',
     phone: '',
-    sectorId: 'CERTIFICATION',
-    designation: 'Managed by Operation Manager',
+    sectorId: 'OTHER',
+    designation: 'Application (Managed by Operation Manager)',
     isManagerHandled: true,
   },
   {
@@ -253,8 +253,8 @@ const MOCK_TEAM_SPECIALISTS = [
     fullName: 'Nirav',
     email: 'nirav@internal.corporatemart.com',
     phone: '',
-    sectorId: 'CERTIFICATION',
-    designation: 'Managed by Operation Manager',
+    sectorId: 'OTHER',
+    designation: 'Application (Managed by Operation Manager)',
     isManagerHandled: true,
   },
   {
@@ -262,8 +262,8 @@ const MOCK_TEAM_SPECIALISTS = [
     fullName: 'Sourav',
     email: 'sourav@internal.corporatemart.com',
     phone: '',
-    sectorId: 'CERTIFICATION',
-    designation: 'Managed by Operation Manager',
+    sectorId: 'OTHER',
+    designation: 'Application (Managed by Operation Manager)',
     isManagerHandled: true,
   },
   {
@@ -271,8 +271,8 @@ const MOCK_TEAM_SPECIALISTS = [
     fullName: 'Shivram',
     email: 'shivram@internal.corporatemart.com',
     phone: '',
-    sectorId: 'CERTIFICATION',
-    designation: 'Managed by Operation Manager',
+    sectorId: 'OTHER',
+    designation: 'Application (Managed by Operation Manager)',
     isManagerHandled: true,
   },
 ];
@@ -1179,7 +1179,7 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
 
       return {
         ...member,
-        sectorName: matchingSector.name,
+        sectorName: member.isManagerHandled ? 'Application' : matchingSector.name,
         badgeColor: matchingSector.badgeColor,
         totalAssigned: totalAssignedCount,
         inProgress: inProgress.length,
