@@ -30,6 +30,8 @@ function buildStageEmailHtml({
   bdmPhone,
   bdmEmail,
   isLegalAgreementSent = false,
+  isRepeatClient = false,
+  portalCredentials = null,
 }) {
   const cleanDealCode = (dealCode || 'CM-DEAL').trim();
 
@@ -205,6 +207,45 @@ function buildStageEmailHtml({
                 </tr>
               </table>
 
+              <!-- Client Portal Access Box (for New / Repeat Client Deal Creation) -->
+              ${
+                isRepeatClient
+                  ? `<table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #fafafa; border: 2.5px solid #000000; border-radius: 6px; padding: 18px; margin-bottom: 24px;">
+                      <tr>
+                        <td>
+                          <div style="font-size: 18px; font-weight: 900; color: #000000; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px;">
+                            Client Portal Access (Existing Account)
+                          </div>
+                          <p style="margin: 0 0 10px 0; font-size: 17px; color: #000000; line-height: 1.5;">
+                            This additional service has been added under your existing Corporate Mart account. No new password was generated — please log in using your <strong>existing Client Portal credentials</strong> to track all your services together.
+                          </p>
+                          <div style="font-size: 16px; color: #000000;">
+                            <strong>Portal URL:</strong> <a href="${process.env.CLIENT_PORTAL_URL || 'https://www.corporate-mart.com'}" style="color: #000000; font-weight: 700;">${process.env.CLIENT_PORTAL_URL || 'https://www.corporate-mart.com'}</a>
+                          </div>
+                        </td>
+                      </tr>
+                    </table>`
+                  : portalCredentials && portalCredentials.email && portalCredentials.password
+                    ? `<table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #fafafa; border: 2.5px solid #000000; border-radius: 6px; padding: 18px; margin-bottom: 24px;">
+                        <tr>
+                          <td>
+                            <div style="font-size: 18px; font-weight: 900; color: #000000; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px;">
+                              Your Client Portal Login Credentials
+                            </div>
+                            <p style="margin: 0 0 10px 0; font-size: 17px; color: #000000; line-height: 1.5;">
+                              Track your service progress and access your documents online using the credentials below:
+                            </p>
+                            <div style="font-size: 16px; color: #000000; line-height: 1.7;">
+                              <div><strong>Portal URL:</strong> <a href="${portalCredentials.portalUrl || process.env.CLIENT_PORTAL_URL || 'https://www.corporate-mart.com'}" style="color: #000000; font-weight: 700;">${portalCredentials.portalUrl || process.env.CLIENT_PORTAL_URL || 'https://www.corporate-mart.com'}</a></div>
+                              <div><strong>Login Email:</strong> ${portalCredentials.email}</div>
+                              <div><strong>Password:</strong> <span style="font-family: 'Courier New', Courier, monospace; font-weight: 900;">${portalCredentials.password}</span></div>
+                            </div>
+                          </td>
+                        </tr>
+                      </table>`
+                    : ''
+              }
+
               <!-- Payment Tranches & Balance Breakdown Box -->
               <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #ffffff; border: 2.5px solid #000000; border-radius: 6px; padding: 20px; margin-bottom: 26px;">
                 <tr>
@@ -340,6 +381,8 @@ async function notifyCustomerStageChange({
   attachCertificates = false,
   cc,
   replyTo,
+  isRepeatClient = false,
+  portalCredentials = null,
 }) {
   try {
     if (!dealId) return;
@@ -423,10 +466,17 @@ async function notifyCustomerStageChange({
     switch (event) {
       // 1. DEAL CREATED (Initial Submission)
       case 'DEAL_CREATED':
-        subject = `Service Request Initiated - Deal #${dealCode} | Corporate Mart`;
-        stepCompleted = null;
-        stepStarted = 'Step 1: Payment & Accounts Verification Started';
-        description = `Your service request has been successfully created. Initial advance payment has been logged and submitted to our Accounts Desk for verification.`;
+        if (isRepeatClient) {
+          subject = `Additional Service Logged - Deal #${dealCode} | Corporate Mart`;
+          stepCompleted = null;
+          stepStarted = 'Step 1: Payment & Accounts Verification Started';
+          description = `Your additional service request has been successfully logged under your existing Corporate Mart account. Please use your existing Client Portal login to track this new service alongside your previous orders.`;
+        } else {
+          subject = `Service Request Initiated - Deal #${dealCode} | Corporate Mart`;
+          stepCompleted = null;
+          stepStarted = 'Step 1: Payment & Accounts Verification Started';
+          description = `Your service request has been successfully created. Initial advance payment has been logged and submitted to our Accounts Desk for verification.`;
+        }
         break;
 
       // 2. ACCOUNTS APPROVED -> STAGE_05_LEGAL_VERIFICATION
@@ -669,6 +719,8 @@ async function notifyCustomerStageChange({
       bdmPhone,
       bdmEmail,
       isLegalAgreementSent: isLegalEvent && attachments.length > 0,
+      isRepeatClient: event === 'DEAL_CREATED' && Boolean(isRepeatClient),
+      portalCredentials: event === 'DEAL_CREATED' ? portalCredentials : null,
     });
 
     const isLegalCcEvent = LEGAL_EMAIL_EVENTS.has(event) || Boolean(attachAgreement);

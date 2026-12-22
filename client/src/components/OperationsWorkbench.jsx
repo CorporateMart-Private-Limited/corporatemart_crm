@@ -602,7 +602,7 @@ function DealDossierDocumentsView({ deal, isManager, onPreview, onDelete }) {
   );
 }
 
-export default function OperationsWorkbench({ currentUser, onRefreshParent, onOpenDossier }) {
+export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChange, onRefreshParent, onOpenDossier }) {
   // Role Detection: Manager (Vikram Singh / Admin) vs Execution Specialist (Priya, Amit, Rahul, etc.)
   const isManager = Boolean(
     currentUser?.role === 'ADMIN' ||
@@ -613,7 +613,15 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
   // Navigation Tabs:
   // Manager: 'allocation' | 'team' | 'dossier'
   // Specialist: 'my_tasks' (Unified Tasks & Dossier) | 'pool'
-  const [activeTab, setActiveTab] = useState(isManager ? 'allocation' : 'my_tasks');
+  const [activeTab, setActiveTab] = useState(
+    opsTab || (isManager ? 'allocation' : 'my_tasks')
+  );
+
+  useEffect(() => {
+    if (opsTab && opsTab !== activeTab) {
+      setActiveTab(opsTab);
+    }
+  }, [opsTab]);
 
   useEffect(() => {
     if (isManager) {
@@ -1796,84 +1804,38 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
           </div>
         </div>
 
-        {/* View Switcher Pills */}
-        <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 self-stretch md:self-auto justify-center">
-          {isManager ? (
-            <>
-              <button
-                onClick={() => setActiveTab('allocation')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'allocation'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <Briefcase className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Service Allocation Hub</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-indigo-50 text-indigo-700">
-                  {allServices.filter((s) => s.status !== 'COMPLETED').length}
-                </span>
-              </button>
+        {/* View Switcher Pills (Only for dual-role non-OPERATIONS users; OPERATIONS tabs live in left sidebar) */}
+        {!isManager && currentUser?.role !== 'OPERATIONS' && (
+          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 self-stretch md:self-auto justify-center">
+            <button
+              onClick={() => setActiveTab('my_tasks')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'my_tasks'
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
+                  : 'text-slate-600 hover:text-slate-900'
+                }`}
+            >
+              <Briefcase className="w-3.5 h-3.5 text-emerald-600" />
+              <span>My Assigned Tasks & Deal Dossier</span>
+              <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-50 text-emerald-700">
+                {myServices.filter((s) => s.status !== 'COMPLETED').length}
+              </span>
+            </button>
 
-              <button
-                onClick={() => setActiveTab('team')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'team'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <Users className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Team & Expertise Capacity</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-50 text-emerald-700">
-                  {teamWorkload.length}
-                </span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('dossier')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'dossier'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <FileCheck className="w-3.5 h-3.5 text-cyan-600" />
-                <span>Deal Dossier & Dispatch</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-cyan-50 text-cyan-700">
-                  {myServices.filter((s) => s.status !== 'COMPLETED').length}
-                </span>
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                onClick={() => setActiveTab('my_tasks')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'my_tasks'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <Briefcase className="w-3.5 h-3.5 text-emerald-600" />
-                <span>My Assigned Tasks & Deal Dossier</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-50 text-emerald-700">
-                  {myServices.filter((s) => s.status !== 'COMPLETED').length}
-                </span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('pool')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'pool'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <Layers className="w-3.5 h-3.5 text-amber-600" />
-                <span>General Task Pool</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-amber-50 text-amber-700">
-                  {poolServices.length}
-                </span>
-              </button>
-            </>
-          )}
-        </div>
+            <button
+              onClick={() => setActiveTab('pool')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'pool'
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
+                  : 'text-slate-600 hover:text-slate-900'
+                }`}
+            >
+              <Layers className="w-3.5 h-3.5 text-amber-600" />
+              <span>General Task Pool</span>
+              <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-amber-50 text-amber-700">
+                {poolServices.length}
+              </span>
+            </button>
+          </div>
+        )}
       </div>
 
       {feedback && (
@@ -3633,7 +3595,10 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                   </p>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('allocation')}
+                    onClick={() => {
+                      setActiveTab('allocation');
+                      onOpsTabChange?.('allocation');
+                    }}
                     className="mt-3 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5"
                   >
                     <Briefcase className="w-3.5 h-3.5" /> Go to Service Allocation Hub
@@ -4139,9 +4104,11 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
           onSelectService={(svc) => {
             if (isManager) {
               setActiveTab('dossier');
+              onOpsTabChange?.('dossier');
               if (svc.deal) setSelectedDeal(svc.deal);
             } else {
               setActiveTab('my_tasks');
+              onOpsTabChange?.('my_tasks');
               setViewMode('workspace');
               setSelectedStatusFilter('ACTIVE');
               setSelectedTaskId(svc.id);
@@ -4151,9 +4118,11 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
           onViewAllOverdue={(firstSvc) => {
             if (isManager) {
               setActiveTab('dossier');
+              onOpsTabChange?.('dossier');
               if (firstSvc?.deal) setSelectedDeal(firstSvc.deal);
             } else {
               setActiveTab('my_tasks');
+              onOpsTabChange?.('my_tasks');
               setSelectedStatusFilter('ACTIVE');
               setSelectedUrgencyFilter('OVERDUE');
               if (firstSvc?.id) setSelectedTaskId(firstSvc.id);

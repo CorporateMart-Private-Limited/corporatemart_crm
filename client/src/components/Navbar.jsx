@@ -158,69 +158,8 @@ export default function Navbar({
           >
             <RefreshCw className={`w-4 h-4 ${(isReloading || isRefreshing) ? 'animate-spin text-indigo-600' : ''}`} />
           </button>
-
-          {currentUser ? (
-            <div className="flex items-center pl-3 border-l border-slate-200 space-x-2">
-              {/* User Profile Button */}
-              <button
-                type="button"
-                onClick={() => setIsProfileOpen(true)}
-                title="Click to view Profile & Change Password"
-                className="flex items-center space-x-2.5 p-1 -m-1 rounded-xl hover:bg-slate-100 transition-colors group cursor-pointer text-left"
-              >
-                {/* Profile Avatar Icon */}
-                <div className="relative">
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-indigo-600 to-indigo-500 text-white font-bold text-xs flex items-center justify-center ring-2 ring-indigo-100 shadow-xs group-hover:ring-indigo-300 transition-all">
-                    {currentUser.fullName
-                      ? currentUser.fullName
-                          .trim()
-                          .split(/\s+/)
-                          .map((n) => n[0])
-                          .slice(0, 2)
-                          .join('')
-                          .toUpperCase()
-                      : <User className="w-4 h-4" />}
-                  </div>
-                  <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 bg-emerald-500 rounded-full border-2 border-white" title="Active" />
-                </div>
-
-                <div className="hidden sm:block text-right">
-                  <div className="text-sm font-bold text-slate-900 leading-tight group-hover:text-indigo-600 transition-colors">
-                    {currentUser.fullName}
-                  </div>
-                  <div className="flex items-center justify-end space-x-1 mt-0.5">
-                    <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700">
-                      {currentUser.role} PORTAL
-                    </span>
-                  </div>
-                </div>
-              </button>
-
-              <button
-                onClick={handleLogout}
-                title="Sign out"
-                className="w-9 h-9 flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors ml-1"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            </div>
-          ) : (
-            <div className="text-xs text-slate-500">Not signed in</div>
-          )}
         </div>
       </div>
-
-      {/* User Profile & Password Modal */}
-      <UserProfileModal
-        isOpen={isProfileOpen}
-        onClose={() => setIsProfileOpen(false)}
-        currentUser={currentUser}
-        onUserUpdated={(updatedUser) => {
-          if (onUserChange) {
-            onUserChange(updatedUser);
-          }
-        }}
-      />
     </header>
   );
 }

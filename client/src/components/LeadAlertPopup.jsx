@@ -50,26 +50,33 @@ export default function LeadAlertPopup({ currentUser, onNavigateToLms, onAlertAc
   };
 
   useEffect(() => {
-    fetchAlerts();
+    const applyNotifications = (list) => {
+      if (!currentUser || currentUser.role !== 'BDM') return;
+      const unreadAlerts = (list || []).filter(
+        (n) => !n.isRead && (n.type === 'LEAD_REVOKED' || n.type === 'LEAD_ASSIGNED')
+      );
+      setAlerts(unreadAlerts);
+      if (unreadAlerts.length === 0) {
+        setCurrentIndex(0);
+      }
+    };
+
+    const handleSynced = (e) => {
+      applyNotifications(e.detail?.notifications);
+    };
 
     const handleNotificationsChanged = () => {
       fetchAlerts();
     };
 
+    window.addEventListener('lead_notifications_synced', handleSynced);
     window.addEventListener('lead_notifications_changed', handleNotificationsChanged);
     window.addEventListener('lms_leads_changed', handleNotificationsChanged);
 
-    // 45s poll, paused when browser tab is inactive to protect DB connection pool
-    const interval = setInterval(() => {
-      if (!document.hidden) {
-        fetchAlerts();
-      }
-    }, 45000);
-
     return () => {
+      window.removeEventListener('lead_notifications_synced', handleSynced);
       window.removeEventListener('lead_notifications_changed', handleNotificationsChanged);
       window.removeEventListener('lms_leads_changed', handleNotificationsChanged);
-      clearInterval(interval);
     };
   }, [currentUser]);
 

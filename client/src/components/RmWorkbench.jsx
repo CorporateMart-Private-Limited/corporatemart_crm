@@ -135,6 +135,8 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
   const [feedback, setFeedback] = useState(null);
 
   // Filters
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 1 });
   const [activeTab, setActiveTab] = useState('ALL'); // 'ALL' | 'ACTIVE_FILING' | 'READY_HANDOVER' | 'CLOSED'
   const [searchQuery, setSearchQuery] = useState('');
   const [ageFilter, setAgeFilter] = useState('ALL'); // 'ALL' | '60' | '90'
@@ -209,14 +211,24 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
     }
   };
 
-  const fetchRmQueue = async () => {
+  const fetchRmQueue = async (targetPage = page) => {
     try {
       setLoading(true);
-      const res = await api.get('/deals', {
-        params: { roleFilter: 'RM' },
-      });
+      const params = {
+        roleFilter: 'RM',
+        page: targetPage,
+        limit: 10,
+      };
+      if (searchQuery.trim()) params.search = searchQuery.trim();
+      const res = await api.get('/deals', { params });
       const fetchedDeals = res.data.deals || [];
       setDeals(fetchedDeals);
+      setPage(targetPage);
+      if (res.data.pagination) {
+        setPagination(res.data.pagination);
+      } else {
+        setPagination({ page: targetPage, limit: 10, total: fetchedDeals.length, totalPages: 1 });
+      }
 
       if (fetchedDeals.length > 0) {
         if (selectedDeal) {
@@ -236,16 +248,23 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
   };
 
   useEffect(() => {
-    fetchRmQueue();
+    fetchRmQueue(1);
 
     const handleGlobalRefresh = () => {
-      fetchRmQueue();
+      fetchRmQueue(page);
     };
     window.addEventListener('app_refresh_all', handleGlobalRefresh);
     return () => {
       window.removeEventListener('app_refresh_all', handleGlobalRefresh);
     };
   }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      fetchRmQueue(1);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   const handleAddRenewal = (template) => {
     const futureDate = new Date(Date.now() + template.dueMonths * 30 * 24 * 60 * 60 * 1000)
@@ -670,6 +689,30 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
               })
             )}
           </div>
+
+          {pagination.totalPages > 1 && (
+            <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+              <button
+                type="button"
+                disabled={page <= 1 || loading}
+                onClick={() => fetchRmQueue(page - 1)}
+                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold cursor-pointer"
+              >
+                Prev
+              </button>
+              <span className="font-mono text-[11px]">
+                Page <strong>{page}</strong> / {pagination.totalPages} ({pagination.total})
+              </span>
+              <button
+                type="button"
+                disabled={page >= pagination.totalPages || loading}
+                onClick={() => fetchRmQueue(page + 1)}
+                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
 
         {/* RIGHT PANE: Deal Dossier, Live Ops Tracker, & Client Communication Desk */}

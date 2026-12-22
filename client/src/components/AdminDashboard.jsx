@@ -148,12 +148,11 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
     const baseVerifiedCollected = getDealBaseVerifiedCollected(d);
     const basePending = Math.max(0, baseTotalRevenue - baseVerifiedCollected);
 
-    // 2. Then divide equally among primary BDM and co-BDMs (half each for 1 co-BDM)
+    // 2. Then divide equally among primary BDM and co-BDMs (with per-tranche Co-BDM split support)
     const revShare = baseTotalRevenue * splitFactor;
-    const collShare = baseVerifiedCollected * splitFactor;
     const pendShare = basePending * splitFactor;
 
-    participantIds.forEach((pId) => {
+    const ensureBdmEntry = (pId) => {
       if (!bdmMap.has(pId)) {
         const foundUser = (users || []).find((u) => u.id === pId);
         bdmMap.set(pId, {
@@ -173,10 +172,40 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
           isActive: true,
         });
       }
-      const b = bdmMap.get(pId);
+      return bdmMap.get(pId);
+    };
+
+    if (d.payments && Array.isArray(d.payments) && d.payments.length > 0) {
+      d.payments
+        .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+        .forEach((p) => {
+          const exGst = Number(p.amount || 0) / getAccountGstDivisor(p.accountName || d.receivingAccount);
+          let trancheParticipants;
+          if (p.splitWithCoBdm === false) {
+            trancheParticipants = leadBdmId ? [leadBdmId] : [];
+          } else if (p.coBdmId) {
+            trancheParticipants = Array.from(new Set([leadBdmId, p.coBdmId].filter(Boolean)));
+          } else {
+            trancheParticipants = participantIds;
+          }
+          const share = exGst / (trancheParticipants.length || 1);
+          trancheParticipants.forEach((pId) => {
+            const b = ensureBdmEntry(pId);
+            b.totalCollected += share;
+          });
+        });
+    } else {
+      const collShare = baseVerifiedCollected * splitFactor;
+      participantIds.forEach((pId) => {
+        const b = ensureBdmEntry(pId);
+        b.totalCollected += collShare;
+      });
+    }
+
+    participantIds.forEach((pId) => {
+      const b = ensureBdmEntry(pId);
       b.dealsCount += 1;
       b.totalRevenue += revShare;
-      b.totalCollected += collShare;
       b.totalPending += pendShare;
       if (d.stage === 'CLOSED') b.closedDealsCount += 1;
       else b.activeDealsCount += 1;
@@ -305,6 +334,11 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
       completionRate: 0,
     });
   });
+  const kinjalOpEntry = Array.from(opsMap.values()).find(
+    (op) =>
+      (op.email || '').toLowerCase().trim() === 'kinjal.pandya@corporatemart.com' ||
+      (op.fullName || '').toLowerCase().includes('kinjal')
+  );
   deals.forEach((d) => {
     (d.services || []).forEach((s) => {
       const opsId = s.assignedOpsUserId || d.assignedOpsUserId;
@@ -313,8 +347,18 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
         op.totalServices += 1;
         op.totalFee += Number(s.serviceFee || 0);
         if (s.status === 'COMPLETED') op.completedServices += 1;
-        else if (['IN_PROGRESS', 'GOVT_SUBMITTED', 'QUERY_RAISED'].includes(s.status)) op.inProgressServices += 1;
-        else op.pendingServices += 1;
+        else if (['IN_PROGRESS', 'DRAFT_SHARED', 'GOVT_SUBMITTED', 'QUERY_RAISED', 'APPROVED'].includes(s.status)) {
+          op.inProgressServices += 1;
+        } else op.pendingServices += 1;
+      }
+      if (
+        kinjalOpEntry &&
+        (s.notes || '').toLowerCase().includes('pitch deck is sent to client') &&
+        opsId !== kinjalOpEntry.id
+      ) {
+        kinjalOpEntry.totalServices += 1;
+        kinjalOpEntry.completedServices += 1;
+        kinjalOpEntry.totalFee += Number(s.serviceFee || 0);
       }
     });
   });
@@ -380,6 +424,9 @@ export default function AdminDashboard({
   onCollectBalance,
   onEditDeal,
   highlightLeadId,
+  controlledTab,
+  onTabChange,
+  hideSubTabs = false,
 }) {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState(() => {
@@ -389,7 +436,12 @@ export default function AdminDashboard({
     return null;
   });
   const [clients, setClients] = useState([]);
-  const [activeSubTab, setActiveSubTab] = useState('deals');
+  const [internalSubTab, setInternalSubTab] = useState(controlledTab || 'lms');
+  const activeSubTab = controlledTab !== undefined ? controlledTab : internalSubTab;
+  const setActiveSubTab = (tabId) => {
+    setInternalSubTab(tabId);
+    if (onTabChange) onTabChange(tabId);
+  };
   const [lmsCount, setLmsCount] = useState(0);
   const [lmsAnalytics, setLmsAnalytics] = useState(null);
   
@@ -412,6 +464,7 @@ export default function AdminDashboard({
   const [dealFilterYear, setDealFilterYear] = useState(() => String(new Date().getFullYear()));
   const [dealFilterMonth, setDealFilterMonth] = useState(() => String(new Date().getMonth() + 1).padStart(2, '0'));
   const [dealFilterDate, setDealFilterDate] = useState(''); // 'YYYY-MM-DD' (null/empty by default)
+  const [dealMonitorPage, setDealMonitorPage] = useState(1);
   const [showMonthYearPicker, setShowMonthYearPicker] = useState(false);
   const [pickerYear, setPickerYear] = useState(() => Math.max(2026, new Date().getFullYear()));
 
@@ -530,7 +583,7 @@ export default function AdminDashboard({
       } else {
         // Fallback: Fetch directly from /deals and /users
         const [dealsRes, usersRes] = await Promise.all([
-          api.get('/deals').catch(() => ({ data: { deals: initialDeals || [] } })),
+          api.get('/deals', { params: { limit: 'all' } }).catch(() => ({ data: { deals: initialDeals || [] } })),
           api.get('/users').catch(() => ({ data: { users: [] } })),
         ]);
 
@@ -1498,6 +1551,7 @@ export default function AdminDashboard({
       </div>
 
       {/* 3. SUB-NAVIGATION TABS */}
+      {!hideSubTabs && (
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
         {[
           { id: 'deals', label: 'Deals Monitor', icon: Briefcase, count: allDeals.length },
@@ -1535,6 +1589,7 @@ export default function AdminDashboard({
           );
         })}
       </div>
+      )}
 
       {/* 4. VIEW CONTENT */}
 
@@ -1807,7 +1862,11 @@ export default function AdminDashboard({
                       </td>
                     </tr>
                   ) : (
-                    filteredDeals.map((deal) => {
+                    (() => {
+                      const totalPages = Math.max(1, Math.ceil(filteredDeals.length / 10));
+                      const safePage = Math.min(dealMonitorPage, totalPages);
+                      return filteredDeals.slice((safePage - 1) * 10, safePage * 10);
+                    })().map((deal) => {
                       const stageMeta = STAGE_LABELS[deal.stage] || {
                         label: deal.stage,
                         color: 'bg-slate-100 text-slate-700 border-slate-200',
@@ -1884,6 +1943,61 @@ export default function AdminDashboard({
                 </tbody>
               </table>
             </div>
+
+            {filteredDeals.length > 0 && (() => {
+              const totalPages = Math.max(1, Math.ceil(filteredDeals.length / 10));
+              const safePage = Math.min(dealMonitorPage, totalPages);
+              const startIdx = (safePage - 1) * 10 + 1;
+              const endIdx = Math.min(safePage * 10, filteredDeals.length);
+              return (
+                <div className="bg-white border-t border-slate-200 px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
+                  <span>
+                    Showing <strong className="text-slate-900">{startIdx}</strong> to{' '}
+                    <strong className="text-slate-900">{endIdx}</strong> of{' '}
+                    <strong className="text-slate-900">{filteredDeals.length}</strong> deals
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setDealMonitorPage(Math.max(1, safePage - 1))}
+                      disabled={safePage <= 1}
+                      className="px-2.5 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium transition cursor-pointer"
+                    >
+                      Previous
+                    </button>
+                    {Array.from({ length: totalPages }, (_, i) => i + 1)
+                      .filter((p) => p === 1 || p === totalPages || Math.abs(p - safePage) <= 1)
+                      .map((p, idx, arr) => {
+                        const prev = arr[idx - 1];
+                        return (
+                          <React.Fragment key={p}>
+                            {prev && p - prev > 1 && <span className="px-1.5 text-slate-400">...</span>}
+                            <button
+                              type="button"
+                              onClick={() => setDealMonitorPage(p)}
+                              className={`w-7 h-7 rounded-lg font-semibold transition cursor-pointer ${
+                                p === safePage
+                                  ? 'bg-slate-900 text-white'
+                                  : 'border border-slate-200 hover:bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              {p}
+                            </button>
+                          </React.Fragment>
+                        );
+                      })}
+                    <button
+                      type="button"
+                      onClick={() => setDealMonitorPage(Math.min(totalPages, safePage + 1))}
+                      disabled={safePage >= totalPages}
+                      className="px-2.5 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium transition cursor-pointer"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Scale,
   CheckCircle2,
@@ -85,7 +85,7 @@ const getLegalSignedDateKey = (deal) => {
   );
 };
 
-export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDossier }) {
+export default function LegalWorkbench({ currentUser, queueTab, onQueueTabChange, onRefreshParent, onOpenDossier }) {
   const [deals, setDeals] = useState([]);
   const [selectedDeal, setSelectedDeal] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -104,18 +104,59 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
   const [uploadingSignedAgreement, setUploadingSignedAgreement] = useState(false);
 
   // Queue tabs: 'pending' | 'forwarded' | 'signed'
-  const [activeQueueTab, setActiveQueueTab] = useState('pending');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 1 });
+  const [activeQueueTab, setActiveQueueTab] = useState(queueTab || 'pending');
+  const fetchSeqRef = useRef(0);
+  const isFirstSearchRef = useRef(true);
+
+  useEffect(() => {
+    if (queueTab && queueTab !== activeQueueTab) {
+      setActiveQueueTab(queueTab);
+      setDeals([]);
+      setSelectedDeal(null);
+      setPage(1);
+      fetchLegalQueue({ targetPage: 1, targetTab: queueTab });
+    }
+  }, [queueTab]);
   const [forwardedAgreementFilter, setForwardedAgreementFilter] = useState('ALL'); // 'ALL' | 'WITH_AGREEMENT' | 'WITHOUT_AGREEMENT'
   const [queueSearch, setQueueSearch] = useState('');
   const [selectedDate, setSelectedDate] = useState('');
   const [exportingExcel, setExportingExcel] = useState(false);
 
-  const fetchLegalQueue = async ({ selectNextPending = false } = {}) => {
+  useEffect(() => {
+    if (isFirstSearchRef.current) {
+      isFirstSearchRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      fetchLegalQueue({ targetPage: 1, targetTab: activeQueueTab });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [queueSearch]);
+
+  const fetchLegalQueue = async ({ selectNextPending = false, targetPage = page, targetTab = activeQueueTab } = {}) => {
+    const seq = ++fetchSeqRef.current;
     try {
       setLoading(true);
-      const dealsRes = await api.get('/deals', { params: { roleFilter: 'LEGAL', limit: 'all' } });
+      const params = {
+        roleFilter: 'LEGAL',
+        queueTab: targetTab,
+        page: targetPage,
+        limit: 10,
+      };
+      if (queueSearch.trim()) params.search = queueSearch.trim();
+      const dealsRes = await api.get('/deals', { params });
+      if (seq !== fetchSeqRef.current) return;
+
       const fetchedDeals = dealsRes.data.deals || [];
       setDeals(fetchedDeals);
+      setPage(targetPage);
+      if (dealsRes.data.pagination) {
+        setPagination(dealsRes.data.pagination);
+      } else {
+        setPagination({ page: targetPage, limit: 10, total: fetchedDeals.length, totalPages: 1 });
+      }
 
       const pendingDeals = fetchedDeals.filter(
         (d) => d.stage === 'STAGE_05_LEGAL_VERIFICATION' || d.stage === 'STAGE_05_LEGAL_REJECTED'
@@ -124,14 +165,14 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
       let targetDeal = null;
       if (selectNextPending) {
         targetDeal = pendingDeals[0] || null;
-      } else if (activeQueueTab === 'pending') {
+      } else if (targetTab === 'pending') {
         targetDeal = selectedDeal
           ? pendingDeals.find((d) => d.id === selectedDeal.id) || pendingDeals[0] || null
           : pendingDeals[0] || null;
       } else if (fetchedDeals.length > 0) {
         targetDeal = selectedDeal
-          ? fetchedDeals.find((d) => d.id === selectedDeal.id) || pendingDeals[0] || fetchedDeals[0]
-          : pendingDeals[0] || fetchedDeals[0];
+          ? fetchedDeals.find((d) => d.id === selectedDeal.id) || fetchedDeals[0]
+          : fetchedDeals[0];
       }
 
       if (targetDeal) {
@@ -141,22 +182,17 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
           setSignedAgreementFile(null);
           setIsReplacingAgreement(false);
         }
-        // Also fetch full deal details to ensure all relations (coBdms, services, etc.) are freshest
-        try {
-          const detailRes = await api.get(`/deals/${targetDeal.id}`);
-          if (detailRes.data?.deal) {
-            setSelectedDeal(detailRes.data.deal);
-          }
-        } catch {
-          // Fall back to targetDeal
-        }
       } else {
         setSelectedDeal(null);
       }
     } catch (err) {
-      console.error('Failed to load legal queue:', err);
+      if (seq === fetchSeqRef.current) {
+        console.error('Failed to load legal queue:', err);
+      }
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -773,53 +809,6 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
               </div>
             </div>
 
-            {/* Pending vs Forwarded vs Signed Agreements Tabs */}
-            <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs">
-              <button
-                type="button"
-                onClick={() => setActiveQueueTab('pending')}
-                className={`py-1.5 px-1.5 rounded-md font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
-                  activeQueueTab === 'pending'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Pending</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-800">
-                  {pendingQueueDeals.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveQueueTab('forwarded')}
-                className={`py-1.5 px-1.5 rounded-md font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
-                  activeQueueTab === 'forwarded'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Forwarded</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800">
-                  {forwardedQueueDeals.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveQueueTab('signed')}
-                title="Signed Agreements"
-                className={`py-1.5 px-1.5 rounded-md font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
-                  activeQueueTab === 'signed'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Signed</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-violet-100 text-violet-800">
-                  {signedAgreementsQueueDeals.length}
-                </span>
-              </button>
-            </div>
-
             {/* Sub-filter for Forwarded tab: With Agreement vs Without Agreement */}
             {activeQueueTab === 'forwarded' && (
               <div className="flex items-stretch gap-1 text-[11px]">
@@ -919,6 +908,30 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
               })
             )}
           </div>
+
+          {pagination.totalPages > 1 && (
+            <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+              <button
+                type="button"
+                disabled={page <= 1 || loading}
+                onClick={() => fetchLegalQueue({ targetPage: page - 1, targetTab: activeQueueTab })}
+                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold cursor-pointer"
+              >
+                Prev
+              </button>
+              <span className="font-mono text-[11px]">
+                Page <strong>{page}</strong> / {pagination.totalPages} ({pagination.total})
+              </span>
+              <button
+                type="button"
+                disabled={page >= pagination.totalPages || loading}
+                onClick={() => fetchLegalQueue({ targetPage: page + 1, targetTab: activeQueueTab })}
+                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
 
         {/* RIGHT PANE: Scrutiny Checklist & Decision (8 cols) */}

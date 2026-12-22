@@ -281,6 +281,95 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
   const [directorAadhaarFiles, setDirectorAadhaarFiles] = useState({});
   const [directorPanFiles, setDirectorPanFiles] = useState({});
   const [paymentProofFiles, setPaymentProofFiles] = useState([]);
+
+  // Repeat / Existing Client Lookup State
+  const [clientSearchQuery, setClientSearchQuery] = useState('');
+  const [clientSearchResults, setClientSearchResults] = useState([]);
+  const [clientSearchLoading, setClientSearchLoading] = useState(false);
+  const [existingClient, setExistingClient] = useState(null);
+  const [selectedReusedDocIds, setSelectedReusedDocIds] = useState([]);
+
+  useEffect(() => {
+    if (!isOpen || isEditMode) {
+      setClientSearchQuery('');
+      setClientSearchResults([]);
+      setExistingClient(null);
+      setSelectedReusedDocIds([]);
+    }
+  }, [isOpen, isEditMode]);
+
+  useEffect(() => {
+    if (!isOpen || isEditMode) return;
+    const q = clientSearchQuery.trim();
+    if (q.length < 2) {
+      setClientSearchResults([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        setClientSearchLoading(true);
+        const res = await api.get('/deals/clients/search', { params: { q } });
+        if (!cancelled) {
+          setClientSearchResults(res.data?.clients || []);
+        }
+      } catch {
+        if (!cancelled) setClientSearchResults([]);
+      } finally {
+        if (!cancelled) setClientSearchLoading(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [clientSearchQuery, isOpen, isEditMode]);
+
+  const handleSelectExistingClient = (client) => {
+    setExistingClient(client);
+    const docs = Array.isArray(client.kycDocuments) ? client.kycDocuments : [];
+    setSelectedReusedDocIds(docs.map((d) => d.id));
+    setClientSearchQuery('');
+    setClientSearchResults([]);
+    setForm((prev) => ({
+      ...prev,
+      companyName: client.companyName || prev.companyName,
+      clientName: client.clientName || prev.clientName,
+      clientEmail: client.email || prev.clientEmail,
+      clientPhone: client.phone || prev.clientPhone,
+      panNumber: client.panNumber || prev.panNumber,
+      gstStatus: Boolean(client.gstStatus),
+      gstin: client.gstin || '',
+      consultantName: client.consultantName || '',
+      industry: client.industry || '',
+      sector: client.sector || '',
+      billingAddress: client.billingAddress || '',
+      city: client.city || '',
+      state: client.state || '',
+      pincode: client.pincode || '',
+      directors:
+        Array.isArray(client.directors) && client.directors.length > 0
+          ? client.directors.map((d) => ({
+              name: d.name || '',
+              din: d.din || '',
+              pan: d.pan || '',
+              email: d.email || '',
+              phone: d.phone || '',
+            }))
+          : prev.directors,
+    }));
+    toast.success(
+      `Auto-filled "${client.companyName}" (${docs.length} reusable KYC doc(s) selected). Existing Client Portal login will be preserved.`,
+      'Existing Client Linked'
+    );
+  };
+
+  const handleClearExistingClient = () => {
+    setExistingClient(null);
+    setSelectedReusedDocIds([]);
+    setClientSearchQuery('');
+    setClientSearchResults([]);
+  };
   const [kycFiles, setKycFiles] = useState([]);
   const [bdmList, setBdmList] = useState([]);
   const [servicesCatalog, setServicesCatalog] = useState(CORPORATEMART_SERVICES_CATALOG);
@@ -698,8 +787,16 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
   const validateStep3 = () => {
     const activeExistingDocs = existingDocs.filter((d) => !deletedDocIds.includes(d.id));
 
+    const reusedDocs = !isEditMode && existingClient
+      ? (existingClient.kycDocuments || []).filter((d) => selectedReusedDocIds.includes(d.id))
+      : [];
+
     if (!isIncorporationDeal) {
-      const hasCoi = Boolean(coiFile || (isEditMode && activeExistingDocs.some((d) => d.documentType === 'INCORPORATION_FORM')));
+      const hasCoi = Boolean(
+        coiFile ||
+          (isEditMode && activeExistingDocs.some((d) => d.documentType === 'INCORPORATION_FORM')) ||
+          reusedDocs.some((d) => d.documentType === 'INCORPORATION_FORM')
+      );
       if (!hasCoi) {
         const msg = 'Certificate of Incorporation (COI) is mandatory for non-incorporation services.';
         setError(msg);
@@ -708,7 +805,11 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       }
     }
 
-    const hasCompanyPan = Boolean(companyPanFile || (isEditMode && activeExistingDocs.some((d) => d.documentType === 'COMPANY_PAN')));
+    const hasCompanyPan = Boolean(
+      companyPanFile ||
+        (isEditMode && activeExistingDocs.some((d) => d.documentType === 'COMPANY_PAN')) ||
+        reusedDocs.some((d) => d.documentType === 'COMPANY_PAN')
+    );
     if (!hasCompanyPan) {
       const msg = 'Company PAN Card document is mandatory.';
       setError(msg);
@@ -716,15 +817,19 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       return false;
     }
 
-    const existingAadhaarDocs = activeExistingDocs.filter((d) => d.documentType === 'KYC_AADHAAR');
-    const existingPanDocs = activeExistingDocs.filter((d) => d.documentType === 'KYC_PAN');
+    const existingAadhaarDocs = isEditMode
+      ? activeExistingDocs.filter((d) => d.documentType === 'KYC_AADHAAR')
+      : reusedDocs.filter((d) => d.documentType === 'KYC_AADHAAR');
+    const existingPanDocs = isEditMode
+      ? activeExistingDocs.filter((d) => d.documentType === 'KYC_PAN')
+      : reusedDocs.filter((d) => d.documentType === 'KYC_PAN');
 
     for (let idx = 0; idx < form.directors.length; idx++) {
       const dirLabel = form.directors[idx]?.name?.trim()
         ? `Director ${idx + 1} (${form.directors[idx].name.trim()})`
         : `Director ${idx + 1}`;
 
-      const hasAadhaar = Boolean(directorAadhaarFiles[idx] || (isEditMode && existingAadhaarDocs.length > idx));
+      const hasAadhaar = Boolean(directorAadhaarFiles[idx] || existingAadhaarDocs.length > idx);
       if (!hasAadhaar) {
         const msg = `Aadhaar Card for ${dirLabel} is mandatory.`;
         setError(msg);
@@ -732,7 +837,7 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
         return false;
       }
 
-      const hasPan = Boolean(directorPanFiles[idx] || (isEditMode && existingPanDocs.length > idx));
+      const hasPan = Boolean(directorPanFiles[idx] || existingPanDocs.length > idx);
       if (!hasPan) {
         const msg = `PAN Card for ${dirLabel} is mandatory.`;
         setError(msg);
@@ -777,6 +882,11 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
             ? String(form.disbursementPercentage).trim()
             : null,
         lmsLeadId: !isEditMode && initialData?.lmsLeadId ? initialData.lmsLeadId : undefined,
+        existingClientId: !isEditMode && existingClient?.id ? existingClient.id : undefined,
+        reusedDocumentIds:
+          !isEditMode && existingClient?.id && selectedReusedDocIds.length > 0
+            ? selectedReusedDocIds
+            : undefined,
         services: form.services.map((s) => {
           const dealFee = parseFloat(s.dealAmount !== undefined ? s.dealAmount : s.serviceFee) || 0;
           const gstFee = calculateGst(dealFee, form.accountName);
@@ -1017,6 +1127,134 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
           {/* STEP 1: Client & Directors */}
           {step === 1 && (
             <div className="space-y-6">
+              {/* Repeat / Existing Client Lookup (New Deal mode only) */}
+              {!isEditMode && (
+                <div className="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-indigo-900 uppercase tracking-wider flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-indigo-600" />
+                      Returning Client? Lookup Existing Profile & KYC
+                    </span>
+                    {existingClient && (
+                      <button
+                        type="button"
+                        onClick={handleClearExistingClient}
+                        className="text-[11px] font-semibold text-rose-700 hover:text-rose-900 underline cursor-pointer"
+                      >
+                        Clear / New Client
+                      </button>
+                    )}
+                  </div>
+
+                  {!existingClient ? (
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={clientSearchQuery}
+                        onChange={(e) => setClientSearchQuery(e.target.value)}
+                        placeholder="Search by company name, phone, email, PAN, or GSTIN..."
+                        className="w-full bg-white border border-indigo-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                      />
+                      {clientSearchLoading && (
+                        <span className="absolute right-3 top-2 text-[11px] text-indigo-500 font-medium">
+                          Searching...
+                        </span>
+                      )}
+                      {clientSearchResults.length > 0 && (
+                        <div className="mt-1.5 max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-lg divide-y divide-slate-100">
+                          {clientSearchResults.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => handleSelectExistingClient(c)}
+                              className="w-full text-left px-3 py-2.5 hover:bg-indigo-50/60 transition flex items-start justify-between gap-2 cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-slate-900 truncate">
+                                  {c.companyName}
+                                </div>
+                                <div className="text-[11px] text-slate-600 truncate">
+                                  {c.clientName} • {c.phone} • {c.email}
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                                  PAN: {c.panNumber || 'N/A'} {c.gstin ? `• GST: ${c.gstin}` : ''}
+                                </div>
+                              </div>
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                                  {c.previousDealsCount} Deal{c.previousDealsCount === 1 ? '' : 's'}
+                                </span>
+                                {c.hasVerifiedKyc && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                    ✓ KYC Verified
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="p-3 bg-white border border-emerald-200 rounded-lg space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="font-bold text-emerald-900">
+                          Linked: {existingClient.companyName} ({existingClient.previousDealsCount} previous deal{existingClient.previousDealsCount === 1 ? '' : 's'})
+                        </div>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                          Existing Client Portal Login Preserved
+                        </span>
+                      </div>
+                      {(existingClient.kycDocuments || []).length > 0 ? (
+                        <div className="space-y-1 pt-1 border-t border-slate-100">
+                          <div className="text-[11px] font-semibold text-slate-700">
+                            Reuse Existing KYC Documents ({selectedReusedDocIds.length}/{existingClient.kycDocuments.length} selected):
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {existingClient.kycDocuments.map((doc) => {
+                              const checked = selectedReusedDocIds.includes(doc.id);
+                              return (
+                                <label
+                                  key={doc.id}
+                                  className={`flex items-start gap-2 p-2 rounded-md border text-[11px] cursor-pointer ${
+                                    checked
+                                      ? 'bg-emerald-50/70 border-emerald-300 text-emerald-900'
+                                      : 'bg-slate-50 border-slate-200 text-slate-600'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      setSelectedReusedDocIds((prev) =>
+                                        e.target.checked
+                                          ? [...prev, doc.id]
+                                          : prev.filter((id) => id !== doc.id)
+                                      );
+                                    }}
+                                    className="mt-0.5 rounded border-slate-300"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="font-semibold truncate">{doc.title || doc.fileName}</div>
+                                    <div className="text-[10px] text-slate-500">
+                                      {doc.sourceDealCode} • {doc.isVerified ? 'Verified' : 'On file'}
+                                    </div>
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">
+                          No previous KYC documents found on file — upload fresh documents in Step 3.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Card 1: Company & Primary Contact */}
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
                 <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">

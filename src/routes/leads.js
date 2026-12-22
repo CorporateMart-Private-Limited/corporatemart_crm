@@ -30,7 +30,6 @@ const upload = multer({
 // -----------------------------------------------------------------------------
 const LEADERS_LIST = [
   'Jayesh Rohit',
-  'Vishishta Dixit',
   'Yash Rathod',
   'Management',
 ];
@@ -63,7 +62,7 @@ const BDM_LEADER_MAP = {
   'Neel Boda': 'Management',
   'Krishna Parmar': 'Vishishta Dixit',
   'Mauli Koshti': 'Management',
-  'Vishishta Dixit': 'Vishishta Dixit',
+  'Vishishta Dixit': 'Management',
   'Mitali Shah': 'Management',
   'Akash Rawal': 'Jayesh Rohit',
   'Darshak Fichadiya': 'Jayesh Rohit',
@@ -285,9 +284,17 @@ function isBeforeToday(dateInput) {
 }
 
 // -----------------------------------------------------------------------------
-// AUTOMATIC TABLE INITIALIZATION (PostgreSQL)
+// AUTOMATIC TABLE INITIALIZATION (PostgreSQL) & SHORT-TTL RESPONSE CACHES
 // -----------------------------------------------------------------------------
 let tableReady = false; // Ensures columns & partial unique index are verified once per cold start
+const leadsCache = new Map();
+const LEADS_CACHE_TTL_MS = 15000;
+const leadNotifCache = new Map();
+const LEAD_NOTIF_CACHE_TTL_MS = 15000;
+function invalidateLeadsCaches() {
+  leadsCache.clear();
+  leadNotifCache.clear();
+}
 async function ensureLeadsTable() {
   if (tableReady) return;
   try {
@@ -483,6 +490,12 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
 
     const isAdmin = req.user.role === 'ADMIN';
     const isBdmOnly = req.user.role === 'BDM';
+
+    const cacheKey = `${req.user.id}:${req.user.role}:${req.originalUrl}`;
+    const cached = leadsCache.get(cacheKey);
+    if (!req.query.refresh && cached && Date.now() - cached.timestamp < LEADS_CACHE_TTL_MS) {
+      return res.json(cached.data);
+    }
 
     // Compute calendar bounds for This Month and Next Month
     const now = new Date();
@@ -1381,7 +1394,6 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
           expectedDateOfCloser: l.expectedDateOfCloser,
           nextFollowUpDate: l.nextFollowUpDate,
           followUps: l.followUps,
-          reassignmentHistory: l.reassignmentHistory,
           bdmName1: l.bdmName1,
           bdmName2: l.bdmName2,
           leaderName: l.leaderName,
@@ -1422,9 +1434,10 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       return (b.totalFunnel || 0) - (a.totalFunnel || 0) || (b.totalLeads || 0) - (a.totalLeads || 0);
     });
 
-    analytics.allBdmPerformance = allBdmPerformance;
+    // Only send allBdmPerformance to Admin users (non-Admin BDMs don't render the Admin BDM Cockpit)
+    analytics.allBdmPerformance = isAdmin ? allBdmPerformance : [];
 
-    return res.json({
+    const responsePayload = {
       leads,
       pagination: {
         page: isAll ? 1 : page,
@@ -1435,7 +1448,9 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       analytics,
       userRole: req.user.role,
       userName: req.user.fullName,
-    });
+    };
+    leadsCache.set(cacheKey, { timestamp: Date.now(), data: responsePayload });
+    return res.json(responsePayload);
   } catch (error) {
     console.error('[LMS] Fetch leads error:', error);
     return res.status(500).json({ error: 'Failed to retrieve LMS leads: ' + error.message });
@@ -1693,6 +1708,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
     );
 
     const [created] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
+    invalidateLeadsCaches();
 
     return res.status(201).json({
       message: quotationFileName ? 'Lead created successfully with quotation document.' : 'Lead created successfully.',
@@ -1946,6 +1962,7 @@ router.patch('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req
     const updateSql = `UPDATE "leads" SET ${updates.join(', ')} WHERE "id" = $${pIdx} RETURNING *`;
 
     const [updated] = await prisma.$queryRawUnsafe(updateSql, ...params);
+    invalidateLeadsCaches();
 
     return res.json({
       message: 'Lead updated successfully.',
@@ -2068,6 +2085,7 @@ router.post('/:id/follow-up', authenticateToken, requireRoles('BDM', 'ADMIN'), a
 
     const [updated] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
     const updatedFollowUps = typeof updated.followUps === 'string' ? JSON.parse(updated.followUps) : (updated.followUps || []);
+    invalidateLeadsCaches();
 
     return res.status(200).json({
       message: `Follow-up on ${date} (${matchedStatus}) recorded and frozen successfully.`,
@@ -2100,6 +2118,7 @@ router.delete('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (re
     }
 
     await prisma.$executeRawUnsafe(`DELETE FROM "leads" WHERE "id" = $1`, id);
+    invalidateLeadsCaches();
 
     return res.json({ message: 'Lead deleted successfully.', id });
   } catch (error) {
@@ -2113,7 +2132,12 @@ router.delete('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (re
 // -----------------------------------------------------------------------------
 router.get('/notifications/my', authenticateToken, async (req, res) => {
   try {
-    await ensureLeadsTable();
+    const cacheKey = `${req.user.id}:${req.user.role}`;
+    const cached = leadNotifCache.get(cacheKey);
+    if (!req.query.refresh && cached && Date.now() - cached.timestamp < LEAD_NOTIF_CACHE_TTL_MS) {
+      return res.json(cached.data);
+    }
+
     const rawName = req.user.fullName || '';
     const cleanName = rawName.replace(/\s*\([^)]*\)/g, '').trim().toUpperCase();
     const isAdmin = req.user.role === 'ADMIN';
@@ -2137,11 +2161,10 @@ router.get('/notifications/my', authenticateToken, async (req, res) => {
     }
 
     const unreadCount = notifications.filter((n) => !n.isRead).length;
+    const payload = { notifications, unreadCount };
+    leadNotifCache.set(cacheKey, { timestamp: Date.now(), data: payload });
 
-    return res.json({
-      notifications,
-      unreadCount,
-    });
+    return res.json(payload);
   } catch (error) {
     console.error('[LMS] Fetch notifications error:', error);
     return res.status(500).json({ error: 'Failed to fetch notifications: ' + error.message });
@@ -2176,6 +2199,7 @@ router.post('/notifications/mark-read', authenticateToken, async (req, res) => {
       );
     }
 
+    leadNotifCache.clear();
     return res.json({ success: true });
   } catch (error) {
     console.error('[LMS] Mark read notifications error:', error);
@@ -2291,6 +2315,7 @@ router.post('/:id/revoke-reassign', authenticateToken, requireRoles('ADMIN'), as
     );
 
     const [updated] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
+    invalidateLeadsCaches();
 
     return res.json({
       message: `Lead "${lead.companyName}" was successfully revoked from ${previousBdm} and assigned to ${targetNewBdm}. Both BDMs have been notified.`,

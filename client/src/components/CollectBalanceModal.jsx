@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   CreditCard,
   Upload,
@@ -9,6 +9,7 @@ import {
   IndianRupee,
   Clock,
   Building,
+  Users,
 } from 'lucide-react';
 import api from '../lib/api';
 import { uploadFileDirect } from '../lib/upload';
@@ -36,9 +37,41 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
   const currentPending = Math.max(0, rawPending - pendingBalanceTranchesSum);
   const currentReceived = rawReceived + pendingBalanceTranchesSum;
 
+  const defaultCoBdmId =
+    Array.isArray(deal.coBdms) && deal.coBdms.length > 0
+      ? (typeof deal.coBdms[0] === 'string' ? deal.coBdms[0] : deal.coBdms[0]?.id || '')
+      : '';
+
   const [accountName, setAccountName] = useState(deal.receivingAccount || RECEIVING_ACCOUNTS[0]);
   const [waiveRemainingGst, setWaiveRemainingGst] = useState(false);
+  const [coBdmId, setCoBdmId] = useState(defaultCoBdmId);
+  const [bdmUsers, setBdmUsers] = useState(() =>
+    Array.isArray(deal.coBdms)
+      ? deal.coBdms.filter((c) => c && typeof c === 'object' && c.id)
+      : []
+  );
   const [amount, setAmount] = useState(currentPending.toString());
+
+  useEffect(() => {
+    let active = true;
+    api
+      .get('/users?role=BDM')
+      .then((res) => {
+        if (!active) return;
+        const primaryId = deal.bdm?.id || deal.bdmId;
+        const filtered = (res.data?.users || []).filter(
+          (u) =>
+            u.id !== primaryId &&
+            (u.fullName || '').trim().toLowerCase() !== 'management' &&
+            !(u.email || '').trim().toLowerCase().startsWith('management@')
+        );
+        setBdmUsers(filtered);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [deal.id, deal.bdm?.id, deal.bdmId]);
   const [paymentMode, setPaymentMode] = useState('UPI');
   const [cashCollectorName, setCashCollectorName] = useState('');
   const [transactionReference, setTransactionReference] = useState('');
@@ -121,6 +154,7 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
         paymentDate,
         notes: notes.trim(),
         waiveRemainingGst: effectiveWaiveGst,
+        coBdmId: coBdmId || null,
         ...uploadedMeta,
       });
 
@@ -214,6 +248,31 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
                   </div>
                 </label>
               )}
+            </div>
+
+            {/* Co-BDM Sharing for this Balance Tranche */}
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+              <label className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-slate-600" />
+                Co-BDM for This Tranche (Optional)
+              </label>
+              <select
+                value={coBdmId}
+                onChange={(e) => setCoBdmId(e.target.value)}
+                className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-800"
+              >
+                <option value="">-- None (100% to Primary BDM) --</option>
+                {bdmUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.fullName}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500">
+                {coBdmId
+                  ? "50/50 split: This tranche's ex-GST achievement (after account GST deduction) will be shared equally between Primary BDM and the selected Co-BDM."
+                  : "100% Primary BDM: Full ex-GST achievement of this tranche (after account GST deduction) will count toward the Primary BDM."}
+              </p>
             </div>
 
             {/* 2. Pending Amount Metrics Box:

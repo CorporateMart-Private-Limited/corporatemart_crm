@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CreditCard,
   CheckCircle2,
@@ -53,9 +53,13 @@ const getLocalDateKey = (dateValue) => {
 const getAccountsRequestDateKey = (deal) =>
   getLocalDateKey(deal?.bdmHandoverAt || deal?.createdAt);
 
-export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpenDossier }) {
+export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabChange, onRefreshParent, onOpenDossier }) {
   const [deals, setDeals] = useState([]);
-  const [activeQueueTab, setActiveQueueTab] = useState('pending'); // 'pending' | 'forwarded'
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 1 });
+  const [activeQueueTab, setActiveQueueTab] = useState(queueTab || 'pending'); // 'pending' | 'forwarded'
+  const fetchSeqRef = useRef(0);
+  const isFirstSearchRef = useRef(true);
   const [queueSearch, setQueueSearch] = useState('');
   const [selectedDate, setSelectedDate] = useState('');
   const [selectedDeal, setSelectedDeal] = useState(null);
@@ -132,16 +136,32 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
   };
   const visibleQueueDeals = (activeQueueTab === 'forwarded' ? forwardedDeals : pendingDeals).filter(matchesQueueSearch);
 
-  const fetchAccountsQueue = async () => {
+  const fetchAccountsQueue = async (targetPage = page, targetTab = activeQueueTab) => {
+    const seq = ++fetchSeqRef.current;
     try {
       setLoading(true);
-      const dealsRes = await api.get('/deals', { params: { roleFilter: 'ACCOUNTS', limit: 'all' } });
-      const allDeals = dealsRes.data.deals || [];
-      setDeals(allDeals);
+      const params = {
+        roleFilter: 'ACCOUNTS',
+        queueTab: targetTab,
+        page: targetPage,
+        limit: 10,
+      };
+      if (queueSearch.trim()) params.search = queueSearch.trim();
+      const dealsRes = await api.get('/deals', { params });
+      if (seq !== fetchSeqRef.current) return;
 
-      const currentTabDeals = activeQueueTab === 'forwarded'
-        ? allDeals.filter((d) => !isDealPendingInAccounts(d))
-        : allDeals.filter(isDealPendingInAccounts);
+      const fetchedDeals = dealsRes.data.deals || [];
+      setDeals(fetchedDeals);
+      setPage(targetPage);
+      if (dealsRes.data.pagination) {
+        setPagination(dealsRes.data.pagination);
+      } else {
+        setPagination({ page: targetPage, limit: 10, total: fetchedDeals.length, totalPages: 1 });
+      }
+
+      const currentTabDeals = targetTab === 'forwarded'
+        ? fetchedDeals.filter((d) => !isDealPendingInAccounts(d))
+        : fetchedDeals.filter(isDealPendingInAccounts);
 
       if (currentTabDeals.length > 0) {
         if (selectedDeal) {
@@ -154,23 +174,48 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
         setSelectedDeal(null);
       }
     } catch (err) {
-      console.error('Failed to load accounts queue:', err);
+      if (seq === fetchSeqRef.current) {
+        console.error('Failed to load accounts queue:', err);
+      }
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    fetchAccountsQueue(); // account begin fetched
+    if (queueTab && queueTab !== activeQueueTab) {
+      setActiveQueueTab(queueTab);
+      setDeals([]);
+      setSelectedDeal(null);
+      setPage(1);
+      fetchAccountsQueue(1, queueTab);
+    }
+  }, [queueTab]);
+
+  useEffect(() => {
+    fetchAccountsQueue(1, activeQueueTab); // account begin fetched
 
     const handleGlobalRefresh = () => {
-      fetchAccountsQueue();
+      fetchAccountsQueue(page, activeQueueTab);
     };
     window.addEventListener('app_refresh_all', handleGlobalRefresh);
     return () => {
       window.removeEventListener('app_refresh_all', handleGlobalRefresh);
     };
   }, []);
+
+  useEffect(() => {
+    if (isFirstSearchRef.current) {
+      isFirstSearchRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      fetchAccountsQueue(1, activeQueueTab);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [queueSearch]);
 
   useEffect(() => {
     if (selectedDeal) {
@@ -693,42 +738,6 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
                 )}
               </div>
             </div>
-
-            {/* Pending vs Forwarded Tabs */}
-            <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveQueueTab('pending');
-                  setSelectedDeal(pendingDeals[0] || null);
-                }}
-                className={`py-1.5 px-2 rounded-md font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${activeQueueTab === 'pending'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <span>Pending</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800">
-                  {pendingDeals.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveQueueTab('forwarded');
-                  setSelectedDeal(forwardedDeals[0] || null);
-                }}
-                className={`py-1.5 px-2 rounded-md font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${activeQueueTab === 'forwarded'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <span>Forwarded</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800">
-                  {forwardedDeals.length}
-                </span>
-              </button>
-            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 p-2.5 space-y-1.5">
@@ -801,6 +810,30 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
               })
             )}
           </div>
+
+          {pagination.totalPages > 1 && (
+            <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+              <button
+                type="button"
+                disabled={page <= 1 || loading}
+                onClick={() => fetchAccountsQueue(page - 1, activeQueueTab)}
+                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold cursor-pointer"
+              >
+                Prev
+              </button>
+              <span className="font-mono text-[11px]">
+                Page <strong>{page}</strong> / {pagination.totalPages} ({pagination.total})
+              </span>
+              <button
+                type="button"
+                disabled={page >= pagination.totalPages || loading}
+                onClick={() => fetchAccountsQueue(page + 1, activeQueueTab)}
+                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
 
         {/* RIGHT PANE: Verification Inspector & Action Desk (8 cols) */}

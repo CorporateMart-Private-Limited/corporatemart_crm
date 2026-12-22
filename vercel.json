@@ -4,7 +4,7 @@
   "installCommand": "npm install --ignore-scripts && npx prisma generate && npm --prefix client install --ignore-scripts",
   "buildCommand": "npm --prefix client run build",
   "outputDirectory": "client/dist",
-  "regions": ["sin1"],
+  "regions": ["hnd1"],
   "functions": {
     "api/index.js": {
       "maxDuration": 30,

@@ -287,6 +287,8 @@ model Payment {
   paymentProofUrl      String?       // Uploaded screenshot / receipt URL (optional for CASH)
   accountName          String?       // Corporatemart private limited | Corporatemart Services | Tendermart private limited
   cashCollectorName    String?       // Full name of person who received cash (for CASH mode)
+  coBdmId              String?       // Optional tranche-level Co-BDM (for balance payments)
+  splitWithCoBdm       Boolean?      // null = inherit deal coBdms, true = split with coBdmId, false = 100% primary BDM
   status               PaymentStatus @default(PENDING_VERIFICATION)
   remarks              String?       // Payment remarks / notes from BDM or payer
   narration            String?       // Accounts bank statement / transaction narration

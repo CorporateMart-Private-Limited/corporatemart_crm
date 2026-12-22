@@ -3,9 +3,11 @@ const router = express.Router();
 const prisma = require('../lib/prisma');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
 
-// Lightweight TTL cache for dashboard stats (1 second debounce)
+// Lightweight TTL cache for dashboard stats & overviews (15 second debounce)
 const statsCache = new Map();
-const STATS_CACHE_TTL_MS = 1000;
+const STATS_CACHE_TTL_MS = 15000;
+const adminOverviewCache = new Map();
+const sectorMetricsCache = new Map();
 
 /**
  * GET /api/dashboard/stats
@@ -31,7 +33,9 @@ router.get('/stats', authenticateToken, async (req, res) => {
             ((d."amountReceived" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) = 'tendermart private limited' THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "amountReceived", 
             ((d."pendingAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) = 'tendermart private limited' THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "pendingAmount"
           FROM "deals" d
-          WHERE d."bdmId" = $1 OR d.id IN (SELECT "A" FROM "_DealCoBdms" WHERE "B" = $1)
+          WHERE d."bdmId" = $1
+            OR d.id IN (SELECT "A" FROM "_DealCoBdms" WHERE "B" = $1)
+            OR d.id IN (SELECT "dealId" FROM "payments" WHERE "coBdmId" = $1)
         ),
         deal_stats AS (
           SELECT
@@ -52,7 +56,27 @@ router.get('/stats', authenticateToken, async (req, res) => {
         payment_stats AS (
           SELECT
             COUNT(*) FILTER (WHERE p.status = 'PENDING_VERIFICATION' AND p."trancheNumber" > 1)::int as pending_balance_verifications,
-            COALESCE(SUM((p.amount / (CASE WHEN LOWER(TRIM(COALESCE(p."accountName", d."receivingAccount", ''))) = 'tendermart private limited' THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = p."dealId") + 1.0)) FILTER (WHERE p.status = 'VERIFIED' AND p."trancheNumber" > 0), 0)::float as total_collected
+            COALESCE(SUM(
+              (p.amount / (CASE WHEN LOWER(TRIM(COALESCE(p."accountName", d."receivingAccount", ''))) = 'tendermart private limited' THEN 1.0 ELSE 1.18 END))
+              * (
+                CASE
+                  WHEN p."splitWithCoBdm" = false THEN (CASE WHEN d."bdmId" = $1 THEN 1.0 ELSE 0.0 END)
+                  WHEN p."coBdmId" IS NOT NULL THEN (
+                    CASE
+                      WHEN d."bdmId" = $1 OR p."coBdmId" = $1 THEN (CASE WHEN p."coBdmId" = d."bdmId" THEN 1.0 ELSE 0.5 END)
+                      ELSE 0.0
+                    END
+                  )
+                  ELSE (
+                    CASE
+                      WHEN d."bdmId" = $1 OR EXISTS (SELECT 1 FROM "_DealCoBdms" WHERE "A" = p."dealId" AND "B" = $1)
+                        THEN 1.0 / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = p."dealId") + 1.0)
+                      ELSE 0.0
+                    END
+                  )
+                END
+              )
+            ) FILTER (WHERE p.status = 'VERIFIED' AND p."trancheNumber" > 0), 0)::float as total_collected
           FROM "payments" p
           INNER JOIN "deals" d ON d.id = p."dealId"
           WHERE p."dealId" IN (SELECT id FROM bdm_deals)
@@ -193,6 +217,11 @@ router.get('/stats', authenticateToken, async (req, res) => {
  */
 router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
   try {
+    const cacheKey = 'admin-overview';
+    const cached = adminOverviewCache.get(cacheKey);
+    if (!req.query.refresh && cached && Date.now() - cached.timestamp < STATS_CACHE_TTL_MS) {
+      return res.json(cached.data);
+    }
     const [
       totalDeals,
       totalClients,
@@ -241,11 +270,12 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
               amountReceived: true,
               pendingAmount: true,
               isAccountsVerified: true,
+              bdmId: true,
               coBdms: {
                 select: { id: true, fullName: true },
               },
               payments: {
-                select: { id: true, amount: true, status: true },
+                select: { id: true, amount: true, status: true, trancheNumber: true, accountName: true, coBdmId: true, splitWithCoBdm: true },
               },
               createdAt: true,
             },
@@ -260,11 +290,12 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
               amountReceived: true,
               pendingAmount: true,
               isAccountsVerified: true,
+              bdmId: true,
               coBdms: {
                 select: { id: true, fullName: true },
               },
               payments: {
-                select: { id: true, amount: true, status: true },
+                select: { id: true, amount: true, status: true, trancheNumber: true, accountName: true, coBdmId: true, splitWithCoBdm: true },
               },
               createdAt: true,
             },
@@ -305,6 +336,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
               serviceFee: true,
               serviceName: true,
               govApplicationNumber: true,
+              notes: true,
             },
           },
         },
@@ -351,7 +383,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
             select: { id: true, fullName: true },
           },
           payments: {
-            select: { id: true, amount: true, status: true, trancheNumber: true, paymentDate: true, createdAt: true },
+            select: { id: true, amount: true, status: true, trancheNumber: true, accountName: true, coBdmId: true, splitWithCoBdm: true, paymentDate: true, createdAt: true },
           },
           services: {
             select: {
@@ -403,12 +435,30 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
           allMyDeals.push(d);
         }
       });
+      allDeals.forEach((d) => {
+        if (!seenDealIds.has(d.id) && (d.payments || []).some((p) => p.coBdmId === b.id)) {
+          seenDealIds.add(d.id);
+          allMyDeals.push(d);
+        }
+      });
 
       let totalRevenue = 0;
       let totalCollected = 0;
       let totalPending = 0;
       let closedDealsCount = 0;
       let activeDealsCount = 0;
+
+      const getTrancheParticipants = (p, d) => {
+        const primaryId = d.bdm?.id || d.bdmId;
+        if (p.splitWithCoBdm === false) {
+          return primaryId ? [primaryId] : [];
+        }
+        if (p.coBdmId) {
+          return Array.from(new Set([primaryId, p.coBdmId].filter(Boolean)));
+        }
+        const dealCoIds = (d.coBdms || []).map((c) => (typeof c === 'string' ? c : c.id)).filter(Boolean);
+        return Array.from(new Set([primaryId, ...dealCoIds].filter(Boolean)));
+      };
 
       allMyDeals.forEach((d) => {
         const coCount = d.coBdms ? d.coBdms.length : 0;
@@ -421,15 +471,21 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         const gstDivisor = getAccountGstDivisor(d.receivingAccount);
 
         let baseVerifiedCollected = 0;
+        let myCollected = 0;
         if (d.payments && d.payments.length > 0) {
-          baseVerifiedCollected = d.payments
+          d.payments
             .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
-            .reduce(
-              (sum, p) => sum + Number(p.amount || 0) / getAccountGstDivisor(p.accountName || d.receivingAccount),
-              0
-            );
+            .forEach((p) => {
+              const exGst = Number(p.amount || 0) / getAccountGstDivisor(p.accountName || d.receivingAccount);
+              baseVerifiedCollected += exGst;
+              const participants = getTrancheParticipants(p, d);
+              if (participants.includes(b.id)) {
+                myCollected += exGst / (participants.length || 1);
+              }
+            });
         } else if (d.isAccountsVerified || !['STAGE_01_PAYMENT_RECEIVED', 'STAGE_02_DOCUMENTS_COLLECTED', 'STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'].includes(d.stage)) {
           baseVerifiedCollected = Number(d.amountReceived || 0) / gstDivisor;
+          myCollected = baseVerifiedCollected * splitFactor;
         }
 
         const baseTotalRevenue = Number(d.totalAmount || 0) / gstDivisor;
@@ -437,7 +493,6 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
 
         // Then divide equally among primary BDM and co-BDMs (half each for 1 co-BDM)
         const myRevenue = baseTotalRevenue * splitFactor;
-        const myCollected = baseVerifiedCollected * splitFactor;
         const myPending = basePending * splitFactor;
 
         totalRevenue += myRevenue;
@@ -499,16 +554,33 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
     }));
 
     // 4. Format Operations Performance & Services Delivery
+    const kinjalHandoverServices = await prisma.dealService.findMany({
+      where: {
+        notes: { contains: 'pitch deck is sent to client', mode: 'insensitive' },
+      },
+      select: { id: true, assignedOpsUserId: true, serviceFee: true },
+    });
+
     const opsPerformance = opsUsers.map((op) => {
       const services = op.assignedServices || [];
-      const completed = services.filter((s) => s.status === 'COMPLETED').length;
+      const isKinjal =
+        (op.email || '').toLowerCase().trim() === 'kinjal.pandya@corporatemart.com' ||
+        (op.fullName || '').toLowerCase().includes('kinjal');
+      const extraKinjalHandovers = isKinjal
+        ? kinjalHandoverServices.filter((ks) => ks.assignedOpsUserId !== op.id)
+        : [];
+
+      const completed = services.filter((s) => s.status === 'COMPLETED').length + extraKinjalHandovers.length;
       const inProgress = services.filter((s) =>
-        ['IN_PROGRESS', 'DRAFT_SHARED', 'GOVT_SUBMITTED', 'QUERY_RAISED'].includes(s.status)
+        ['IN_PROGRESS', 'DRAFT_SHARED', 'GOVT_SUBMITTED', 'QUERY_RAISED', 'APPROVED'].includes(s.status)
       ).length;
       const pending = services.filter((s) =>
         ['PENDING', 'ASSIGNED'].includes(s.status)
       ).length;
-      const totalFee = services.reduce((sum, s) => sum + Number(s.serviceFee || 0), 0);
+      const totalAssigned = services.length + extraKinjalHandovers.length;
+      const totalFee =
+        services.reduce((sum, s) => sum + Number(s.serviceFee || 0), 0) +
+        extraKinjalHandovers.reduce((sum, s) => sum + Number(s.serviceFee || 0), 0);
 
       return {
         id: op.id,
@@ -516,12 +588,12 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         email: op.email,
         workEmail: op.workEmail,
         phone: op.phone,
-        totalServices: services.length,
+        totalServices: totalAssigned,
         completedServices: completed,
         inProgressServices: inProgress,
         pendingServices: pending,
         totalFee,
-        completionRate: services.length > 0 ? Math.round((completed / services.length) * 100) : 0,
+        completionRate: totalAssigned > 0 ? Math.round((completed / totalAssigned) * 100) : 0,
       };
     });
 
@@ -553,7 +625,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
     const totalCollected = Math.round(Number(verifiedPaymentsAgg._sum.amount || 0));
     const totalPending = Math.round(Math.max(0, totalRevenue - totalCollected));
 
-    return res.json({
+    const overviewPayload = {
       summary: {
         totalDeals,
         totalClients,
@@ -571,7 +643,9 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
       rmPerformance,
       allDeals: allDealsForStage,
       recentDeals,
-    });
+    };
+    adminOverviewCache.set(cacheKey, { timestamp: Date.now(), data: overviewPayload });
+    return res.json(overviewPayload);
   } catch (error) {
     console.error('Admin overview error:', error);
     return res.status(500).json({ error: error.message || 'Failed to fetch admin overview.' });
@@ -702,6 +776,426 @@ router.delete('/clients/:id', authenticateToken, requireRoles('ADMIN'), async (r
   } catch (error) {
     console.error('Delete client error:', error);
     return res.status(500).json({ error: error.message || 'Failed to delete client.' });
+  }
+});
+
+/**
+ * GET /api/dashboard/sector-metrics
+ * Role-specific performance metrics for each portal's Dashboard tab
+ */
+router.get('/sector-metrics', authenticateToken, async (req, res) => {
+  try {
+    const role = req.user.role;
+    const userId = req.user.id;
+    const now = new Date();
+    const istOffsetMs = 5.5 * 60 * 60 * 1000;
+    const istNow = new Date(now.getTime() + istOffsetMs);
+    const todayIst = istNow.toISOString().slice(0, 10);
+    const monthIst = istNow.toISOString().slice(0, 7);
+    const toIstDate = (d) => (d ? new Date(new Date(d).getTime() + istOffsetMs).toISOString().slice(0, 10) : '');
+    const toIstMonth = (d) => (d ? new Date(new Date(d).getTime() + istOffsetMs).toISOString().slice(0, 7) : '');
+
+    if (role === 'BDM') {
+      const [userRecord, myDeals] = await Promise.all([
+        prisma.user.findUnique({ where: { id: userId }, select: { salesTarget: true, fullName: true, leaderName: true } }),
+        prisma.deal.findMany({
+          where: { OR: [{ bdmId: userId }, { coBdms: { some: { id: userId } } }] },
+          include: {
+            payments: { select: { amount: true, status: true, accountName: true } },
+            coBdms: { select: { id: true } },
+            client: { select: { companyName: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+      ]);
+
+      const target = Math.round(Number(userRecord?.salesTarget || 500000));
+      let totalRevenue = 0;
+      let achievement = 0;
+      let monthAchievement = 0;
+      let closedWonDeals = 0;
+
+      const stages = {
+        pendingAccounts: 0,
+        accountsRejected: 0,
+        pendingLegal: 0,
+        legalRejected: 0,
+        inOperations: 0,
+        completedServices: 0,
+        pendingRmHandover: 0,
+        closedDeals: 0,
+      };
+
+      myDeals.forEach((d) => {
+        const split = 1 + (d.coBdms?.length || 0);
+        const gstDiv =
+          String(d.receivingAccount || '').trim().toLowerCase() === 'tendermart private limited' ? 1 : 1.18;
+        const dealNetTotal = (Number(d.totalAmount || 0) / gstDiv) / split;
+        totalRevenue += dealNetTotal;
+
+        let verifiedGross = 0;
+        if (d.payments?.length > 0) {
+          d.payments
+            .filter((p) => p.status === 'VERIFIED')
+            .forEach((p) => {
+              const pDiv =
+                String(p.accountName || d.receivingAccount || '').trim().toLowerCase() === 'tendermart private limited'
+                  ? 1
+                  : 1.18;
+              verifiedGross += (Number(p.amount || 0) / pDiv) / split;
+            });
+        } else if (d.isAccountsVerified) {
+          verifiedGross = (Number(d.amountReceived || 0) / gstDiv) / split;
+        }
+        achievement += verifiedGross;
+        if (toIstMonth(d.createdAt) === monthIst) {
+          monthAchievement += verifiedGross;
+        }
+
+        if (d.stage === 'STAGE_04_ACCOUNTS_VERIFICATION') stages.pendingAccounts++;
+        else if (d.stage === 'STAGE_04_ACCOUNTS_REJECTED') stages.accountsRejected++;
+        else if (d.stage === 'STAGE_05_LEGAL_VERIFICATION') stages.pendingLegal++;
+        else if (d.stage === 'STAGE_05_LEGAL_REJECTED') stages.legalRejected++;
+        else if (d.stage === 'STAGE_06_OPERATIONS_PROCESSING') stages.inOperations++;
+        else if (d.stage === 'STAGE_07_SERVICE_COMPLETED') stages.completedServices++;
+        else if (d.stage === 'STAGE_08_FINAL_DOCS_DELIVERED' || d.stage === 'STAGE_09_RM_HANDOVER') stages.pendingRmHandover++;
+        else if (d.stage === 'CLOSED') {
+          stages.closedDeals++;
+          closedWonDeals++;
+        }
+      });
+
+      const roundedAchievement = Math.round(achievement);
+      const pending = Math.round(Math.max(0, target - roundedAchievement));
+      const progressPercent = target > 0 ? Math.min(100, Math.round((roundedAchievement / target) * 100)) : 0;
+
+      let lms = {
+        totalLeads: 0,
+        activeLeads: 0,
+        hotCount: 0,
+        warmCount: 0,
+        lostCount: 0,
+        totalFunnelValue: 0,
+        hotFunnelValue: 0,
+        warmFunnelValue: 0,
+        meetingsScheduled: 0,
+        pendingFollowups: 0,
+        convertedLeads: 0,
+        conversionRate: 0,
+      };
+
+      try {
+        const cleanName = (userRecord?.fullName || req.user.fullName || '').replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
+        const rawLeads = await prisma.$queryRawUnsafe(`
+          SELECT "id", "bdmName1", "bdmName2", "createdById", "clientStatus", "leadStatus", "dealValue", "meetingStatus", "nextFollowUpDate", "meetingDate"
+          FROM "leads"
+        `);
+        const ownLeads = rawLeads.filter((l) => {
+          const b1 = (l.bdmName1 || '').toLowerCase().trim();
+          const b2 = (l.bdmName2 || '').toLowerCase().trim();
+          return (
+            l.createdById === userId ||
+            (cleanName && b1 && (b1.includes(cleanName) || cleanName.includes(b1))) ||
+            (cleanName && b2 && (b2.includes(cleanName) || cleanName.includes(b2)))
+          );
+        });
+        lms.totalLeads = ownLeads.length;
+        ownLeads.forEach((l) => {
+          const val = Number(l.dealValue || 0) || 0;
+          const ls = (l.leadStatus || 'OPEN').toUpperCase();
+          const cs = (l.clientStatus || 'warm').toLowerCase().trim();
+          const isClosed = ls === 'CLOSED_WON' || ls === 'CLOSED_LOST' || cs === 'lost' || cs === 'closed';
+          if (ls === 'CLOSED_WON') lms.convertedLeads++;
+          if (!isClosed) {
+            lms.activeLeads++;
+            lms.totalFunnelValue += val;
+            if (cs === 'hot') {
+              lms.hotCount++;
+              lms.hotFunnelValue += val;
+            } else {
+              lms.warmCount++;
+              lms.warmFunnelValue += val;
+            }
+          } else if (cs === 'lost' || ls === 'CLOSED_LOST') {
+            lms.lostCount++;
+          }
+          if (['Google/Team Meet', 'Conference Call', 'Physical Meeting'].includes(l.meetingStatus)) {
+            lms.meetingsScheduled++;
+          }
+          const refDate = l.nextFollowUpDate || l.meetingDate;
+          if (!isClosed && refDate && toIstDate(refDate) < todayIst) {
+            lms.pendingFollowups++;
+          }
+        });
+        lms.conversionRate = lms.totalLeads > 0 ? Math.round((lms.convertedLeads / lms.totalLeads) * 100) : 0;
+      } catch (_) {}
+
+      return res.json({
+        role,
+        sales: {
+          target,
+          achievement: roundedAchievement,
+          monthAchievement: Math.round(monthAchievement),
+          pending,
+          progressPercent,
+          totalDeals: myDeals.length,
+          activeDeals: myDeals.length - closedWonDeals,
+          closedWonDeals,
+          avgDealSize: myDeals.length > 0 ? Math.round(totalRevenue / myDeals.length) : 0,
+        },
+        lms,
+        stages,
+        recentDeals: myDeals.slice(0, 5).map((d) => ({
+          id: d.id,
+          dealCode: d.dealCode,
+          companyName: d.client?.companyName || 'N/A',
+          stage: d.stage,
+          totalAmount: Number(d.totalAmount || 0),
+          createdAt: d.createdAt,
+        })),
+      });
+    }
+
+    if (role === 'ACCOUNTS') {
+      const [allDeals, verifiedPayments, myOpsServices] = await Promise.all([
+        prisma.deal.findMany({
+          select: { id: true, stage: true, isAccountsVerified: true, accountsVerifiedAt: true, accountsVerifiedById: true },
+        }),
+        prisma.payment.findMany({
+          where: { status: 'VERIFIED' },
+          select: { id: true, amount: true, verifiedAt: true, verifiedById: true },
+        }),
+        prisma.dealService.findMany({
+          where: { assignedOpsUserId: userId },
+          select: { id: true, status: true },
+        }),
+      ]);
+
+      const pendingInitialCount = allDeals.filter((d) => d.stage === 'STAGE_04_ACCOUNTS_VERIFICATION').length;
+      const discrepanciesReturnedCount = allDeals.filter((d) => d.stage === 'STAGE_04_ACCOUNTS_REJECTED').length;
+      const pendingBalanceCount = await prisma.payment.count({
+        where: { status: 'PENDING_VERIFICATION', trancheNumber: { gt: 1 } },
+      });
+
+      const verifiedDealsCount = allDeals.filter((d) => d.isAccountsVerified).length;
+      const totalVerifiedAmount = verifiedPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
+      const todayVerified = verifiedPayments.filter((p) => toIstDate(p.verifiedAt) === todayIst);
+      const monthVerified = verifiedPayments.filter((p) => toIstMonth(p.verifiedAt) === monthIst);
+
+      return res.json({
+        role,
+        summary: {
+          verifiedDealsCount,
+          verifiedPaymentsCount: verifiedPayments.length,
+          totalVerifiedAmount: Math.round(totalVerifiedAmount),
+          pendingInitialCount,
+          pendingBalanceCount,
+          discrepanciesReturnedCount,
+          todayVerifiedCount: todayVerified.length,
+          todayVerifiedAmount: Math.round(todayVerified.reduce((s, p) => s + Number(p.amount || 0), 0)),
+          monthVerifiedCount: monthVerified.length,
+          monthVerifiedAmount: Math.round(monthVerified.reduce((s, p) => s + Number(p.amount || 0), 0)),
+        },
+        myOps: {
+          totalAssigned: myOpsServices.length,
+          pending: myOpsServices.filter((s) => s.status === 'PENDING' || s.status === 'ASSIGNED').length,
+          inProgress: myOpsServices.filter((s) => !['PENDING', 'ASSIGNED', 'COMPLETED'].includes(s.status)).length,
+          completed: myOpsServices.filter((s) => s.status === 'COMPLETED').length,
+        },
+      });
+    }
+
+    if (role === 'LEGAL') {
+      const [allDeals, signedDocsCount, opsReturnsCount] = await Promise.all([
+        prisma.deal.findMany({
+          select: { id: true, stage: true, isLegalVerified: true, legalVerifiedAt: true, legalAgreementUrl: true },
+        }),
+        prisma.document.count({
+          where: {
+            OR: [
+              { title: { contains: 'signed document', mode: 'insensitive' } },
+              { title: { contains: 'signed agreement', mode: 'insensitive' } },
+            ],
+          },
+        }),
+        prisma.auditLog.count({ where: { action: 'OPS_RETURNED_TO_LEGAL' } }),
+      ]);
+
+      const clearedDeals = allDeals.filter((d) => d.isLegalVerified);
+      const pendingScrutinyCount = allDeals.filter((d) => d.stage === 'STAGE_05_LEGAL_VERIFICATION').length;
+      const deficienciesReturnedCount = allDeals.filter((d) => d.stage === 'STAGE_05_LEGAL_REJECTED').length;
+      const awaitingAgreementCount = clearedDeals.filter((d) => !d.legalAgreementUrl).length;
+      const todayClearedCount = clearedDeals.filter((d) => toIstDate(d.legalVerifiedAt) === todayIst).length;
+      const monthClearedCount = clearedDeals.filter((d) => toIstMonth(d.legalVerifiedAt) === monthIst).length;
+
+      return res.json({
+        role,
+        summary: {
+          totalScrutinizedCount: clearedDeals.length,
+          pendingScrutinyCount,
+          awaitingAgreementCount,
+          signedAgreementsCount: signedDocsCount,
+          deficienciesReturnedCount,
+          returnedFromOpsCount: opsReturnsCount,
+          todayClearedCount,
+          monthClearedCount,
+        },
+      });
+    }
+
+    if (role === 'OPERATIONS') {
+      const isOpsManager =
+        req.user.email === 'ops@corporatemart.com' ||
+        (req.user.fullName || '').toLowerCase().includes('manager');
+
+      if (isOpsManager) {
+        const [allServices, returnedToLegalCount] = await Promise.all([
+          prisma.dealService.findMany({
+            include: {
+              assignedOpsUser: { select: { id: true, fullName: true } },
+              deal: { select: { stage: true } },
+            },
+          }),
+          prisma.auditLog.count({ where: { action: 'OPS_RETURNED_TO_LEGAL' } }),
+        ]);
+
+        const opsActiveServices = allServices.filter((s) =>
+          ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED', 'STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER', 'CLOSED'].includes(s.deal?.stage)
+        );
+
+        const unassignedCount = opsActiveServices.filter((s) => !s.assignedOpsUserId && s.status !== 'COMPLETED').length;
+        const completed = opsActiveServices.filter((s) => s.status === 'COMPLETED');
+        const pending = opsActiveServices.filter((s) => s.status === 'PENDING' || s.status === 'ASSIGNED');
+        const inProgress = opsActiveServices.filter((s) => !['PENDING', 'ASSIGNED', 'COMPLETED'].includes(s.status));
+        const overdue = opsActiveServices.filter(
+          (s) => s.status !== 'COMPLETED' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) < todayIst
+        );
+        const dueToday = opsActiveServices.filter(
+          (s) => s.status !== 'COMPLETED' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) === todayIst
+        );
+
+        const specialistMap = {};
+        opsActiveServices.forEach((s) => {
+          const name = s.assignedOpsUser?.fullName || 'Unassigned';
+          if (!specialistMap[name]) {
+            specialistMap[name] = { name, total: 0, pending: 0, inProgress: 0, completed: 0, overdue: 0 };
+          }
+          specialistMap[name].total++;
+          if (s.status === 'COMPLETED') specialistMap[name].completed++;
+          else if (s.status === 'PENDING' || s.status === 'ASSIGNED') specialistMap[name].pending++;
+          else specialistMap[name].inProgress++;
+          if (s.status !== 'COMPLETED' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) < todayIst) {
+            specialistMap[name].overdue++;
+          }
+        });
+
+        return res.json({
+          role,
+          isOpsManager: true,
+          summary: {
+            totalServices: opsActiveServices.length,
+            unassignedCount,
+            pendingCount: pending.length,
+            inProgressCount: inProgress.length,
+            completedCount: completed.length,
+            overdueCount: overdue.length,
+            dueTodayCount: dueToday.length,
+            returnedToLegalCount,
+            todayCompletedCount: completed.filter((s) => toIstDate(s.completedAt) === todayIst).length,
+            monthCompletedCount: completed.filter((s) => toIstMonth(s.completedAt) === monthIst).length,
+          },
+          specialistBreakdown: Object.values(specialistMap).sort((a, b) => b.total - a.total),
+        });
+      }
+
+      const isKinjalUser =
+        (req.user.email || '').toLowerCase().trim() === 'kinjal.pandya@corporatemart.com' ||
+        (req.user.fullName || '').toLowerCase().includes('kinjal');
+
+      const [myServices, kinjalHandovers] = await Promise.all([
+        prisma.dealService.findMany({
+          where: { assignedOpsUserId: userId },
+          include: {
+            deal: { select: { dealCode: true, stage: true, client: { select: { companyName: true } } } },
+          },
+          orderBy: { updatedAt: 'desc' },
+        }),
+        isKinjalUser
+          ? prisma.dealService.findMany({
+              where: {
+                notes: { contains: 'pitch deck is sent to client', mode: 'insensitive' },
+                NOT: { assignedOpsUserId: userId },
+              },
+              include: {
+                deal: { select: { dealCode: true, stage: true, client: { select: { companyName: true } } } },
+              },
+              orderBy: { updatedAt: 'desc' },
+            })
+          : Promise.resolve([]),
+      ]);
+
+      const completed = [...myServices.filter((s) => s.status === 'COMPLETED'), ...kinjalHandovers];
+      const pending = myServices.filter((s) => s.status === 'PENDING' || s.status === 'ASSIGNED');
+      const inProgress = myServices.filter((s) => !['PENDING', 'ASSIGNED', 'COMPLETED'].includes(s.status));
+      const overdue = myServices.filter(
+        (s) => s.status !== 'COMPLETED' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) < todayIst
+      );
+      const dueToday = myServices.filter(
+        (s) => s.status !== 'COMPLETED' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) === todayIst
+      );
+      const totalAssignedCount = myServices.length + kinjalHandovers.length;
+
+      return res.json({
+        role,
+        isOpsManager: false,
+        summary: {
+          totalAssigned: totalAssignedCount,
+          pendingCount: pending.length,
+          inProgressCount: inProgress.length,
+          completedCount: completed.length,
+          completionRate: totalAssignedCount > 0 ? Math.round((completed.length / totalAssignedCount) * 100) : 0,
+          overdueCount: overdue.length,
+          dueTodayCount: dueToday.length,
+          todayCompletedCount: completed.filter((s) => toIstDate(s.completedAt) === todayIst).length,
+          monthCompletedCount: completed.filter((s) => toIstMonth(s.completedAt) === monthIst).length,
+        },
+        recentCompleted: completed.slice(0, 5).map((s) => ({
+          id: s.id,
+          serviceName: s.serviceName,
+          dealCode: s.deal?.dealCode || 'N/A',
+          companyName: s.deal?.client?.companyName || 'N/A',
+          completedAt: s.completedAt,
+        })),
+      });
+    }
+
+    if (role === 'RM') {
+      const rmDeals = await prisma.deal.findMany({
+        where: { stage: { in: ['STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER', 'CLOSED'] } },
+        select: { id: true, stage: true, totalAmount: true, completedAt: true, updatedAt: true },
+      });
+
+      const pendingHandover = rmDeals.filter((d) => d.stage !== 'CLOSED');
+      const closedDeals = rmDeals.filter((d) => d.stage === 'CLOSED');
+      const totalClosedValue = closedDeals.reduce((s, d) => s + Number(d.totalAmount || 0), 0);
+
+      return res.json({
+        role,
+        summary: {
+          pendingHandoverCount: pendingHandover.length,
+          closedDealsCount: closedDeals.length,
+          handoverRate: rmDeals.length > 0 ? Math.round((closedDeals.length / rmDeals.length) * 100) : 0,
+          totalClosedValue: Math.round(totalClosedValue),
+          todayClosedCount: closedDeals.filter((d) => toIstDate(d.completedAt || d.updatedAt) === todayIst).length,
+          monthClosedCount: closedDeals.filter((d) => toIstMonth(d.completedAt || d.updatedAt) === monthIst).length,
+        },
+      });
+    }
+
+    return res.json({ role });
+  } catch (error) {
+    console.error('Sector metrics error:', error);
+    return res.status(500).json({ error: error.message || 'Failed to load sector metrics.' });
   }
 });
 
