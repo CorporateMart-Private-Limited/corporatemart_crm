@@ -333,18 +333,40 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
 
       const hasAgreement = Boolean(legalAgreementDoc || selectedDeal.legalAgreementUrl || agreementFile);
 
-      await api.post(`/deals/${selectedDeal.id}/legal-verify`, {
+      const forwardedDealId = selectedDeal.id;
+      const forwardedDealCode = selectedDeal.dealCode;
+      const forwardedClientEmail = selectedDeal.client?.email || 'client';
+
+      await api.post(`/deals/${forwardedDealId}/legal-verify`, {
         action: 'APPROVE',
         notes: 'Legal scrutiny passed. All KYC, statutory documents, and entity details verified.',
       });
+
+      // Immediately update local queue & select next pending deal without blocking on a full reload
+      const nextStageDeal = {
+        ...selectedDeal,
+        stage: 'STAGE_06_OPERATIONS_PROCESSING',
+        isLegalVerified: true,
+        legalVerifiedAt: new Date().toISOString(),
+      };
+      setDeals((prev) => {
+        const updatedList = prev.map((d) => (d.id === forwardedDealId ? nextStageDeal : d));
+        const remainingPending = updatedList.filter(
+          (d) =>
+            d.id !== forwardedDealId &&
+            (d.stage === 'STAGE_05_LEGAL_VERIFICATION' || d.stage === 'STAGE_05_LEGAL_REJECTED')
+        );
+        setSelectedDeal(remainingPending[0] || null);
+        return updatedList;
+      });
+
       setFeedback({
         type: 'success',
         message: hasAgreement
-          ? `Deal ${selectedDeal.dealCode} cleared and forwarded to Operations! Official agreement email dispatched to ${selectedDeal.client?.email || 'client'}.`
-          : `Deal ${selectedDeal.dealCode} cleared and forwarded to Operations!`,
+          ? `Deal ${forwardedDealCode} cleared and forwarded to Operations! Official agreement email dispatched to ${forwardedClientEmail}.`
+          : `Deal ${forwardedDealCode} cleared and forwarded to Operations!`,
       });
-      await fetchLegalQueue({ selectNextPending: true });
-      onRefreshParent();
+      onRefreshParent?.();
     } catch (err) {
       setFeedback({ type: 'error', message: err.response?.data?.error || 'Clearance failed.' });
     } finally {
@@ -398,14 +420,57 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
   };
 
   const handleToggleDocVerify = async (docId, currentStatus) => {
-    try {
-      await api.patch(`/documents/${docId}/verify`, {
-        isVerified: !currentStatus,
+    if (!selectedDeal) return;
+    const dealId = selectedDeal.id;
+    const nextStatus = !currentStatus;
+
+    const applyDocUpdate = (docPatch) => {
+      setSelectedDeal((prev) => {
+        if (!prev || prev.id !== dealId) return prev;
+        return {
+          ...prev,
+          documents: (prev.documents || []).map((doc) =>
+            doc.id === docId ? { ...doc, ...docPatch } : doc
+          ),
+        };
       });
-      const res = await api.get(`/deals/${selectedDeal.id}`);
-      setSelectedDeal(res.data.deal);
-      setDeals((prev) => prev.map((d) => (d.id === selectedDeal.id ? res.data.deal : d)));
+      setDeals((prev) =>
+        prev.map((d) =>
+          d.id !== dealId
+            ? d
+            : {
+                ...d,
+                documents: (d.documents || []).map((doc) =>
+                  doc.id === docId ? { ...doc, ...docPatch } : doc
+                ),
+              }
+        )
+      );
+    };
+
+    const previousDoc = (selectedDeal.documents || []).find((doc) => doc.id === docId);
+
+    // 1. Optimistic instant UI toggle (0ms latency)
+    applyDocUpdate({
+      isVerified: nextStatus,
+      verifiedAt: nextStatus ? new Date().toISOString() : null,
+      verifiedByUser: nextStatus ? { role: currentUser?.role || 'LEGAL' } : null,
+    });
+
+    try {
+      const res = await api.patch(`/documents/${docId}/verify`, {
+        isVerified: nextStatus,
+      });
+      if (res.data?.document) {
+        applyDocUpdate(res.data.document);
+      }
     } catch (err) {
+      // Revert on failure
+      if (previousDoc) {
+        applyDocUpdate(previousDoc);
+      } else {
+        applyDocUpdate({ isVerified: currentStatus });
+      }
       toast.error('Failed to update document status.');
     }
   };
