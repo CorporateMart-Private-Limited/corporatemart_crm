@@ -84,6 +84,7 @@ async function resolveOpsUserId(input) {
     'mock-rahul': { email: 'rahul@internal.corporatemart.com', name: 'Rahul', phone: null, passwordHash: 'DISABLED_NO_LOGIN', isActive: false },
     'mock-nirav': { email: 'nirav@internal.corporatemart.com', name: 'Nirav', phone: null, passwordHash: 'DISABLED_NO_LOGIN', isActive: false },
     'mock-sourav': { email: 'sourav@internal.corporatemart.com', name: 'Sourav', phone: null, passwordHash: 'DISABLED_NO_LOGIN', isActive: false },
+    'mock-shivram': { email: 'shivram@internal.corporatemart.com', name: 'Shivram', phone: null, passwordHash: 'DISABLED_NO_LOGIN', isActive: false },
   };
 
   if (mockMap[input]) {

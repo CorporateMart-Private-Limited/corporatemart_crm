@@ -101,9 +101,9 @@ export default function DealsTable({
                       {isPreCrmDeal && (
                         <span
                           className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
-                          title={`Pre-CRM Deal • Prior Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                          title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
                         >
-                          Pre-CRM
+                          Remaining Payment
                         </span>
                       )}
                     </div>

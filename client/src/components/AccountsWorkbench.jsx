@@ -621,8 +621,14 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
                         setActiveQueueTab(isDealPendingInAccounts(d) ? 'pending' : 'forwarded');
                         setSelectedDeal(d);
                       }}
-                      className={`grid grid-cols-12 gap-2 px-4 py-2.5 items-center text-xs hover:bg-slate-50 transition cursor-pointer ${
-                        selectedDeal?.id === d.id ? 'bg-indigo-50/50' : ''
+                      className={`grid grid-cols-12 gap-2 px-4 py-2.5 items-center text-xs transition cursor-pointer ${
+                        d.payments?.some((p) => p.trancheNumber === 0)
+                          ? selectedDeal?.id === d.id
+                            ? 'bg-amber-100/80 border-l-4 border-l-amber-500'
+                            : 'bg-amber-50/70 hover:bg-amber-100/60 border-l-4 border-l-amber-500'
+                          : selectedDeal?.id === d.id
+                            ? 'bg-indigo-50/50'
+                            : 'hover:bg-slate-50'
                       }`}
                     >
                       <div className="col-span-5 min-w-0">
@@ -639,6 +645,14 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
                           <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
                             {d.dealCode}
                           </span>
+                          {d.payments?.some((p) => p.trancheNumber === 0) && (
+                            <span
+                              className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                              title={`Remaining Payment • Already Collected: ₹${Math.round(Number(d.payments.find((p) => p.trancheNumber === 0)?.amount || 0)).toLocaleString('en-IN')}`}
+                            >
+                              Remaining Payment
+                            </span>
+                          )}
                           <span className="text-[11px] text-slate-600 truncate">
                             {d.bdm?.fullName || '—'}
                           </span>
@@ -759,20 +773,38 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
                 const hasBalancePending = d.payments?.some((p) => p.status === 'PENDING_VERIFICATION' && p.trancheNumber > 1);
                 const isForwarded = !isDealPendingInAccounts(d);
                 const firstPayment = d.payments?.[0];
+                const preCrmPayment = Array.isArray(d.payments)
+                  ? d.payments.find((p) => p.trancheNumber === 0)
+                  : null;
+                const isPreCrmDeal = Boolean(preCrmPayment);
 
                 return (
                   <div
                     key={d.id}
                     onClick={() => setSelectedDeal(d)}
-                    className={`p-3.5 rounded-xl cursor-pointer transition-all border text-left ${isSelected
-                        ? 'bg-slate-50 border-slate-900 shadow-xs ring-1 ring-slate-900'
-                        : 'bg-white border-slate-200/90 hover:bg-slate-50/80 hover:border-slate-300'
+                    className={`p-3.5 rounded-xl cursor-pointer transition-all border text-left ${isPreCrmDeal
+                        ? isSelected
+                          ? 'bg-amber-50 border-amber-500 border-l-4 shadow-xs ring-1 ring-amber-500'
+                          : 'bg-amber-50/70 border-amber-300 border-l-4 border-l-amber-500 hover:bg-amber-50'
+                        : isSelected
+                          ? 'bg-slate-50 border-slate-900 shadow-xs ring-1 ring-slate-900'
+                          : 'bg-white border-slate-200/90 hover:bg-slate-50/80 hover:border-slate-300'
                       }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                        {d.dealCode}
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <span className="font-mono text-xs font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                          {d.dealCode}
+                        </span>
+                        {isPreCrmDeal && (
+                          <span
+                            className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                            title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                          >
+                            Remaining Payment
+                          </span>
+                        )}
+                      </div>
                       <span
                         className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${isForwarded
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -841,17 +873,42 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
           {selectedDeal ? (
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
               {/* Active Deal Banner */}
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between pb-3.5 border-b border-slate-200 gap-3">
+              {(() => {
+                const selectedPreCrmPayment = Array.isArray(selectedDeal.payments)
+                  ? selectedDeal.payments.find((p) => p.trancheNumber === 0)
+                  : null;
+                const isSelectedPreCrm = Boolean(selectedPreCrmPayment);
+                return (
+              <div
+                className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
+                  isSelectedPreCrm
+                    ? 'p-3.5 rounded-xl bg-amber-50/80 border border-amber-300 border-l-4 border-l-amber-500'
+                    : 'pb-3.5 border-b border-slate-200'
+                }`}
+              >
                 <div>
-                  <div className="flex items-center space-x-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-xs font-bold text-slate-800 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200">
                       {selectedDeal.dealCode}
                     </span>
+                    {isSelectedPreCrm && (
+                      <span
+                        className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                        title={`Remaining Payment • Already Collected: ₹${Math.round(Number(selectedPreCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                      >
+                        Remaining Payment
+                      </span>
+                    )}
                     <h3 className="text-base font-bold text-slate-900">{selectedDeal.client.companyName}</h3>
                   </div>
                   <p className="text-xs text-slate-600 mt-1">
                     Client: <strong className="text-slate-800">{selectedDeal.client.clientName}</strong> ({selectedDeal.client.phone}) • BDM:{' '}
                     <strong className="text-slate-800">{selectedDeal.bdm?.fullName}</strong>
+                    {isSelectedPreCrm && (
+                      <>
+                        {' '}• <span className="font-semibold text-amber-800">Already Collected: ₹{Math.round(Number(selectedPreCrmPayment?.amount || 0)).toLocaleString('en-IN')}</span>
+                      </>
+                    )}
                   </p>
                 </div>
 
@@ -864,6 +921,8 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
                   </button>
                 </div>
               </div>
+                );
+              })()}
 
               {selectedDeal.currentDiscrepancy && (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-900 flex items-start gap-2.5">

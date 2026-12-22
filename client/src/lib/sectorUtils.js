@@ -8,7 +8,7 @@ export const SECTOR_LABELS = {
 };
 
 export const SECTOR_KEYWORDS = {
-  CERTIFICATION: ['iso', 'certification', 'halal', 'ce', 'gmp', 'startup', 'msme', 'udyam', 'gst', 'compliance', 'audit', 'trademark', 'incorporation', 'gem'],
+  CERTIFICATION: ['iso', 'certification', 'halal', 'ce', 'gmp', 'startup', 'dsc', 'msme', 'udyam', 'gst', 'compliance', 'audit', 'trademark', 'incorporation', 'gem'],
   PITCH_DECK: [
     'pitch',
     'deck',

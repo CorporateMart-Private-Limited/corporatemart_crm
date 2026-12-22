@@ -402,16 +402,36 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
   const companyPanDoc = deal.documents?.find(
     (d) => d.documentType === 'COMPANY_PAN' || (d.documentType === 'KYC_PAN' && d.title?.toLowerCase().includes('pan'))
   );
+  const preCrmPayment = Array.isArray(deal.payments)
+    ? deal.payments.find((p) => p.trancheNumber === 0)
+    : null;
+  const isPreCrmDeal = Boolean(preCrmPayment);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto">
       <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-6xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Dossier Header */}
-        <div className="px-6 py-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
+        <div
+          className={`px-6 py-4 border-b flex items-center justify-between ${
+            isPreCrmDeal
+              ? 'bg-amber-50/80 border-amber-300 border-l-4 border-l-amber-500'
+              : 'border-slate-200 bg-slate-50/70'
+          }`}
+        >
           <div className="flex items-center space-x-3">
-            <span className="font-mono text-xs font-bold text-slate-800 px-2.5 py-1 rounded bg-white border border-slate-300 shadow-xs">
-              {deal.dealCode}
-            </span>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+              <span className="font-mono text-xs font-bold text-slate-800 px-2.5 py-1 rounded bg-white border border-slate-300 shadow-xs">
+                {deal.dealCode}
+              </span>
+              {isPreCrmDeal && (
+                <span
+                  className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-center"
+                  title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                >
+                  Remaining Payment
+                </span>
+              )}
+            </div>
             <div>
               <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                 {deal.client.companyName}
@@ -421,6 +441,11 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                 {deal.coBdms && deal.coBdms.length > 0 && (
                   <span className="ml-2 inline-flex items-center gap-1 bg-slate-200/70 text-slate-800 px-2 py-0.5 rounded text-[11px] font-medium">
                     Co-BDMs: <strong className="font-semibold">{deal.coBdms.map((b) => b.fullName).join(', ')}</strong>
+                  </span>
+                )}
+                {isPreCrmDeal && (
+                  <span className="ml-2 font-semibold text-amber-800">
+                    • Already Collected: ₹{Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}
                   </span>
                 )}
               </p>

@@ -83,7 +83,7 @@ export const EXPERTISE_SECTORS = [
     icon: Award,
     badgeColor: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     description: 'ISO 9001/14001, CE Mark, Halal, GMP, Startup India, MSME/Udyam, Trademark & Compliance',
-    keywords: ['iso', 'certification', 'halal', 'ce', 'gmp', 'startup', 'msme', 'udyam', 'gst', 'compliance', 'audit', 'trademark', 'incorporation', 'gem'],
+    keywords: ['iso', 'certification', 'halal', 'ce', 'gmp', 'startup', 'dsc', 'msme', 'udyam', 'gst', 'compliance', 'audit', 'trademark', 'incorporation', 'gem'],
     specialists: ['RONAK DONGA', 'PRUTHVI THAKOR', 'M MahaLakshmi', 'Akash Prajapati (Accounts)', 'Operation Manager'],
   },
   {
@@ -261,6 +261,15 @@ const MOCK_TEAM_SPECIALISTS = [
     id: 'mock-sourav',
     fullName: 'Sourav',
     email: 'sourav@internal.corporatemart.com',
+    phone: '',
+    sectorId: 'CERTIFICATION',
+    designation: 'Managed by Operation Manager',
+    isManagerHandled: true,
+  },
+  {
+    id: 'mock-shivram',
+    fullName: 'Shivram',
+    email: 'shivram@internal.corporatemart.com',
     phone: '',
     sectorId: 'CERTIFICATION',
     designation: 'Managed by Operation Manager',
@@ -793,12 +802,17 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
         const systemAgeDays = systemStartRaw
           ? Math.max(0, Math.floor((now.getTime() - new Date(systemStartRaw).getTime()) / (1000 * 60 * 60 * 24)))
           : 0;
+        const preCrmPayment = Array.isArray(d.payments)
+          ? d.payments.find((p) => p.trancheNumber === 0)
+          : null;
 
         list.push({
           ...s,
           dealId: d.id,
           dealCode: d.dealCode,
           dealStage: d.stage,
+          isPreCrm: Boolean(preCrmPayment),
+          preCrmAmount: Number(preCrmPayment?.amount || 0),
           companyName: d.client?.companyName || 'N/A',
           clientName: d.client?.clientName || 'N/A',
           clientPhone: d.client?.phone || 'N/A',
@@ -2035,20 +2049,36 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                       const isSelected = activeTask?.id === svc.id;
                       const svcDeal = svc.deal || deals.find((d) => d.id === svc.dealId);
                       const docCount = svcDeal?.documents?.length || 0;
+                      const isPreCrmSvc = Boolean(svc.isPreCrm || svcDeal?.payments?.some((p) => p.trancheNumber === 0));
+                      const preCrmAmt = Number(svc.preCrmAmount || svcDeal?.payments?.find((p) => p.trancheNumber === 0)?.amount || 0);
 
                       return (
                         <div
                           key={svc.id}
                           onClick={() => setSelectedTaskId(svc.id)}
-                          className={`p-3 rounded-xl cursor-pointer transition border text-left ${isSelected
-                              ? 'bg-slate-50 border-slate-900 shadow-xs ring-1 ring-slate-900/20'
-                              : 'bg-white border-slate-200/70 hover:bg-slate-50 hover:border-slate-300'
+                          className={`p-3 rounded-xl cursor-pointer transition border text-left ${isPreCrmSvc
+                              ? isSelected
+                                ? 'bg-amber-50 border-amber-500 border-l-4 shadow-xs ring-1 ring-amber-500/40'
+                                : 'bg-amber-50/70 border-amber-300 border-l-4 border-l-amber-500 hover:bg-amber-50'
+                              : isSelected
+                                ? 'bg-slate-50 border-slate-900 shadow-xs ring-1 ring-slate-900/20'
+                                : 'bg-white border-slate-200/70 hover:bg-slate-50 hover:border-slate-300'
                             }`}
                         >
                           <div className="flex items-center justify-between gap-1.5">
-                            <span className="font-mono text-[11px] font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                              {svc.dealCode}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                              <span className="font-mono text-[11px] font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                                {svc.dealCode}
+                              </span>
+                              {isPreCrmSvc && (
+                                <span
+                                  className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                  title={`Remaining Payment • Already Collected: ₹${Math.round(preCrmAmt).toLocaleString('en-IN')}`}
+                                >
+                                  Remaining Payment
+                                </span>
+                              )}
+                            </div>
                             <span
                               className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${svc.status === 'COMPLETED' || svc.status === 'APPROVED'
                                   ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
@@ -2116,12 +2146,26 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                 {activeTask && activeDeal ? (
                   <div className="flex-1 overflow-y-auto p-5 space-y-5">
                     {/* WORKSPACE HEADER */}
-                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between pb-3.5 border-b border-slate-200 gap-3">
+                    <div
+                      className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
+                        activeDeal.payments?.some((p) => p.trancheNumber === 0)
+                          ? 'p-3.5 rounded-xl bg-amber-50/80 border border-amber-300 border-l-4 border-l-amber-500'
+                          : 'pb-3.5 border-b border-slate-200'
+                      }`}
+                    >
                       <div>
-                        <div className="flex items-center space-x-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-xs font-bold text-slate-800 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200">
                             {activeDeal.dealCode}
                           </span>
+                          {activeDeal.payments?.some((p) => p.trancheNumber === 0) && (
+                            <span
+                              className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                              title={`Remaining Payment • Already Collected: ₹${Math.round(Number(activeDeal.payments.find((p) => p.trancheNumber === 0)?.amount || 0)).toLocaleString('en-IN')}`}
+                            >
+                              Remaining Payment
+                            </span>
+                          )}
                           <h3 className="text-base font-bold text-slate-900">{activeDeal.client?.companyName || activeTask.companyName}</h3>
                           <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${activeTask.sectorBadge}`}>
                             {activeTask.sectorName}
@@ -2628,15 +2672,33 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                         const isExpanded = expandedTaskId === svc.id;
                         const svcDeal = svc.deal || deals.find((d) => d.id === svc.dealId);
                         const docCount = svcDeal?.documents?.length || 0;
+                        const isPreCrmSvc = Boolean(svc.isPreCrm || svcDeal?.payments?.some((p) => p.trancheNumber === 0));
+                        const preCrmAmt = Number(svc.preCrmAmount || svcDeal?.payments?.find((p) => p.trancheNumber === 0)?.amount || 0);
 
                         return (
                           <React.Fragment key={svc.id}>
-                            <tr className={`hover:bg-slate-50/70 transition ${isExpanded ? 'bg-indigo-50/20' : ''}`}>
+                            <tr
+                              className={`transition ${
+                                isPreCrmSvc
+                                  ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                                  : isExpanded
+                                    ? 'bg-indigo-50/20 hover:bg-slate-50/70'
+                                    : 'hover:bg-slate-50/70'
+                              }`}
+                            >
                               <td className="py-3 px-4">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 text-[11px]">
                                     {svc.dealCode}
                                   </span>
+                                  {isPreCrmSvc && (
+                                    <span
+                                      className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                      title={`Remaining Payment • Already Collected: ₹${Math.round(preCrmAmt).toLocaleString('en-IN')}`}
+                                    >
+                                      Remaining Payment
+                                    </span>
+                                  )}
                                   <button
                                     onClick={() => onOpenDossier(svc.dealId)}
                                     title="Open Deal Dossier Modal"
@@ -2955,12 +3017,32 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                   ) : (
                     poolServices.map((svc) => {
                       const isRecommendedForMe = specialistSector && svc.sectorId === specialistSector.id;
+                      const isPreCrmSvc = Boolean(svc.isPreCrm || svc.deal?.payments?.some((p) => p.trancheNumber === 0));
                       return (
-                        <tr key={svc.id} className={`hover:bg-slate-50/70 transition ${isRecommendedForMe ? 'bg-indigo-50/30' : ''}`}>
+                        <tr
+                          key={svc.id}
+                          className={`transition ${
+                            isPreCrmSvc
+                              ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                              : isRecommendedForMe
+                                ? 'bg-indigo-50/30 hover:bg-slate-50/70'
+                                : 'hover:bg-slate-50/70'
+                          }`}
+                        >
                           <td className="py-3 px-4">
-                            <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 text-[11px]">
-                              {svc.dealCode}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 text-[11px]">
+                                {svc.dealCode}
+                              </span>
+                              {isPreCrmSvc && (
+                                <span
+                                  className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                  title={`Remaining Payment • Already Collected: ₹${Math.round(Number(svc.preCrmAmount || 0)).toLocaleString('en-IN')}`}
+                                >
+                                  Remaining Payment
+                                </span>
+                              )}
+                            </div>
                             <div className="font-bold text-slate-900 mt-1 truncate max-w-[200px]">
                               {svc.companyName}
                             </div>
@@ -3241,15 +3323,31 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                     filteredServices.map((svc) => {
                       const isAssignedToMe = svc.assignedOpsUserId === currentUser?.id;
                       const sectorMeta = EXPERTISE_SECTORS.find((s) => s.id === svc.sectorId) || EXPERTISE_SECTORS.find((s) => s.id === 'OTHER') || EXPERTISE_SECTORS[0];
+                      const isPreCrmSvc = Boolean(svc.isPreCrm || svc.deal?.payments?.some((p) => p.trancheNumber === 0));
 
                       return (
-                        <tr key={svc.id} className="hover:bg-slate-50/70 transition">
+                        <tr
+                          key={svc.id}
+                          className={`transition ${
+                            isPreCrmSvc
+                              ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                              : 'hover:bg-slate-50/70'
+                          }`}
+                        >
                           {/* Deal / Client */}
                           <td className="py-3.5 px-4">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 text-[11px]">
                                 {svc.dealCode}
                               </span>
+                              {isPreCrmSvc && (
+                                <span
+                                  className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                  title={`Remaining Payment • Already Collected: ₹${Math.round(Number(svc.preCrmAmount || 0)).toLocaleString('en-IN')}`}
+                                >
+                                  Remaining Payment
+                                </span>
+                              )}
                               <button
                                 onClick={() => onOpenDossier(svc.dealId)}
                                 title="Open Deal Dossier Modal"
@@ -3550,10 +3648,21 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                       member.tasks.map((t) => (
                         <div
                           key={t.id}
-                          className="text-[11px] bg-slate-50 px-2 py-1 rounded border border-slate-200/60 flex items-center justify-between gap-1"
+                          className={`text-[11px] px-2 py-1 rounded border flex items-center justify-between gap-1 ${
+                            t.isPreCrm
+                              ? 'bg-amber-50/80 border-amber-300 border-l-2 border-l-amber-500'
+                              : 'bg-slate-50 border-slate-200/60'
+                          }`}
                         >
                           <span className="truncate font-medium text-slate-800">{t.serviceName}</span>
-                          <span className="text-[10px] font-bold text-slate-500 font-mono">{t.dealCode}</span>
+                          <span className="flex items-center gap-1 shrink-0">
+                            {t.isPreCrm && (
+                              <span className="text-[8px] font-bold uppercase px-1 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                                Remaining Payment
+                              </span>
+                            )}
+                            <span className="text-[10px] font-bold text-slate-500 font-mono">{t.dealCode}</span>
+                          </span>
                         </div>
                       ))
                     )}
@@ -3632,16 +3741,28 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                     <div
                       key={d.id}
                       onClick={() => setSelectedDeal(d)}
-                      className={`p-3.5 rounded-lg cursor-pointer transition border text-left ${isSelected
-                          ? 'bg-slate-50 border-slate-800 shadow-xs ring-1 ring-slate-800/20'
-                          : 'bg-white border-slate-200/70 hover:bg-slate-50 hover:border-slate-300'
+                      className={`p-3.5 rounded-lg cursor-pointer transition border text-left ${d.payments?.some((p) => p.trancheNumber === 0)
+                          ? isSelected
+                            ? 'bg-amber-50 border-amber-500 border-l-4 shadow-xs ring-1 ring-amber-500/40'
+                            : 'bg-amber-50/70 border-amber-300 border-l-4 border-l-amber-500 hover:bg-amber-50'
+                          : isSelected
+                            ? 'bg-slate-50 border-slate-800 shadow-xs ring-1 ring-slate-800/20'
+                            : 'bg-white border-slate-200/70 hover:bg-slate-50 hover:border-slate-300'
                         }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                           <span className="font-mono text-xs font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
                             {d.dealCode}
                           </span>
+                          {d.payments?.some((p) => p.trancheNumber === 0) && (
+                            <span
+                              className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                              title={`Remaining Payment • Already Collected: ₹${Math.round(Number(d.payments.find((p) => p.trancheNumber === 0)?.amount || 0)).toLocaleString('en-IN')}`}
+                            >
+                              Remaining Payment
+                            </span>
+                          )}
                           <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
                             ⭐ My Task ({myDealServices.length})
                           </span>
@@ -3673,12 +3794,26 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
             {activeDossierDeal ? (
               <div className="flex-1 overflow-y-auto p-5 space-y-5">
                 {/* Header */}
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between pb-3.5 border-b border-slate-200 gap-3">
+                <div
+                  className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
+                    activeDossierDeal.payments?.some((p) => p.trancheNumber === 0)
+                      ? 'p-3.5 rounded-xl bg-amber-50/80 border border-amber-300 border-l-4 border-l-amber-500'
+                      : 'pb-3.5 border-b border-slate-200'
+                  }`}
+                >
                   <div>
-                    <div className="flex items-center space-x-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-bold text-slate-800 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200">
                         {activeDossierDeal.dealCode}
                       </span>
+                      {activeDossierDeal.payments?.some((p) => p.trancheNumber === 0) && (
+                        <span
+                          className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                          title={`Remaining Payment • Already Collected: ₹${Math.round(Number(activeDossierDeal.payments.find((p) => p.trancheNumber === 0)?.amount || 0)).toLocaleString('en-IN')}`}
+                        >
+                          Remaining Payment
+                        </span>
+                      )}
                       <h3 className="text-base font-bold text-slate-900">{activeDossierDeal.client?.companyName || 'N/A'}</h3>
                     </div>
                     <p className="text-xs text-slate-600 mt-1">

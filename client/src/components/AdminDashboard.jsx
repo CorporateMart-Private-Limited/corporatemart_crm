@@ -969,17 +969,22 @@ export default function AdminDashboard({
   const opsStageDeals = allDeals.filter((d) =>
     ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED', 'STAGE_08_FINAL_DOCS_DELIVERED'].includes(d.stage)
   );
-  const allOpsServices = opsStageDeals.flatMap((d) =>
-    (d.services || []).map((s) => ({
+  const allOpsServices = opsStageDeals.flatMap((d) => {
+    const preCrmPayment = Array.isArray(d.payments)
+      ? d.payments.find((p) => p.trancheNumber === 0)
+      : null;
+    return (d.services || []).map((s) => ({
       ...s,
       dealId: d.id,
       dealCode: d.dealCode,
       dealStage: d.stage,
+      isPreCrm: Boolean(preCrmPayment),
+      preCrmAmount: Number(preCrmPayment?.amount || 0),
       companyName: d.client?.companyName || 'N/A',
       clientName: d.client?.clientName || 'N/A',
       bdmName: d.bdm?.fullName || 'N/A',
-    }))
-  );
+    }));
+  });
   const assignedOpsServices = allOpsServices.filter((s) => Boolean(s.assignedOpsUserId));
   const unassignedOpsServices = allOpsServices.filter((s) => !s.assignedOpsUserId);
 
@@ -1871,10 +1876,31 @@ export default function AdminDashboard({
                         label: deal.stage,
                         color: 'bg-slate-100 text-slate-700 border-slate-200',
                       };
+                      const preCrmPayment = Array.isArray(deal.payments)
+                        ? deal.payments.find((p) => p.trancheNumber === 0)
+                        : null;
+                      const isPreCrmDeal = Boolean(preCrmPayment);
                       return (
-                        <tr key={deal.id} className="hover:bg-slate-50/70 transition">
+                        <tr
+                          key={deal.id}
+                          className={`transition ${
+                            isPreCrmDeal
+                              ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                              : 'hover:bg-slate-50/70'
+                          }`}
+                        >
                           <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                            {deal.dealCode}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{deal.dealCode}</span>
+                              {isPreCrmDeal && (
+                                <span
+                                  className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                  title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                                >
+                                  Remaining Payment
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-4">
                             <div className="font-bold text-slate-900">{deal.client?.companyName}</div>
@@ -2324,9 +2350,33 @@ export default function AdminDashboard({
                 <tbody className="divide-y divide-slate-100">
                   {allDeals
                     .filter((d) => d.stage === 'STAGE_04_ACCOUNTS_VERIFICATION')
-                    .map((deal) => (
-                      <tr key={deal.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{deal.dealCode}</td>
+                    .map((deal) => {
+                      const preCrmPayment = Array.isArray(deal.payments)
+                        ? deal.payments.find((p) => p.trancheNumber === 0)
+                        : null;
+                      const isPreCrmDeal = Boolean(preCrmPayment);
+                      return (
+                      <tr
+                        key={deal.id}
+                        className={
+                          isPreCrmDeal
+                            ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                            : 'hover:bg-slate-50'
+                        }
+                      >
+                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{deal.dealCode}</span>
+                            {isPreCrmDeal && (
+                              <span
+                                className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                              >
+                                Remaining Payment
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2.5 px-3 font-semibold text-slate-800">{deal.client?.companyName}</td>
                         <td className="py-2.5 px-3 text-slate-600">{deal.bdm?.fullName}</td>
                         <td className="py-2.5 px-3 text-slate-600">{deal.receivingAccount || 'N/A'}</td>
@@ -2342,7 +2392,8 @@ export default function AdminDashboard({
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                 </tbody>
               </table>
             </div>
@@ -2418,9 +2469,33 @@ export default function AdminDashboard({
                 <tbody className="divide-y divide-slate-100">
                   {allDeals
                     .filter((d) => d.stage === 'STAGE_05_LEGAL_VERIFICATION')
-                    .map((deal) => (
-                      <tr key={deal.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{deal.dealCode}</td>
+                    .map((deal) => {
+                      const preCrmPayment = Array.isArray(deal.payments)
+                        ? deal.payments.find((p) => p.trancheNumber === 0)
+                        : null;
+                      const isPreCrmDeal = Boolean(preCrmPayment);
+                      return (
+                      <tr
+                        key={deal.id}
+                        className={
+                          isPreCrmDeal
+                            ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                            : 'hover:bg-slate-50'
+                        }
+                      >
+                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{deal.dealCode}</span>
+                            {isPreCrmDeal && (
+                              <span
+                                className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                              >
+                                Remaining Payment
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2.5 px-3 font-semibold text-slate-800">{deal.client?.companyName}</td>
                         <td className="py-2.5 px-3 text-slate-600">{deal.bdm?.fullName}</td>
                         <td className="py-2.5 px-3 text-slate-600">{deal.assignedLegalUser?.fullName || 'Adv. Ananya Roy (Legal)'}</td>
@@ -2436,7 +2511,8 @@ export default function AdminDashboard({
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                 </tbody>
               </table>
             </div>
@@ -2624,8 +2700,27 @@ export default function AdminDashboard({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {unassignedOpsServices.map((svc) => (
-                      <tr key={svc.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{svc.dealCode}</td>
+                      <tr
+                        key={svc.id}
+                        className={
+                          svc.isPreCrm
+                            ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                            : 'hover:bg-slate-50'
+                        }
+                      >
+                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{svc.dealCode}</span>
+                            {svc.isPreCrm && (
+                              <span
+                                className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                title={`Remaining Payment • Already Collected: ₹${Math.round(Number(svc.preCrmAmount || 0)).toLocaleString('en-IN')}`}
+                              >
+                                Remaining Payment
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2.5 px-3">
                           <div className="font-semibold text-slate-800">{svc.companyName}</div>
                           <div className="text-[11px] text-slate-500">{svc.clientName}</div>
