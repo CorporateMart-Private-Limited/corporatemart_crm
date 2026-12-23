@@ -7,16 +7,41 @@ import MeetingTodayPopup from './components/MeetingTodayPopup';
 import LeadAlertPopup from './components/LeadAlertPopup';
 import UserProfileModal from './components/UserProfileModal';
 
-const NewDealWizardModal = lazy(() => import('./components/NewDealWizardModal'));
-const DealDetailModal = lazy(() => import('./components/DealDetailModal'));
-const CollectBalanceModal = lazy(() => import('./components/CollectBalanceModal'));
-const AccountsWorkbench = lazy(() => import('./components/AccountsWorkbench'));
-const LegalWorkbench = lazy(() => import('./components/LegalWorkbench'));
-const OperationsWorkbench = lazy(() => import('./components/OperationsWorkbench'));
-const RmWorkbench = lazy(() => import('./components/RmWorkbench'));
-const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
-const LeadManagementWorkbench = lazy(() => import('./components/LeadManagementWorkbench'));
-const SectorDashboard = lazy(() => import('./components/SectorDashboard'));
+const lazyWithRetry = (importer) =>
+  lazy(() =>
+    importer().catch((err) => {
+      const msg = String(err?.message || err || '');
+      const isChunkError =
+        msg.includes('Failed to fetch dynamically imported module') ||
+        msg.includes('Importing a module script failed') ||
+        msg.includes('Loading chunk') ||
+        msg.includes('ChunkLoadError');
+      if (isChunkError && typeof window !== 'undefined') {
+        try {
+          const last = Number(sessionStorage.getItem('cm_chunk_reload_at') || 0);
+          if (Date.now() - last >= 15000) {
+            sessionStorage.setItem('cm_chunk_reload_at', String(Date.now()));
+            window.location.reload();
+            return new Promise(() => {});
+          }
+        } catch {
+          // ignore storage errors and rethrow
+        }
+      }
+      throw err;
+    })
+  );
+
+const NewDealWizardModal = lazyWithRetry(() => import('./components/NewDealWizardModal'));
+const DealDetailModal = lazyWithRetry(() => import('./components/DealDetailModal'));
+const CollectBalanceModal = lazyWithRetry(() => import('./components/CollectBalanceModal'));
+const AccountsWorkbench = lazyWithRetry(() => import('./components/AccountsWorkbench'));
+const LegalWorkbench = lazyWithRetry(() => import('./components/LegalWorkbench'));
+const OperationsWorkbench = lazyWithRetry(() => import('./components/OperationsWorkbench'));
+const RmWorkbench = lazyWithRetry(() => import('./components/RmWorkbench'));
+const AdminDashboard = lazyWithRetry(() => import('./components/AdminDashboard'));
+const LeadManagementWorkbench = lazyWithRetry(() => import('./components/LeadManagementWorkbench'));
+const SectorDashboard = lazyWithRetry(() => import('./components/SectorDashboard'));
 import { filterTodayMeetings } from './lib/meetingUtils';
 import api from './lib/api';
 import { toast } from './context/ToastContext';
@@ -783,7 +808,7 @@ export default function App() {
                     const splitFactor = 1 / splitCount;
 
                     const getAccountGstDivisor = (acc) =>
-                      String(acc || '').trim().toLowerCase() === 'tendermart private limited' ? 1 : 1.18;
+                      ['tendermart private limited', 'cm services'].includes(String(acc || '').trim().toLowerCase()) ? 1 : 1.18;
                     const gstDivisor = getAccountGstDivisor(d.receivingAccount);
                     const primaryId = d.bdm?.id || d.bdmId;
                     const dealCoIds = (Array.isArray(d.coBdms) ? d.coBdms : [])
@@ -1136,7 +1161,7 @@ export default function App() {
 
         {/* 2. ACCOUNTS WORKBENCH (Only Accounts) */}
         {currentUser?.role !== 'ADMIN' &&
-          (activeTab === 'accounts-pending' || activeTab === 'accounts-forwarded') &&
+          (activeTab === 'accounts' || activeTab === 'accounts-pending' || activeTab === 'accounts-forwarded') &&
           currentUser?.role === 'ACCOUNTS' && (
           <AccountsWorkbench
             currentUser={currentUser}

@@ -81,10 +81,10 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
 
-  const isDealGstAccount =
-    String(deal.receivingAccount || '').trim().toLowerCase() !== 'tendermart private limited';
-  const isSelectedNonGst =
-    String(accountName || '').trim().toLowerCase() === 'tendermart private limited';
+  const isNonGstAcc = (acc) =>
+    ['tendermart private limited', 'cm services'].includes(String(acc || '').trim().toLowerCase());
+  const isDealGstAccount = !isNonGstAcc(deal.receivingAccount);
+  const isSelectedNonGst = isNonGstAcc(accountName);
   const canWaiveGst = isDealGstAccount && isSelectedNonGst && currentPending > 0;
   const effectiveWaiveGst = canWaiveGst && waiveRemainingGst;
   const exGstPending = Math.round(currentPending / 1.18);
@@ -212,7 +212,7 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
                 onChange={(e) => {
                   const nextAcc = e.target.value;
                   setAccountName(nextAcc);
-                  if (String(nextAcc).trim().toLowerCase() !== 'tendermart private limited') {
+                  if (!isNonGstAcc(nextAcc)) {
                     setWaiveRemainingGst(false);
                     setAmount(currentPending.toString());
                   }
@@ -243,7 +243,7 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
                       Non-GST Balance Settlement (Waive Remaining GST)
                     </span>
                     <span className="text-amber-800">
-                      Settle the ex-GST balance (₹{exGstPending.toLocaleString('en-IN')}) in Tendermart private limited and waive the remaining ₹{Math.max(0, currentPending - exGstPending).toLocaleString('en-IN')} GST so pending balance becomes ₹0.
+                      Settle the ex-GST balance (₹{exGstPending.toLocaleString('en-IN')}) in {accountName} and waive the remaining ₹{Math.max(0, currentPending - exGstPending).toLocaleString('en-IN')} GST so pending balance becomes ₹0.
                     </span>
                   </div>
                 </label>

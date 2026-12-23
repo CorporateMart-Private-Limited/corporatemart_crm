@@ -38,6 +38,7 @@ import { toast } from '../context/ToastContext';
 import DealFinancialMetrics from './DealFinancialMetrics';
 import { exportLegalDealsToExcel } from '../lib/exportCsv';
 import PortalLoader from './PortalLoader';
+import CoiExtractedCard from './CoiExtractedCard';
 
 const COMMON_LEGAL_DEFICIENCIES = [
   'Director name spelling mismatch between PAN card and Aadhaar',
@@ -1113,6 +1114,8 @@ export default function LegalWorkbench({ currentUser, queueTab, onQueueTabChange
                     <span>Pincode: <strong className="text-slate-800">{selectedDeal.client.pincode || 'N/A'}</strong></span>
                   </div>
                 </div>
+
+                <CoiExtractedCard deal={selectedDeal} enteredPan={selectedDeal.client?.panNumber} />
               </div>
 
               {/* 2. SERVICES & COMMERCIAL DETAILS (FILLED BY BDM) */}

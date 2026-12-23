@@ -33,6 +33,7 @@ import { toast } from '../context/ToastContext';
 import DealFinancialMetrics, { calculateGst } from './DealFinancialMetrics';
 import { exportAccountsPaymentsToCsv } from '../lib/exportCsv';
 import PortalLoader from './PortalLoader';
+import CoiExtractedCard from './CoiExtractedCard';
 
 const COMMON_DISCREPANCY_REASONS = [
   'Bank statement credit not reflecting for this UTR reference',
@@ -1251,6 +1252,8 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
                     )}
                   </div>
                 </div>
+
+                <CoiExtractedCard deal={selectedDeal} enteredPan={selectedDeal.client?.panNumber} />
               </div>
 
               {/* 3. DEDICATED BALANCE PAYMENT VERIFICATION DESK (If Tranche 2+ is Pending) */}

@@ -15,8 +15,396 @@ import {
   Calendar,
   ArrowRight,
   RefreshCw,
+  Trophy,
+  Sparkles,
+  Crown,
 } from 'lucide-react';
 import api from '../lib/api';
+
+function LeadDonutChart({ hot = 0, warm = 0, lost = 0, converted = 0, pendingFollowups = 0 }) {
+  const [hoveredLabel, setHoveredLabel] = useState(null);
+  const segments = [
+    { label: 'Hot', count: hot, color: '#10b981' },
+    { label: 'Warm', count: warm, color: '#f59e0b' },
+    { label: 'Pending F/U', count: pendingFollowups, color: '#ef4444' },
+    { label: 'Lost', count: lost, color: '#8b5cf6' },
+    { label: 'Won', count: converted, color: '#3b82f6' },
+  ];
+  const chartTotal = segments.reduce((sum, s) => sum + (s.count || 0), 0);
+  const totalLeads = hot + warm + lost + converted;
+  const r = 46;
+  const c = 2 * Math.PI * r;
+  let offset = 0;
+
+  const activeSeg = hoveredLabel ? segments.find((s) => s.label === hoveredLabel) : null;
+  const activePct = activeSeg && chartTotal > 0 ? Math.round((activeSeg.count / chartTotal) * 100) : 0;
+
+  return (
+    <div className="flex-1 flex flex-col sm:flex-row items-center gap-6 py-2">
+      <div className="relative w-36 h-36 shrink-0">
+        <svg
+          viewBox="0 0 120 120"
+          className="w-full h-full -rotate-90 overflow-visible"
+          onMouseLeave={() => setHoveredLabel(null)}
+        >
+          <circle cx="60" cy="60" r={r} fill="none" stroke="#f1f5f9" strokeWidth="14" />
+          {chartTotal > 0 &&
+            segments.map((seg) => {
+              const frac = seg.count / chartTotal;
+              const dash = frac * c;
+              const currentOffset = offset;
+              offset += dash;
+              if (seg.count <= 0) return null;
+              const isHovered = hoveredLabel === seg.label;
+              const isDimmed = hoveredLabel !== null && !isHovered;
+              return (
+                <circle
+                  key={seg.label}
+                  cx="60"
+                  cy="60"
+                  r={r}
+                  fill="none"
+                  stroke={seg.color}
+                  strokeWidth={isHovered ? '18' : '14'}
+                  strokeDasharray={`${dash} ${c - dash}`}
+                  strokeDashoffset={-currentOffset}
+                  strokeLinecap="butt"
+                  opacity={isDimmed ? 0.35 : 1}
+                  className="cursor-pointer transition-all duration-150"
+                  onMouseEnter={() => setHoveredLabel(seg.label)}
+                />
+              );
+            })}
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-2">
+          {activeSeg ? (
+            <>
+              <span
+                className="text-2xl font-extrabold font-mono leading-none"
+                style={{ color: activeSeg.color }}
+              >
+                {activeSeg.count}
+              </span>
+              <span className="text-[11px] font-bold text-slate-800 mt-1 truncate max-w-[82px]">
+                {activeSeg.label}
+              </span>
+              <span className="text-[10px] font-semibold text-slate-400 font-mono">
+                {activePct}%
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-2xl font-extrabold text-slate-900 font-mono leading-none">{totalLeads}</span>
+              <span className="text-[11px] font-semibold text-slate-500 mt-1">Total Leads</span>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="flex-1 w-full space-y-1.5 text-sm min-w-0">
+        {segments.map((seg) => {
+          const pct = chartTotal > 0 ? Math.round((seg.count / chartTotal) * 100) : 0;
+          const isHovered = hoveredLabel === seg.label;
+          return (
+            <div
+              key={seg.label}
+              onMouseEnter={() => setHoveredLabel(seg.label)}
+              onMouseLeave={() => setHoveredLabel(null)}
+              className={`flex items-center justify-between gap-3 px-2 py-1 rounded-lg transition cursor-pointer ${
+                isHovered ? 'bg-slate-100' : 'hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className="w-3 h-3 rounded-full shrink-0 inline-block"
+                  style={{ backgroundColor: seg.color }}
+                />
+                <span className={`truncate ${isHovered ? 'font-bold text-slate-900' : 'font-medium text-slate-700'}`}>
+                  {seg.label}
+                </span>
+              </div>
+              <div className="flex items-center gap-3 shrink-0 font-mono tabular-nums">
+                <span className="text-slate-400 text-xs">{pct}%</span>
+                <span className="font-bold w-8 text-right text-slate-900">
+                  {seg.count}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function WeeklyTrendChart({ weeks = [], fmtInr }) {
+  const [hoveredIdx, setHoveredIdx] = useState(null);
+  const safeWeeks = weeks.length === 4 ? weeks : [
+    { label: 'Week 1', achievement: 0, deals: 0, leads: 0 },
+    { label: 'Week 2', achievement: 0, deals: 0, leads: 0 },
+    { label: 'Week 3', achievement: 0, deals: 0, leads: 0 },
+    { label: 'Week 4', achievement: 0, deals: 0, leads: 0 },
+  ];
+  const maxAch = Math.max(1000, ...safeWeeks.map((w) => w.achievement || 0));
+  const maxCount = Math.max(4, ...safeWeeks.map((w) => Math.max(w.deals || 0, w.leads || 0)));
+  const fmtShort = (v) => {
+    if (v >= 100000) return `${(v / 100000).toFixed(1)}L`;
+    if (v >= 1000) return `${Math.round(v / 1000)}k`;
+    return `${v}`;
+  };
+  const xPositions = [58, 126, 194, 262];
+  const chartBottom = 114;
+  const chartTop = 26;
+  const chartH = chartBottom - chartTop;
+
+  const dealPts = safeWeeks.map((w, i) => `${xPositions[i]},${chartBottom - ((w.deals || 0) / maxCount) * chartH}`).join(' ');
+  const leadPts = safeWeeks.map((w, i) => `${xPositions[i]},${chartBottom - ((w.leads || 0) / maxCount) * chartH}`).join(' ');
+  const hoveredWeek = hoveredIdx !== null ? safeWeeks[hoveredIdx] : null;
+  const formatMoney = fmtInr || ((n) => `₹${Math.round(Number(n || 0)).toLocaleString('en-IN')}`);
+
+  return (
+    <div className="space-y-2 relative">
+      {/* Legend with guaranteed inline colors */}
+      <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-[11px] font-medium text-slate-600">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: '#3b82f6' }} />
+          Achieved (₹)
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: '#10b981' }} />
+          Deals
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: '#f59e0b' }} />
+          Leads
+        </span>
+      </div>
+
+      {/* Floating Tooltip on Hover */}
+      {hoveredWeek && (
+        <div
+          className="absolute z-20 top-7 pointer-events-none bg-slate-900 text-white rounded-xl px-3 py-2 shadow-lg border border-slate-700 text-[11px] min-w-[148px] transition-all duration-100"
+          style={{
+            left: hoveredIdx <= 1 ? `${Math.min(58, hoveredIdx * 24 + 14)}%` : undefined,
+            right: hoveredIdx >= 2 ? `${Math.max(2, (3 - hoveredIdx) * 20 + 4)}%` : undefined,
+          }}
+        >
+          <div className="font-bold text-slate-100 border-b border-slate-700 pb-1 mb-1">
+            {hoveredWeek.label}
+          </div>
+          <div className="space-y-0.5 font-mono">
+            <div className="flex items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-1 font-sans text-slate-300">
+                <span className="w-2 h-2 rounded-sm inline-block" style={{ backgroundColor: '#60a5fa' }} />
+                Achieved
+              </span>
+              <span className="font-bold text-white">{formatMoney(hoveredWeek.achievement)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-1 font-sans text-slate-300">
+                <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: '#34d399' }} />
+                Deals
+              </span>
+              <span className="font-bold text-emerald-300">{hoveredWeek.deals || 0}</span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-1 font-sans text-slate-300">
+                <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: '#fbbf24' }} />
+                Leads
+              </span>
+              <span className="font-bold text-amber-300">{hoveredWeek.leads || 0}</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <svg
+        viewBox="0 0 304 138"
+        className="w-full h-48 select-none"
+        onMouseLeave={() => setHoveredIdx(null)}
+      >
+        {[0, 0.5, 1].map((t) => {
+          const y = chartBottom - t * chartH;
+          return (
+            <g key={t}>
+              <line x1="34" y1={y} x2="294" y2={y} stroke="#e2e8f0" strokeDasharray="3 3" strokeWidth="1" />
+              <text x="30" y={y + 3} textAnchor="end" fontSize="9" fill="#94a3b8" className="font-mono">
+                {t === 0 ? '0' : `₹${fmtShort(Math.round(maxAch * t))}`}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Hovered column backdrop */}
+        {hoveredIdx !== null && (
+          <rect
+            x={xPositions[hoveredIdx] - 28}
+            y={chartTop - 16}
+            width="56"
+            height={chartBottom - chartTop + 18}
+            rx="8"
+            fill="#eff6ff"
+          />
+        )}
+
+        {/* Achievement bars + direct amount label */}
+        {safeWeeks.map((w, i) => {
+          const rawH = ((w.achievement || 0) / maxAch) * chartH;
+          const h = w.achievement > 0 ? Math.max(6, rawH) : 2;
+          const x = xPositions[i] - 15;
+          const y = chartBottom - h;
+          const isHovered = hoveredIdx === i;
+          return (
+            <g key={w.label}>
+              <rect
+                x={x}
+                y={y}
+                width="30"
+                height={h}
+                rx="6"
+                fill={isHovered ? '#2563eb' : 'url(#barGrad)'}
+              />
+              <text
+                x={xPositions[i]}
+                y={Math.max(12, y - 5)}
+                textAnchor="middle"
+                fontSize="8.5"
+                fill={isHovered ? '#1d4ed8' : '#475569'}
+                fontWeight="700"
+                className="font-mono"
+              >
+                {w.achievement > 0 ? `₹${fmtShort(w.achievement)}` : '₹0'}
+              </text>
+              <text
+                x={xPositions[i]}
+                y="130"
+                textAnchor="middle"
+                fontSize="10"
+                fill={isHovered ? '#1e293b' : '#64748b'}
+                fontWeight={isHovered ? '700' : '600'}
+              >
+                {w.label}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Deals & Leads trend lines */}
+        <polyline fill="none" stroke="#f59e0b" strokeWidth="2" points={leadPts} />
+        <polyline fill="none" stroke="#10b981" strokeWidth="2" points={dealPts} />
+
+        {safeWeeks.map((w, i) => {
+          const dealY = chartBottom - ((w.deals || 0) / maxCount) * chartH;
+          const leadY = chartBottom - ((w.leads || 0) / maxCount) * chartH;
+          const isHovered = hoveredIdx === i;
+          return (
+            <g key={`pts-${w.label}`}>
+              <circle cx={xPositions[i]} cy={leadY} r={isHovered ? '4.5' : '3.5'} fill="#ffffff" stroke="#f59e0b" strokeWidth="2" />
+              <circle cx={xPositions[i]} cy={dealY} r={isHovered ? '4.5' : '3.5'} fill="#ffffff" stroke="#10b981" strokeWidth="2" />
+            </g>
+          );
+        })}
+
+        {/* Full-column invisible hover targets */}
+        {safeWeeks.map((w, i) => (
+          <rect
+            key={`hit-${w.label}`}
+            x={xPositions[i] - 32}
+            y="0"
+            width="64"
+            height="138"
+            fill="transparent"
+            className="cursor-pointer"
+            onMouseEnter={() => setHoveredIdx(i)}
+          />
+        ))}
+
+        <defs>
+          <linearGradient id="barGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#3b82f6" />
+            <stop offset="100%" stopColor="#60a5fa" stopOpacity="0.85" />
+          </linearGradient>
+        </defs>
+      </svg>
+    </div>
+  );
+}
+
+function TargetRadialGauge({ achieved = 0, target = 0, percent = 0, fmtInr }) {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const r = 46;
+  const c = 2 * Math.PI * r;
+  const dash = (clamped / 100) * c;
+  const stroke = clamped >= 100 ? '#059669' : clamped >= 70 ? '#10b981' : '#f59e0b';
+  const statusLabel = clamped >= 100 ? 'Target Hit' : clamped >= 70 ? 'On Track' : 'Need Focus';
+  const statusClass =
+    clamped >= 100
+      ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+      : clamped >= 70
+        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+        : 'bg-amber-50 text-amber-800 border-amber-200';
+
+  return (
+    <div className="flex flex-col items-center justify-center py-2">
+      <div className="relative w-40 h-40">
+        <svg viewBox="0 0 120 120" className="w-full h-full -rotate-90">
+          <circle cx="60" cy="60" r={r} fill="none" stroke="#e2e8f0" strokeWidth="12" />
+          <circle
+            cx="60"
+            cy="60"
+            r={r}
+            fill="none"
+            stroke={stroke}
+            strokeWidth="12"
+            strokeDasharray={`${dash} ${c - dash}`}
+            strokeLinecap="round"
+          />
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <span className="text-3xl font-extrabold text-slate-900 font-mono leading-none">{percent}%</span>
+        </div>
+      </div>
+      <div className="text-sm font-bold text-slate-800 font-mono mt-2.5 tabular-nums">
+        {fmtInr(achieved)} / {fmtInr(target)}
+      </div>
+      <span className={`mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${statusClass}`}>
+        <CheckCircle2 className="w-3.5 h-3.5" /> {statusLabel}
+      </span>
+    </div>
+  );
+}
+
+function StageBarChart({ stages }) {
+  const items = [
+    { label: 'Accts', val: (stages?.pendingAccounts || 0) + (stages?.accountsRejected || 0), color: '#f59e0b' },
+    { label: 'Legal', val: (stages?.pendingLegal || 0) + (stages?.legalRejected || 0), color: '#6366f1' },
+    { label: 'Ops', val: (stages?.inOperations || 0) + (stages?.completedServices || 0), color: '#3b82f6' },
+    { label: 'RM', val: stages?.pendingRmHandover || 0, color: '#0ea5e9' },
+    { label: 'Won', val: stages?.closedDeals || 0, color: '#10b981' },
+  ];
+  const maxVal = Math.max(1, ...items.map((i) => i.val));
+
+  return (
+    <div className="flex items-end justify-between gap-2.5 h-36 pt-5 px-1">
+      {items.map((item) => {
+        const pct = Math.max(item.val > 0 ? 12 : 4, Math.round((item.val / maxVal) * 100));
+        return (
+          <div key={item.label} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">
+            <span className="text-xs font-extrabold text-slate-800 font-mono">{item.val}</span>
+            <div className="w-full max-w-[36px] bg-slate-100 rounded-t-lg flex items-end overflow-hidden h-full">
+              <div
+                className="w-full rounded-t-lg transition-all duration-500"
+                style={{ height: `${pct}%`, backgroundColor: item.color }}
+                title={`${item.label}: ${item.val} deals`}
+              />
+            </div>
+            <span className="text-[11px] font-semibold text-slate-500">{item.label}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function KpiCard({ label, value, sub, icon: Icon, tone = 'slate', onClick }) {
   const tones = {
@@ -47,6 +435,7 @@ function KpiCard({ label, value, sub, icon: Icon, tone = 'slate', onClick }) {
 export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDossier }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [teamViewTab, setTeamViewTab] = useState('sales'); // 'sales' | 'pipeline' | 'leads'
 
   const fetchMetrics = useCallback(async () => {
     try {
@@ -86,158 +475,457 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
     <div className="space-y-5">
       {/* Header Banner */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
-            {currentUser?.fullName} — Performance Dashboard
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Live sector metrics and operational performance overview ({currentUser?.role})
-          </p>
+        <div className="flex items-center gap-3">
+          <div className="w-11 h-11 rounded-full bg-gradient-to-br from-blue-600 to-indigo-600 text-white font-extrabold text-sm flex items-center justify-center shadow-sm shrink-0">
+            {(currentUser?.fullName || 'U')
+              .split(' ')
+              .filter(Boolean)
+              .slice(0, 2)
+              .map((w) => w[0]?.toUpperCase())
+              .join('')}
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+                Welcome back, {(currentUser?.fullName || 'User').split(' ')[0]}!
+              </h2>
+              {data.isLeader && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold uppercase tracking-wide">
+                  <Crown className="w-3 h-3" /> Team Leader
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Business performance overview for{' '}
+              {new Date().toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })} ({currentUser?.role})
+            </p>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={fetchMetrics}
-          className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh Metrics</span>
-        </button>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          {data.role === 'BDM' && (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.('lms')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-semibold text-blue-700 transition cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5" /> LMS
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.('pipeline')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-semibold text-indigo-700 transition cursor-pointer"
+              >
+                <Briefcase className="w-3.5 h-3.5" /> CRM
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={fetchMetrics}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
-      {/* 1. BDM SECTOR DASHBOARD */}
+      {/* 1. BDM SECTOR DASHBOARD (VISUAL ANALYTICS + TEAM LEADER VIEW) */}
       {data.role === 'BDM' && data.sales && (
         <>
-          {/* Sales Target vs Achievement */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <KpiCard label="Sales Target" value={fmtInr(data.sales.target)} sub="Assigned monthly target" icon={Target} />
-            <KpiCard
-              label="Total Achievement"
-              value={fmtInr(data.sales.achievement)}
-              sub={`${data.sales.progressPercent}% of target • This month: ${fmtInr(data.sales.monthAchievement)}`}
-              icon={TrendingUp}
-              tone="emerald"
-            />
-            <KpiCard
-              label="Remaining to Target"
-              value={fmtInr(data.sales.pending)}
-              sub={`${data.sales.totalDeals} total deals (${data.sales.closedWonDeals} closed)`}
-              icon={Clock}
-              tone="amber"
-            />
-            <KpiCard
-              label="Avg Deal Size (Net)"
-              value={fmtInr(data.sales.avgDealSize)}
-              sub={`${data.sales.activeDeals} active deals in pipeline`}
-              icon={Briefcase}
-              tone="indigo"
+          {/* Row 1: 4 Soft-Tinted KPI Cards with Progress Bars */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {/* Target */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-2.5" style={{ background: 'linear-gradient(135deg, #eff6ff 0%, #ffffff 70%)', borderColor: '#bfdbfe' }}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-xs shrink-0" style={{ backgroundColor: '#2563eb' }}>
+                  <Target className="w-5 h-5" />
+                </div>
+                <div className="text-right min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#1d4ed8' }}>Sales Target</div>
+                  <div className="text-xl font-extrabold text-slate-900 font-mono tabular-nums truncate">
+                    {fmtInr(data.sales.target)}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ backgroundColor: '#dbeafe' }}>
+                  <div
+                    className="h-full rounded-full transition-all duration-500"
+                    style={{ width: `${Math.min(100, data.sales.progressPercent || 0)}%`, backgroundColor: '#2563eb' }}
+                  />
+                </div>
+                <span className="text-[11px] font-bold font-mono" style={{ color: '#1d4ed8' }}>{data.sales.progressPercent}%</span>
+              </div>
+            </div>
+
+            {/* Achieved */}
+            <div className="rounded-2xl border bg-white p-4 shadow-2xs space-y-2.5" style={{ background: 'linear-gradient(135deg, #ecfdf5 0%, #ffffff 70%)', borderColor: '#a7f3d0' }}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-xs shrink-0" style={{ backgroundColor: '#059669' }}>
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div className="text-right min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#047857' }}>Achieved</div>
+                  <div className="text-xl font-extrabold font-mono tabular-nums truncate" style={{ color: '#064e3b' }}>
+                    {fmtInr(data.sales.achievement)}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[11px] font-medium" style={{ color: '#047857' }}>
+                <span>This month: <strong className="font-mono">{fmtInr(data.sales.monthAchievement)}</strong></span>
+                <span className="font-mono font-bold">{data.sales.progressPercent}%</span>
+              </div>
+            </div>
+
+            {/* Total Deals */}
+            <div
               onClick={() => onNavigateTab?.('pipeline')}
-            />
+              className="rounded-2xl border bg-white p-4 shadow-2xs space-y-2.5 cursor-pointer hover:shadow-xs transition"
+              style={{ background: 'linear-gradient(135deg, #f5f3ff 0%, #ffffff 70%)', borderColor: '#ddd6fe' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-xs shrink-0" style={{ backgroundColor: '#7c3aed' }}>
+                  <Briefcase className="w-5 h-5" />
+                </div>
+                <div className="text-right min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#6d28d9' }}>Total Deals</div>
+                  <div className="text-xl font-extrabold text-slate-900 font-mono tabular-nums">
+                    {data.sales.totalDeals}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[11px] font-medium" style={{ color: '#6d28d9' }}>
+                <span>Active: <strong>{data.sales.activeDeals}</strong></span>
+                <span>Avg: <strong className="font-mono">{fmtInr(data.sales.avgDealSize)}</strong></span>
+              </div>
+            </div>
+
+            {/* Leads Converted / Active */}
+            <div
+              onClick={() => onNavigateTab?.('lms')}
+              className="rounded-2xl border bg-white p-4 shadow-2xs space-y-2.5 cursor-pointer hover:shadow-xs transition"
+              style={{ background: 'linear-gradient(135deg, #fffbeb 0%, #ffffff 70%)', borderColor: '#fde68a' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-xs shrink-0" style={{ backgroundColor: '#f59e0b' }}>
+                  <Users className="w-5 h-5" />
+                </div>
+                <div className="text-right min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#b45309' }}>Active Leads</div>
+                  <div className="text-xl font-extrabold text-slate-900 font-mono tabular-nums">
+                    {data.lms?.activeLeads ?? 0}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[11px] font-medium" style={{ color: '#92400e' }}>
+                <span>Converted: <strong>{data.lms?.convertedLeads ?? 0}</strong></span>
+                <span className="font-mono font-bold">{data.lms?.conversionRate ?? 0}% conv.</span>
+              </div>
+            </div>
           </div>
 
-          {/* LMS Funnel & Conversion */}
-          {data.lms && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">LMS Funnel & Lead Conversion</h3>
-                  <p className="text-xs text-slate-500">Lead pipeline health, follow-ups, and conversion rate</p>
-                </div>
+          {/* Row 2: 2 Spacious Visual Analytics Cards */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Lead Status Donut */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-slate-900">Lead Status Overview</h3>
                 <button
                   type="button"
                   onClick={() => onNavigateTab?.('lms')}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                  className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <span>Open LMS</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  Details <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <KpiCard
-                  label="LMS Funnel Value"
-                  value={fmtInr(data.lms.totalFunnelValue)}
-                  sub={`Hot: ${fmtInr(data.lms.hotFunnelValue)} • Warm: ${fmtInr(data.lms.warmFunnelValue)}`}
-                  icon={TrendingUp}
-                  tone="indigo"
-                />
-                <KpiCard
-                  label="Total / Active Leads"
-                  value={`${data.lms.totalLeads} / ${data.lms.activeLeads}`}
-                  sub={`Hot: ${data.lms.hotCount} • Warm: ${data.lms.warmCount} • Lost: ${data.lms.lostCount}`}
-                  icon={Users}
-                />
-                <KpiCard
-                  label="Lead Conversion Rate"
-                  value={`${data.lms.conversionRate}%`}
-                  sub={`${data.lms.convertedLeads} leads converted (Closed Won)`}
-                  icon={CheckCircle2}
-                  tone="emerald"
-                />
-                <KpiCard
-                  label="Pending Follow-ups"
-                  value={data.lms.pendingFollowups}
-                  sub={`${data.lms.meetingsScheduled} meetings scheduled`}
-                  icon={AlertTriangle}
-                  tone={data.lms.pendingFollowups > 0 ? 'rose' : 'slate'}
-                />
-              </div>
+              <LeadDonutChart
+                hot={data.lms?.hotCount || 0}
+                warm={data.lms?.warmCount || 0}
+                lost={data.lms?.lostCount || 0}
+                converted={data.lms?.convertedLeads || 0}
+                pendingFollowups={data.lms?.pendingFollowups || 0}
+              />
             </div>
-          )}
 
-          {/* CRM Stage Breakdown & Recent Deals */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
+            {/* Weekly Performance Trend */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col justify-between space-y-2">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900">CRM Deal Stage Breakdown</h3>
+                <h3 className="text-base font-bold text-slate-900">Performance Trend</h3>
+                <span className="text-xs text-slate-400 font-medium">This Month (Hover for details)</span>
+              </div>
+              <WeeklyTrendChart weeks={data.weeklyTrend} fmtInr={fmtInr} />
+            </div>
+          </div>
+
+          {/* Row 3: Target Progress & Quick Stats (2 spacious columns) */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Monthly Target Progress Radial Gauge */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col justify-between">
+              <div className="flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-amber-500" />
+                <h3 className="text-base font-bold text-slate-900">Monthly Target Progress</h3>
+              </div>
+              <TargetRadialGauge
+                achieved={data.sales.achievement}
+                target={data.sales.target}
+                percent={data.sales.progressPercent}
+                fmtInr={fmtInr}
+              />
+            </div>
+
+            {/* Quick Pipeline Stats */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-slate-900">Quick Pipeline Stats</h3>
                 <button
                   type="button"
                   onClick={() => onNavigateTab?.('pipeline')}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
+                  className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <span>View CRM</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  Open CRM <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="space-y-2.5 text-sm">
                 {[
-                  { label: 'Accounts Queue', val: data.stages.pendingAccounts },
-                  { label: 'Accounts Returned', val: data.stages.accountsRejected },
-                  { label: 'Legal Scrutiny', val: data.stages.pendingLegal },
-                  { label: 'Legal Deficiency', val: data.stages.legalRejected },
-                  { label: 'In Operations', val: data.stages.inOperations },
-                  { label: 'Services Completed', val: data.stages.completedServices },
-                  { label: 'RM Handover', val: data.stages.pendingRmHandover },
-                  { label: 'Closed Won', val: data.stages.closedDeals },
-                ].map((item) => (
-                  <div key={item.label} className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80">
-                    <span className="text-slate-600 font-medium truncate">{item.label}</span>
-                    <span className="font-mono font-bold text-slate-900 ml-2">{item.val}</span>
-                  </div>
-                ))}
+                  { label: 'Accounts Queue', val: (data.stages.pendingAccounts || 0) + (data.stages.accountsRejected || 0), icon: CreditCard, cls: 'bg-amber-50 text-amber-600', tab: 'pipeline' },
+                  { label: 'Legal Scrutiny', val: (data.stages.pendingLegal || 0) + (data.stages.legalRejected || 0), icon: Scale, cls: 'bg-indigo-50 text-indigo-600', tab: 'pipeline' },
+                  { label: 'In Operations', val: (data.stages.inOperations || 0) + (data.stages.completedServices || 0), icon: Cog, cls: 'bg-blue-50 text-blue-600', tab: 'pipeline' },
+                ].map((row) => {
+                  const Icon = row.icon;
+                  return (
+                    <div
+                      key={row.label}
+                      onClick={() => onNavigateTab?.(row.tab)}
+                      className="flex items-center justify-between p-2.5 rounded-xl border border-slate-100 hover:bg-slate-50 cursor-pointer transition"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${row.cls}`}>
+                          <Icon className="w-4 h-4" />
+                        </span>
+                        <span className="text-slate-700 font-medium truncate">{row.label}</span>
+                      </div>
+                      <span className="font-mono font-extrabold text-slate-900 text-base">{row.val}</span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
+          </div>
 
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
-              <h3 className="text-sm font-bold text-slate-900">Recent Deals</h3>
-              {(!data.recentDeals || data.recentDeals.length === 0) ? (
-                <p className="text-xs text-slate-500">No deals logged yet.</p>
-              ) : (
-                <div className="space-y-2">
-                  {data.recentDeals.map((d) => (
-                    <div
-                      key={d.id}
-                      onClick={() => onOpenDossier?.(d.id)}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-900 truncate">{d.companyName}</div>
-                        <div className="text-[11px] text-slate-500 font-mono">{d.dealCode} • {d.stage}</div>
-                      </div>
-                      <div className="font-mono font-bold text-slate-900 shrink-0">{fmtInr(d.totalAmount)}</div>
+          {/* Row 4: Team Leader Performance Details (Full Width when Leader) */}
+          {data.isLeader && Array.isArray(data.teamPerformance) && data.teamPerformance.length > 0 && (
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-amber-500" />
+                      <h3 className="text-sm font-bold text-slate-900">Team Performance Details</h3>
                     </div>
-                  ))}
+                    {data.teamSummary && (
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {data.teamSummary.memberCount} members (including you) • Team Total:{' '}
+                        <strong className="text-slate-800 font-mono">{fmtInr(data.teamSummary.teamAchieved)}</strong> /{' '}
+                        <span className="font-mono">{fmtInr(data.teamSummary.teamTarget)}</span> ({data.teamSummary.teamPercent}%)
+                      </p>
+                    )}
+                  </div>
+                  <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200 self-start sm:self-auto">
+                    {[
+                      { id: 'sales', label: 'Sales' },
+                      { id: 'pipeline', label: 'Pipeline' },
+                      { id: 'leads', label: 'Leads' },
+                    ].map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setTeamViewTab(t.id)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                          teamViewTab === t.id
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-bold">
+                        <th className="py-2 pr-3">Member</th>
+                        {teamViewTab === 'sales' && (
+                          <>
+                            <th className="py-2 px-2 text-right">Target</th>
+                            <th className="py-2 px-2 text-right">Achieved</th>
+                            <th className="py-2 px-2 text-center">%</th>
+                            <th className="py-2 pl-2 text-right">Status</th>
+                          </>
+                        )}
+                        {teamViewTab === 'pipeline' && (
+                          <>
+                            <th className="py-2 px-2 text-center">Total Deals</th>
+                            <th className="py-2 px-2 text-center">Active</th>
+                            <th className="py-2 pl-2 text-center">Closed</th>
+                          </>
+                        )}
+                        {teamViewTab === 'leads' && (
+                          <>
+                            <th className="py-2 px-2 text-center">Total Leads</th>
+                            <th className="py-2 px-2 text-center">Hot</th>
+                            <th className="py-2 px-2 text-center">Won</th>
+                            <th className="py-2 pl-2 text-center">Overdue F/U</th>
+                          </>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {data.teamPerformance.map((m) => (
+                        <tr
+                          key={m.id}
+                          className={m.isSelf ? 'bg-blue-50/50 hover:bg-blue-50/80' : 'hover:bg-slate-50'}
+                        >
+                          <td className="py-2.5 pr-3">
+                            <div className="flex items-center gap-2">
+                              <span className="w-7 h-7 rounded-full bg-slate-200 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0">
+                                {(m.fullName || 'U').split(' ').filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('')}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                                  <span>{m.fullName}</span>
+                                  {m.isSelf && (
+                                    <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 border border-blue-200">
+                                      You
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          {teamViewTab === 'sales' && (
+                            <>
+                              <td className="py-2.5 px-2 text-right font-mono text-slate-600">{fmtInr(m.target)}</td>
+                              <td className="py-2.5 px-2 text-right font-mono font-bold text-slate-900">{fmtInr(m.achieved)}</td>
+                              <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">{m.percent}%</td>
+                              <td className="py-2.5 pl-2 text-right">
+                                <span
+                                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                                    m.status === 'Target Hit'
+                                      ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                      : m.status === 'On Track'
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                                  }`}
+                                >
+                                  {m.status}
+                                </span>
+                              </td>
+                            </>
+                          )}
+                          {teamViewTab === 'pipeline' && (
+                            <>
+                              <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-900">{m.totalDeals}</td>
+                              <td className="py-2.5 px-2 text-center font-mono text-blue-700 font-semibold">{m.activeDeals}</td>
+                              <td className="py-2.5 pl-2 text-center font-mono text-emerald-700 font-bold">{m.closedDeals}</td>
+                            </>
+                          )}
+                          {teamViewTab === 'leads' && (
+                            <>
+                              <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-900">{m.totalLeads}</td>
+                              <td className="py-2.5 px-2 text-center font-mono text-emerald-700 font-bold">{m.hotLeads}</td>
+                              <td className="py-2.5 px-2 text-center font-mono text-blue-700 font-bold">{m.convertedLeads}</td>
+                              <td className="py-2.5 pl-2 text-center font-mono font-bold">
+                                <span className={m.pendingFollowups > 0 ? 'text-rose-600' : 'text-slate-400'}>
+                                  {m.pendingFollowups}
+                                </span>
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+          {/* Row 5: Top Services & Stage Breakdown (2 spacious columns) */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Top Performing Services */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-slate-900">Top Services</h3>
+                <span className="text-xs text-slate-400 font-medium">By Net Value</span>
+              </div>
+              {!data.topServices || data.topServices.length === 0 ? (
+                <p className="text-xs text-slate-400 py-4 text-center">No services logged yet.</p>
+              ) : (
+                <div className="space-y-3.5">
+                  {data.topServices.map((svc, idx) => {
+                    const barColors = ['#10b981', '#3b82f6', '#8b5cf6', '#f59e0b', '#0ea5e9'];
+                    return (
+                      <div key={svc.name} className="space-y-1.5 text-sm">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-800 truncate">{svc.name}</span>
+                          <span className="font-mono font-bold text-slate-900 shrink-0">
+                            {fmtInr(svc.revenue)}{' '}
+                            <span className="text-xs text-slate-400 font-normal">{svc.share}%</span>
+                          </span>
+                        </div>
+                        <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all duration-500"
+                            style={{ width: `${Math.max(4, svc.share)}%`, backgroundColor: barColors[idx % barColors.length] }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
+
+            {/* Pipeline Stage Chart */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col justify-between">
+              <h3 className="text-base font-bold text-slate-900">Stage Breakdown</h3>
+              <StageBarChart stages={data.stages} />
+            </div>
+          </div>
+
+          {/* Row 6: Recent Deals */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">Recent Deals</h3>
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.('pipeline')}
+                className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer"
+              >
+                View All <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {(!data.recentDeals || data.recentDeals.length === 0) ? (
+              <p className="text-xs text-slate-500">No deals logged yet.</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                {data.recentDeals.map((d) => (
+                  <div
+                    key={d.id}
+                    onClick={() => onOpenDossier?.(d.id)}
+                    className="p-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 hover:border-slate-300 cursor-pointer transition text-xs space-y-1.5"
+                  >
+                    <div className="font-mono text-[11px] font-bold text-slate-500">{d.dealCode}</div>
+                    <div className="font-bold text-slate-900 truncate">{d.companyName}</div>
+                    <div className="font-mono font-extrabold text-emerald-700 text-sm">{fmtInr(d.totalAmount)}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </>
       )}
@@ -266,7 +954,7 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
               sub={`Initial: ${data.summary.pendingInitialCount} • Balance Tranches: ${data.summary.pendingBalanceCount}`}
               icon={Clock}
               tone="amber"
-              onClick={() => onNavigateTab?.('accounts')}
+              onClick={() => onNavigateTab?.('accounts-pending')}
             />
             <KpiCard
               label="Discrepancies Returned"
@@ -274,7 +962,7 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
               sub="Sent back to BDM for correction"
               icon={AlertTriangle}
               tone={data.summary.discrepanciesReturnedCount > 0 ? 'rose' : 'slate'}
-              onClick={() => onNavigateTab?.('accounts')}
+              onClick={() => onNavigateTab?.('accounts-pending')}
             />
           </div>
 

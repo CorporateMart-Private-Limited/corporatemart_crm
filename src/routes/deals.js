@@ -2,7 +2,8 @@ const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const prisma = require('../lib/prisma');
-const { uploadFile, deleteFile } = require('../lib/storage');
+const { uploadFile, deleteFile, downloadFile } = require('../lib/storage');
+const { parseCoiPdf } = require('../lib/coiParser');
 const { archiveDeletedRecord } = require('../lib/deletedRecords');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
 const { notifyCustomerStageChange, buildStageEmailHtml } = require('../lib/emailService');
@@ -886,6 +887,67 @@ router.get('/', authenticateToken, async (req, res) => {
 // -----------------------------------------------------------------------------
 // GET /api/deals/:id - Fetch full deal dossier
 // -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
+// GET /api/deals/:id/coi-extract - Extract Company Name, PAN, CIN, Address from COI PDF
+// -----------------------------------------------------------------------------
+router.get(
+  '/:id/coi-extract',
+  authenticateToken,
+  requireRoles('ACCOUNTS', 'LEGAL', 'ADMIN', 'OPERATIONS'),
+  async (req, res) => {
+    try {
+      const deal = await prisma.deal.findUnique({
+        where: { id: req.params.id },
+        include: { documents: true },
+      });
+
+      if (!deal) {
+        return res.status(404).json({ error: 'Deal not found.' });
+      }
+
+      const coiDoc = (deal.documents || []).find((d) => {
+        const title = String(d.title || '').toLowerCase();
+        const fileName = String(d.fileName || '').toLowerCase();
+        return (
+          d.documentType === 'INCORPORATION_FORM' ||
+          title.includes('coi') ||
+          title.includes('certificate of incorporation') ||
+          fileName.includes('coi')
+        );
+      });
+
+      if (!coiDoc) {
+        return res.json({ found: false, isImage: false, extracted: null });
+      }
+
+      const mime = String(coiDoc.mimeType || '').toLowerCase();
+      const lowerName = String(coiDoc.fileName || '').toLowerCase();
+      const isPdf = mime.includes('pdf') || lowerName.endsWith('.pdf');
+      if (!isPdf) {
+        return res.json({
+          found: true,
+          isImage: true,
+          fileName: coiDoc.fileName,
+          extracted: null,
+        });
+      }
+
+      const buffer = await downloadFile(coiDoc.fileUrl);
+      const extracted = await parseCoiPdf(buffer);
+
+      return res.json({
+        found: true,
+        isImage: false,
+        fileName: coiDoc.fileName,
+        extracted,
+      });
+    } catch (error) {
+      console.error('COI extract error:', error);
+      return res.status(500).json({ error: `Failed to read COI PDF: ${error.message}` });
+    }
+  }
+);
+
 router.get('/:id', authenticateToken, async (req, res) => {
   try {
     const deal = await prisma.deal.findUnique({
@@ -1203,7 +1265,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
           serviceName: s.serviceName ? s.serviceName.trim().toUpperCase() : s.serviceName,
           standardAmount: s.standardAmount ? parseFloat(s.standardAmount) : null,
           serviceFee: parseFloat(s.serviceFee || s.dealAmount) || 0,
-          govtFee: selectedAccount.trim().toLowerCase() === 'tendermart private limited'
+          govtFee: ['tendermart private limited', 'cm services'].includes(selectedAccount.trim().toLowerCase())
             ? 0
             : (s.gstAmount !== undefined ? parseFloat(s.gstAmount) : (s.govtFee ? parseFloat(s.govtFee) : null)),
           status: 'PENDING',
@@ -1556,7 +1618,7 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
             serviceName: s.serviceName ? s.serviceName.trim().toUpperCase() : s.serviceName,
             standardAmount: s.standardAmount ? parseFloat(s.standardAmount) : null,
             serviceFee: parseFloat(s.serviceFee || s.dealAmount) || 0,
-            govtFee: selectedAccount.trim().toLowerCase() === 'tendermart private limited'
+            govtFee: ['tendermart private limited', 'cm services'].includes(selectedAccount.trim().toLowerCase())
               ? 0
               : (s.gstAmount !== undefined ? parseFloat(s.gstAmount) : (s.govtFee ? parseFloat(s.govtFee) : null)),
             status: prevSvc ? prevSvc.status : 'PENDING',
@@ -2066,7 +2128,7 @@ router.post(
       const selectedAccount = (accountName || 'Corporatemart private limited').trim();
       const isNonGstWaiver =
         (waiveRemainingGst === true || waiveRemainingGst === 'true') &&
-        selectedAccount.toLowerCase() === 'tendermart private limited';
+        ['tendermart private limited', 'cm services'].includes(selectedAccount.toLowerCase());
 
       if (!file && !filePath) {
         return res.status(400).json({ error: 'Payment screenshot / proof is mandatory. Please attach the payment screenshot.' });
@@ -2350,7 +2412,7 @@ router.post(
         }, 0);
         const hasNonGstWaiver =
           String(paymentToVerify.remarks || '').includes('[NON_GST_SETTLEMENT_WAIVER]') &&
-          String(paymentToVerify.accountName || '').trim().toLowerCase() === 'tendermart private limited';
+          ['tendermart private limited', 'cm services'].includes(String(paymentToVerify.accountName || '').trim().toLowerCase());
         const effectiveTotalAmount = hasNonGstWaiver
           ? Math.min(totalDealAmount, newAmountReceived)
           : totalDealAmount;

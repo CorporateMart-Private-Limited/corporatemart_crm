@@ -3,12 +3,17 @@ import { IndianRupee, Building2, Percent } from 'lucide-react';
 
 export const RECEIVING_ACCOUNTS = [
   'Corporatemart private limited',
-  'Corporatemart Services',
+  'CM Services',
   'Tendermart private limited',
 ];
 
+export const NON_GST_ACCOUNTS = [
+  'tendermart private limited',
+  'cm services',
+];
+
 export const isNonGstAccount = (accountName) =>
-  String(accountName || '').trim().toLowerCase() === 'tendermart private limited';
+  NON_GST_ACCOUNTS.includes(String(accountName || '').trim().toLowerCase());
 
 export const calculateGst = (val, accountName = null) => {
   if (isNonGstAccount(accountName)) return 0;

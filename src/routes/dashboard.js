@@ -30,9 +30,9 @@ router.get('/stats', authenticateToken, async (req, res) => {
           SELECT 
             d.id, 
             d.stage, 
-            ((d."totalAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) = 'tendermart private limited' THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "totalAmount", 
-            ((d."amountReceived" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) = 'tendermart private limited' THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "amountReceived", 
-            ((d."pendingAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) = 'tendermart private limited' THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "pendingAmount"
+            ((d."totalAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "totalAmount", 
+            ((d."amountReceived" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "amountReceived", 
+            ((d."pendingAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "pendingAmount"
           FROM "deals" d
           WHERE d."bdmId" = $1
             OR d.id IN (SELECT "A" FROM "_DealCoBdms" WHERE "B" = $1)
@@ -58,7 +58,7 @@ router.get('/stats', authenticateToken, async (req, res) => {
           SELECT
             COUNT(*) FILTER (WHERE p.status = 'PENDING_VERIFICATION' AND p."trancheNumber" > 1)::int as pending_balance_verifications,
             COALESCE(SUM(
-              (p.amount / (CASE WHEN LOWER(TRIM(COALESCE(p."accountName", d."receivingAccount", ''))) = 'tendermart private limited' THEN 1.0 ELSE 1.18 END))
+              (p.amount / (CASE WHEN LOWER(TRIM(COALESCE(p."accountName", d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END))
               * (
                 CASE
                   WHEN p."splitWithCoBdm" = false THEN (CASE WHEN d."bdmId" = $1 THEN 1.0 ELSE 0.0 END)
@@ -468,7 +468,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
 
         // Received amounts only counted after Accounts verification
         const getAccountGstDivisor = (acc) =>
-          String(acc || '').trim().toLowerCase() === 'tendermart private limited' ? 1 : 1.18;
+          ['tendermart private limited', 'cm services'].includes(String(acc || '').trim().toLowerCase()) ? 1 : 1.18;
         const gstDivisor = getAccountGstDivisor(d.receivingAccount);
 
         let baseVerifiedCollected = 0;
@@ -800,8 +800,12 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
     const toIstMonth = (d) => (d ? new Date(new Date(d).getTime() + istOffsetMs).toISOString().slice(0, 7) : '');
 
     if (role === 'BDM') {
-      const [userRecord, myDeals] = await Promise.all([
+      const [userRecord, allBdmUsers, myDeals] = await Promise.all([
         prisma.user.findUnique({ where: { id: userId }, select: { salesTarget: true, fullName: true, leaderName: true } }),
+        prisma.user.findMany({
+          where: { role: 'BDM', isActive: true },
+          select: { id: true, fullName: true, email: true, leaderName: true, salesTarget: true },
+        }),
         prisma.deal.findMany({
           where: {
             OR: [
@@ -819,14 +823,41 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
                 trancheNumber: true,
                 coBdmId: true,
                 splitWithCoBdm: true,
+                paymentDate: true,
+                createdAt: true,
               },
             },
+            services: { select: { serviceName: true, serviceFee: true } },
             coBdms: { select: { id: true } },
             client: { select: { companyName: true } },
           },
           orderBy: { createdAt: 'desc' },
         }),
       ]);
+
+      const cleanBdmName = (n) => (n || '').replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
+      const myCleanName = cleanBdmName(userRecord?.fullName || req.user.fullName);
+
+      // Identify team members who report to this BDM (making them a Team Leader)
+      const teamMembers = (allBdmUsers || []).filter((u) => {
+        if (u.id === userId) return false;
+        const ldr = cleanBdmName(u.leaderName);
+        return Boolean(myCleanName && ldr && ldr !== 'management' && (ldr === myCleanName || ldr.includes(myCleanName) || myCleanName.includes(ldr)));
+      });
+      const isLeader = teamMembers.length > 0;
+
+      const calcWeekIndex = (dateVal) => {
+        if (!dateVal || toIstMonth(dateVal) !== monthIst) return -1;
+        const day = Number(toIstDate(dateVal).slice(8, 10)) || 1;
+        return Math.min(3, Math.floor((day - 1) / 7));
+      };
+      const weeklyTrend = [
+        { label: 'Week 1', achievement: 0, deals: 0, leads: 0 },
+        { label: 'Week 2', achievement: 0, deals: 0, leads: 0 },
+        { label: 'Week 3', achievement: 0, deals: 0, leads: 0 },
+        { label: 'Week 4', achievement: 0, deals: 0, leads: 0 },
+      ];
+      const serviceTotals = new Map();
 
       const target = Math.round(Number(userRecord?.salesTarget || 500000));
       let totalRevenue = 0;
@@ -845,17 +876,69 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         closedDeals: 0,
       };
 
+      const computeMemberDealShare = (d, memberId) => {
+        const primaryId = d.bdmId;
+        const dealCoIds = (d.coBdms || []).map((c) => c.id);
+        const dealParticipants = Array.from(new Set([primaryId, ...dealCoIds].filter(Boolean)));
+        const split = dealParticipants.length || 1;
+        const gstDiv =
+          ['tendermart private limited', 'cm services'].includes(String(d.receivingAccount || '').trim().toLowerCase()) ? 1 : 1.18;
+        const dealNetTotal = dealParticipants.includes(memberId)
+          ? (Number(d.totalAmount || 0) / gstDiv) / split
+          : 0;
+        let verified = 0;
+        if (d.payments?.length > 0) {
+          d.payments
+            .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+            .forEach((p) => {
+              const pDiv =
+                ['tendermart private limited', 'cm services'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
+                  ? 1
+                  : 1.18;
+              const exGst = Number(p.amount || 0) / pDiv;
+              let participants;
+              if (p.splitWithCoBdm === false) {
+                participants = primaryId ? [primaryId] : [];
+              } else if (p.coBdmId) {
+                participants = Array.from(new Set([primaryId, p.coBdmId].filter(Boolean)));
+              } else {
+                participants = dealParticipants;
+              }
+              if (participants.includes(memberId)) {
+                verified += exGst / (participants.length || 1);
+              }
+            });
+        } else if (d.isAccountsVerified && dealParticipants.includes(memberId)) {
+          verified = (Number(d.amountReceived || 0) / gstDiv) / split;
+        }
+        return { dealNetTotal, verified, participated: dealParticipants.includes(memberId) || verified > 0 };
+      };
+
       myDeals.forEach((d) => {
         const primaryId = d.bdmId;
         const dealCoIds = (d.coBdms || []).map((c) => c.id);
         const dealParticipants = Array.from(new Set([primaryId, ...dealCoIds].filter(Boolean)));
         const split = dealParticipants.length || 1;
         const gstDiv =
-          String(d.receivingAccount || '').trim().toLowerCase() === 'tendermart private limited' ? 1 : 1.18;
+          ['tendermart private limited', 'cm services'].includes(String(d.receivingAccount || '').trim().toLowerCase()) ? 1 : 1.18;
         const dealNetTotal = dealParticipants.includes(userId)
           ? (Number(d.totalAmount || 0) / gstDiv) / split
           : 0;
         totalRevenue += dealNetTotal;
+
+        const wDealIdx = calcWeekIndex(d.createdAt);
+        if (wDealIdx >= 0) weeklyTrend[wDealIdx].deals += 1;
+
+        if (Array.isArray(d.services)) {
+          d.services.forEach((s) => {
+            const name = (s.serviceName || 'Other Service').trim();
+            const fee = (Number(s.serviceFee || 0) / gstDiv) / split;
+            const prev = serviceTotals.get(name) || { name, revenue: 0, count: 0 };
+            prev.revenue += fee;
+            prev.count += 1;
+            serviceTotals.set(name, prev);
+          });
+        }
 
         let verifiedGross = 0;
         if (d.payments?.length > 0) {
@@ -863,7 +946,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
             .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
             .forEach((p) => {
               const pDiv =
-                String(p.accountName || d.receivingAccount || '').trim().toLowerCase() === 'tendermart private limited'
+                ['tendermart private limited', 'cm services'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
                   ? 1
                   : 1.18;
               const exGst = Number(p.amount || 0) / pDiv;
@@ -876,11 +959,16 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
                 participants = dealParticipants;
               }
               if (participants.includes(userId)) {
-                verifiedGross += exGst / (participants.length || 1);
+                const share = exGst / (participants.length || 1);
+                verifiedGross += share;
+                const wPayIdx = calcWeekIndex(p.paymentDate || p.createdAt || d.createdAt);
+                if (wPayIdx >= 0) weeklyTrend[wPayIdx].achievement += share;
               }
             });
         } else if (d.isAccountsVerified && dealParticipants.includes(userId)) {
           verifiedGross = (Number(d.amountReceived || 0) / gstDiv) / split;
+          const wPayIdx = calcWeekIndex(d.createdAt);
+          if (wPayIdx >= 0) weeklyTrend[wPayIdx].achievement += verifiedGross;
         }
         achievement += verifiedGross;
         if (toIstMonth(d.createdAt) === monthIst) {
@@ -904,6 +992,18 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
       const pending = Math.round(Math.max(0, target - roundedAchievement));
       const progressPercent = target > 0 ? Math.min(100, Math.round((roundedAchievement / target) * 100)) : 0;
 
+      const totalSvcRevenue = Array.from(serviceTotals.values()).reduce((sum, s) => sum + s.revenue, 0);
+      const topServices = Array.from(serviceTotals.values())
+        .sort((a, b) => b.revenue - a.revenue)
+        .slice(0, 5)
+        .map((s) => ({
+          name: s.name,
+          revenue: Math.round(s.revenue),
+          count: s.count,
+          share: totalSvcRevenue > 0 ? Math.round((s.revenue / totalSvcRevenue) * 100) : 0,
+        }));
+
+      let rawLeads = [];
       let lms = {
         totalLeads: 0,
         activeLeads: 0,
@@ -919,10 +1019,47 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         conversionRate: 0,
       };
 
+      const isLeadOverdue = (lead) => {
+        const stage = (lead.closerStatus || lead.leadStatus || 'OPEN').toUpperCase();
+        const cs = (lead.clientStatus || '').toLowerCase().trim();
+        if (stage === 'CLOSED_WON' || stage === 'CLOSED_LOST' || cs === 'lost' || cs === 'closed') {
+          return false;
+        }
+        const candidateDates = [];
+        let fus = [];
+        if (Array.isArray(lead.followUps)) fus = lead.followUps;
+        else if (typeof lead.followUps === 'string') {
+          try { fus = JSON.parse(lead.followUps); } catch (_) {}
+        }
+        if (Array.isArray(fus) && fus.length > 0) {
+          const sorted = [...fus].sort((a, b) => {
+            const da = a.date ? new Date(a.date).getTime() : (a.addedAt ? new Date(a.addedAt).getTime() : 0);
+            const db = b.date ? new Date(b.date).getTime() : (b.addedAt ? new Date(b.addedAt).getTime() : 0);
+            return db - da;
+          });
+          const latestFu = sorted[0];
+          if (latestFu && latestFu.date && (latestFu.status || '').toLowerCase() !== 'closed' && (latestFu.status || '').toLowerCase() !== 'lost') {
+            const dStr = toIstDate(latestFu.date);
+            if (dStr) candidateDates.push(dStr);
+          }
+        }
+        if (lead.nextFollowUpDate) {
+          const nfuStr = toIstDate(lead.nextFollowUpDate);
+          if (nfuStr) candidateDates.push(nfuStr);
+        }
+        if (lead.meetingDate) {
+          const mdStr = toIstDate(lead.meetingDate);
+          if (mdStr) candidateDates.push(mdStr);
+        }
+        if (candidateDates.length === 0) return false;
+        const targetDateStr = [...candidateDates].sort().pop();
+        return Boolean(targetDateStr && targetDateStr < todayIst);
+      };
+
       try {
-        const cleanName = (userRecord?.fullName || req.user.fullName || '').replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
-        const rawLeads = await prisma.$queryRawUnsafe(`
-          SELECT "id", "bdmName1", "bdmName2", "createdById", "clientStatus", "leadStatus", "dealValue", "meetingStatus", "nextFollowUpDate", "meetingDate"
+        const cleanName = myCleanName;
+        rawLeads = await prisma.$queryRawUnsafe(`
+          SELECT "id", "bdmName1", "bdmName2", "createdById", "clientStatus", "leadStatus", "closerStatus", "dealValue", "meetingStatus", "followUps", "nextFollowUpDate", "meetingDate", "createdAt"
           FROM "leads"
         `);
         const ownLeads = rawLeads.filter((l) => {
@@ -936,6 +1073,9 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         });
         lms.totalLeads = ownLeads.length;
         ownLeads.forEach((l) => {
+          const wLeadIdx = calcWeekIndex(l.createdAt);
+          if (wLeadIdx >= 0) weeklyTrend[wLeadIdx].leads += 1;
+
           const val = Number(l.dealValue || 0) || 0;
           const ls = (l.leadStatus || 'OPEN').toUpperCase();
           const cs = (l.clientStatus || 'warm').toLowerCase().trim();
@@ -957,16 +1097,135 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           if (['Google/Team Meet', 'Conference Call', 'Physical Meeting'].includes(l.meetingStatus)) {
             lms.meetingsScheduled++;
           }
-          const refDate = l.nextFollowUpDate || l.meetingDate;
-          if (!isClosed && refDate && toIstDate(refDate) < todayIst) {
+          if (isLeadOverdue(l)) {
             lms.pendingFollowups++;
           }
         });
         lms.conversionRate = lms.totalLeads > 0 ? Math.round((lms.convertedLeads / lms.totalLeads) * 100) : 0;
-      } catch (_) {}
+      } catch (err) {
+        console.error('[SectorDashboard] Failed to compute LMS metrics:', err.message);
+      }
+
+      // Build Team Leader performance table (Self + Team Members)
+      let teamPerformance = [];
+      let teamSummary = null;
+      if (isLeader) {
+        const teamIds = [userId, ...teamMembers.map((m) => m.id)];
+        const teamDeals = await prisma.deal.findMany({
+          where: {
+            OR: [
+              { bdmId: { in: teamIds } },
+              { coBdms: { some: { id: { in: teamIds } } } },
+              { payments: { some: { coBdmId: { in: teamIds } } } },
+            ],
+          },
+          include: {
+            payments: {
+              select: {
+                amount: true,
+                status: true,
+                accountName: true,
+                trancheNumber: true,
+                coBdmId: true,
+                splitWithCoBdm: true,
+              },
+            },
+            coBdms: { select: { id: true } },
+          },
+        });
+
+        const membersList = [
+          {
+            id: userId,
+            fullName: userRecord?.fullName || req.user.fullName,
+            salesTarget: target,
+            isSelf: true,
+          },
+          ...teamMembers.map((m) => ({
+            id: m.id,
+            fullName: m.fullName,
+            salesTarget: Number(m.salesTarget || 500000),
+            isSelf: false,
+          })),
+        ];
+
+        teamPerformance = membersList.map((m) => {
+          const mTarget = Math.round(Number(m.salesTarget || 500000));
+          let mAchieved = 0;
+          let mTotalDeals = 0;
+          let mClosedDeals = 0;
+          teamDeals.forEach((d) => {
+            const share = computeMemberDealShare(d, m.id);
+            if (share.participated) {
+              mTotalDeals += 1;
+              if (d.stage === 'CLOSED') mClosedDeals += 1;
+            }
+            mAchieved += share.verified;
+          });
+          mAchieved = Math.round(mAchieved);
+          const mPercent = mTarget > 0 ? Math.round((mAchieved / mTarget) * 100) : 0;
+          const mStatus = mPercent >= 100 ? 'Target Hit' : mPercent >= 70 ? 'On Track' : 'Need Focus';
+
+          const mClean = cleanBdmName(m.fullName);
+          const mLeads = rawLeads.filter((l) => {
+            const b1 = (l.bdmName1 || '').toLowerCase().trim();
+            const b2 = (l.bdmName2 || '').toLowerCase().trim();
+            return (
+              l.createdById === m.id ||
+              (mClean && b1 && (b1.includes(mClean) || mClean.includes(b1))) ||
+              (mClean && b2 && (b2.includes(mClean) || mClean.includes(b2)))
+            );
+          });
+          let mHot = 0;
+          let mConverted = 0;
+          let mPendingFollowups = 0;
+          mLeads.forEach((l) => {
+            const ls = (l.leadStatus || 'OPEN').toUpperCase();
+            const cs = (l.clientStatus || 'warm').toLowerCase().trim();
+            const isClosed = ls === 'CLOSED_WON' || ls === 'CLOSED_LOST' || cs === 'lost' || cs === 'closed';
+            if (ls === 'CLOSED_WON') mConverted++;
+            if (!isClosed && cs === 'hot') mHot++;
+            if (isLeadOverdue(l)) mPendingFollowups++;
+          });
+
+          return {
+            id: m.id,
+            fullName: m.fullName,
+            isSelf: m.isSelf,
+            target: mTarget,
+            achieved: mAchieved,
+            percent: mPercent,
+            status: mStatus,
+            totalDeals: mTotalDeals,
+            closedDeals: mClosedDeals,
+            activeDeals: mTotalDeals - mClosedDeals,
+            totalLeads: mLeads.length,
+            hotLeads: mHot,
+            convertedLeads: mConverted,
+            pendingFollowups: mPendingFollowups,
+          };
+        });
+
+        const teamTarget = teamPerformance.reduce((s, m) => s + m.target, 0);
+        const teamAchieved = teamPerformance.reduce((s, m) => s + m.achieved, 0);
+        teamSummary = {
+          teamTarget,
+          teamAchieved,
+          teamPercent: teamTarget > 0 ? Math.round((teamAchieved / teamTarget) * 100) : 0,
+          memberCount: teamPerformance.length,
+        };
+      }
 
       return res.json({
         role,
+        isLeader,
+        teamSummary,
+        teamPerformance,
+        weeklyTrend: weeklyTrend.map((w) => ({
+          ...w,
+          achievement: Math.round(w.achievement),
+        })),
+        topServices,
         sales: {
           target,
           achievement: roundedAchievement,
