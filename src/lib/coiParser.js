@@ -1,6 +1,8 @@
-const pdfParsePkg = require('pdf-parse');
-
 async function extractPdfText(buffer) {
+  // Lazy-load pdf-parse inside the function so serverless cold starts (e.g. login)
+  // never fail if pdf-parse / pdfjs-dist tries to load optional native/browser globals.
+  const pdfParsePkg = require('pdf-parse');
+
   // pdf-parse v2 API: { PDFParse } class
   if (pdfParsePkg && typeof pdfParsePkg.PDFParse === 'function') {
     const parser = new pdfParsePkg.PDFParse({ data: buffer });
