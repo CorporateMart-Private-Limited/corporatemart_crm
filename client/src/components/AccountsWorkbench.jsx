@@ -26,6 +26,7 @@ import {
   Building2,
   ChevronDown,
   ChevronUp,
+  Trash2,
 } from 'lucide-react';
 import api from '../lib/api';
 import { toast } from '../context/ToastContext';
@@ -977,15 +978,38 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
                             )}
                           </div>
 
-                          {matchingDoc && (
-                            <button
-                              type="button"
-                              onClick={() => handlePreviewDoc(matchingDoc.id)}
-                              className="px-2.5 py-1 bg-white hover:bg-slate-50 text-slate-700 rounded-md text-xs font-semibold border border-slate-300 flex items-center gap-1.5 shadow-sm flex-shrink-0"
-                            >
-                              <Eye className="w-3.5 h-3.5" /> View Proof
-                            </button>
-                          )}
+                          <div className="flex items-center gap-2 flex-shrink-0">
+                            {matchingDoc && (
+                              <button
+                                type="button"
+                                onClick={() => handlePreviewDoc(matchingDoc.id)}
+                                className="px-2.5 py-1 bg-white hover:bg-slate-50 text-slate-700 rounded-md text-xs font-semibold border border-slate-300 flex items-center gap-1.5 shadow-sm"
+                              >
+                                <Eye className="w-3.5 h-3.5" /> View Proof
+                              </button>
+                            )}
+                            {(currentUser?.role === 'ACCOUNTS' || currentUser?.role === 'ADMIN') && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!window.confirm(`Delete Tranche #${p.trancheNumber} (₹${Number(p.amount).toLocaleString('en-IN')}) from ${selectedDeal.dealCode}? This will recalculate received & pending amounts.`)) return;
+                                  try {
+                                    const res = await api.delete(`/deals/${selectedDeal.id}/payments/${p.id}`);
+                                    toast.success(res.data?.message || `Tranche #${p.trancheNumber} deleted.`);
+                                    await fetchAccountsQueue();
+                                    onRefreshParent?.();
+                                  } catch (err) {
+                                    toast.error(err.response?.data?.error || 'Failed to delete payment tranche.');
+                                  }
+                                }}
+                                disabled={actionLoading}
+                                title={`Delete Tranche #${p.trancheNumber}`}
+                                className="px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-600 hover:text-rose-700 rounded-md text-xs font-semibold border border-rose-200 flex items-center gap-1 shadow-sm transition disabled:opacity-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" /> Delete
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}

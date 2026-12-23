@@ -52,6 +52,7 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('overview');
   const [actionLoading, setActionLoading] = useState(false);
+  const [deletingPaymentId, setDeletingPaymentId] = useState(null);
 
   const [queryModal, setQueryModal] = useState({ open: false, type: '', notes: '' });
   const [previewDoc, setPreviewDoc] = useState(null);
@@ -372,6 +373,25 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
       toast.error(err.response?.data?.error || 'RM handover failed.');
     } finally {
       setActionLoading(false);
+    }
+  };
+
+  const handleDeleteTranche = async (payment) => {
+    const confirmed = window.confirm(
+      `Are you sure you want to delete Tranche #${payment.trancheNumber} (₹${Number(payment.amount).toLocaleString('en-IN')})?\n\nThis will permanently remove the tranche and recalculate received/pending amounts for deal ${deal.dealCode}.`
+    );
+    if (!confirmed) return;
+
+    try {
+      setDeletingPaymentId(payment.id);
+      const res = await api.delete(`/deals/${deal.id}/payments/${payment.id}`);
+      toast.success(res.data?.message || `Tranche #${payment.trancheNumber} deleted.`);
+      await fetchDealDetails();
+      onDealUpdated?.();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to delete payment tranche.');
+    } finally {
+      setDeletingPaymentId(null);
     }
   };
 
@@ -1199,6 +1219,19 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                               className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 rounded-md text-xs font-semibold border border-slate-300 flex items-center gap-1.5 shadow-xs"
                             >
                               <Eye className="w-3.5 h-3.5" /> View Slip
+                            </button>
+                          )}
+
+                          {(currentUser?.role === 'ADMIN' || currentUser?.role === 'ACCOUNTS') && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTranche(p)}
+                              disabled={deletingPaymentId === p.id || actionLoading}
+                              title={`Delete Tranche #${p.trancheNumber}`}
+                              className="px-2.5 py-1.5 bg-white hover:bg-rose-50 text-rose-600 hover:text-rose-700 rounded-md text-xs font-semibold border border-rose-200 flex items-center gap-1 shadow-xs transition disabled:opacity-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {deletingPaymentId === p.id ? 'Deleting...' : 'Delete'}
                             </button>
                           )}
 

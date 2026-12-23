@@ -803,9 +803,24 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
       const [userRecord, myDeals] = await Promise.all([
         prisma.user.findUnique({ where: { id: userId }, select: { salesTarget: true, fullName: true, leaderName: true } }),
         prisma.deal.findMany({
-          where: { OR: [{ bdmId: userId }, { coBdms: { some: { id: userId } } }] },
+          where: {
+            OR: [
+              { bdmId: userId },
+              { coBdms: { some: { id: userId } } },
+              { payments: { some: { coBdmId: userId } } },
+            ],
+          },
           include: {
-            payments: { select: { amount: true, status: true, accountName: true } },
+            payments: {
+              select: {
+                amount: true,
+                status: true,
+                accountName: true,
+                trancheNumber: true,
+                coBdmId: true,
+                splitWithCoBdm: true,
+              },
+            },
             coBdms: { select: { id: true } },
             client: { select: { companyName: true } },
           },
@@ -831,24 +846,40 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
       };
 
       myDeals.forEach((d) => {
-        const split = 1 + (d.coBdms?.length || 0);
+        const primaryId = d.bdmId;
+        const dealCoIds = (d.coBdms || []).map((c) => c.id);
+        const dealParticipants = Array.from(new Set([primaryId, ...dealCoIds].filter(Boolean)));
+        const split = dealParticipants.length || 1;
         const gstDiv =
           String(d.receivingAccount || '').trim().toLowerCase() === 'tendermart private limited' ? 1 : 1.18;
-        const dealNetTotal = (Number(d.totalAmount || 0) / gstDiv) / split;
+        const dealNetTotal = dealParticipants.includes(userId)
+          ? (Number(d.totalAmount || 0) / gstDiv) / split
+          : 0;
         totalRevenue += dealNetTotal;
 
         let verifiedGross = 0;
         if (d.payments?.length > 0) {
           d.payments
-            .filter((p) => p.status === 'VERIFIED')
+            .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
             .forEach((p) => {
               const pDiv =
                 String(p.accountName || d.receivingAccount || '').trim().toLowerCase() === 'tendermart private limited'
                   ? 1
                   : 1.18;
-              verifiedGross += (Number(p.amount || 0) / pDiv) / split;
+              const exGst = Number(p.amount || 0) / pDiv;
+              let participants;
+              if (p.splitWithCoBdm === false) {
+                participants = primaryId ? [primaryId] : [];
+              } else if (p.coBdmId) {
+                participants = Array.from(new Set([primaryId, p.coBdmId].filter(Boolean)));
+              } else {
+                participants = dealParticipants;
+              }
+              if (participants.includes(userId)) {
+                verifiedGross += exGst / (participants.length || 1);
+              }
             });
-        } else if (d.isAccountsVerified) {
+        } else if (d.isAccountsVerified && dealParticipants.includes(userId)) {
           verifiedGross = (Number(d.amountReceived || 0) / gstDiv) / split;
         }
         achievement += verifiedGross;

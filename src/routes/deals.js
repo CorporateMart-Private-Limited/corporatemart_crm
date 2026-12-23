@@ -2219,6 +2219,93 @@ router.post(
 );
 
 // -----------------------------------------------------------------------------
+// DELETE /api/deals/:id/payments/:paymentId - Delete a mistaken payment tranche (Admin/Accounts)
+// -----------------------------------------------------------------------------
+router.delete(
+  '/:id/payments/:paymentId',
+  authenticateToken,
+  requireRoles('ACCOUNTS', 'ADMIN'),
+  async (req, res) => {
+    try {
+      const { id: dealId, paymentId } = req.params;
+
+      const deal = await prisma.deal.findUnique({
+        where: { id: dealId },
+        include: { payments: true },
+      });
+
+      if (!deal) {
+        return res.status(404).json({ error: 'Deal not found.' });
+      }
+
+      const paymentToDelete = (deal.payments || []).find((p) => p.id === paymentId);
+      if (!paymentToDelete) {
+        return res.status(404).json({ error: 'Payment tranche not found.' });
+      }
+
+      const remainingPayments = (deal.payments || []).filter((p) => p.id !== paymentId);
+      const totalDealAmount = parseFloat(deal.totalAmount) || 0;
+      const newAmountReceived = remainingPayments.reduce((sum, p) => {
+        if (p.status === 'VERIFIED' || (p.trancheNumber === 1 && p.status !== 'REJECTED')) {
+          return sum + (parseFloat(p.amount) || 0);
+        }
+        return sum;
+      }, 0);
+      const newPendingAmount = Math.max(0, totalDealAmount - newAmountReceived);
+      const newPaymentType = newPendingAmount === 0 ? 'FULL_PAYMENT' : 'PART_PAYMENT';
+
+      await prisma.$transaction(async (tx) => {
+        // Delete linked payment proof document only if no other payment shares the same fileUrl
+        if (paymentToDelete.paymentProofUrl) {
+          const sharedProof = remainingPayments.some(
+            (p) => p.paymentProofUrl && p.paymentProofUrl === paymentToDelete.paymentProofUrl
+          );
+          if (!sharedProof) {
+            await tx.document.deleteMany({
+              where: {
+                dealId,
+                documentType: 'PAYMENT_PROOF',
+                fileUrl: paymentToDelete.paymentProofUrl,
+              },
+            });
+          }
+        }
+
+        await tx.payment.delete({ where: { id: paymentId } });
+
+        await tx.deal.update({
+          where: { id: dealId },
+          data: {
+            amountReceived: newAmountReceived,
+            pendingAmount: newPendingAmount,
+            paymentType: newPaymentType,
+          },
+        });
+      });
+
+      await recordAuditLog({
+        dealId,
+        userId: req.user.id,
+        action: 'PAYMENT_TRANCHE_DELETED',
+        fromStage: deal.stage,
+        toStage: deal.stage,
+        remarks: `${req.user.fullName} (${req.user.role}) deleted Tranche #${paymentToDelete.trancheNumber} of ₹${Number(paymentToDelete.amount).toLocaleString('en-IN')} (${paymentToDelete.paymentMode}, ${paymentToDelete.status}, Account: ${paymentToDelete.accountName || 'N/A'}). Recalculated Received: ₹${newAmountReceived.toLocaleString('en-IN')}, Pending: ₹${newPendingAmount.toLocaleString('en-IN')}.`,
+      });
+
+      return res.json({
+        message: `Tranche #${paymentToDelete.trancheNumber} (₹${Number(paymentToDelete.amount).toLocaleString('en-IN')}) deleted successfully.`,
+        amountReceived: newAmountReceived,
+        pendingAmount: newPendingAmount,
+        paymentType: newPaymentType,
+      });
+    } catch (error) {
+      console.error('Delete payment tranche error:', error);
+      return res.status(500).json({ error: `Failed to delete payment tranche: ${error.message}` });
+    }
+  }
+);
+
+// -----------------------------------------------------------------------------
 // POST /api/deals/:id/verify-balance-payment - Accounts Verifies Balance Tranche
 // -----------------------------------------------------------------------------
 router.post(
