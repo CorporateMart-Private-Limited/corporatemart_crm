@@ -889,13 +889,35 @@ router.get('/', authenticateToken, async (req, res) => {
 // -----------------------------------------------------------------------------
 // -----------------------------------------------------------------------------
 // GET /api/deals/:id/coi-extract - Extract Company Name, PAN, CIN, Address from COI PDF
+// Cached in Postgres (`coi_extractions`) so each PDF is downloaded/parsed only once across all users.
+// Pass ?refresh=true to force a re-scan.
 // -----------------------------------------------------------------------------
+let coiCacheTablePromise = null;
+async function ensureCoiCacheTable() {
+  if (!coiCacheTablePromise) {
+    coiCacheTablePromise = prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "coi_extractions" (
+        "documentId" TEXT PRIMARY KEY,
+        "dealId" TEXT NOT NULL,
+        "fileName" TEXT,
+        "extracted" JSONB NOT NULL,
+        "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `).catch((err) => {
+      coiCacheTablePromise = null;
+      throw err;
+    });
+  }
+  return coiCacheTablePromise;
+}
+
 router.get(
   '/:id/coi-extract',
   authenticateToken,
   requireRoles('ACCOUNTS', 'LEGAL', 'ADMIN', 'OPERATIONS'),
   async (req, res) => {
     try {
+      const forceRefresh = req.query.refresh === 'true';
       const deal = await prisma.deal.findUnique({
         where: { id: req.params.id },
         include: { documents: true },
@@ -932,12 +954,54 @@ router.get(
         });
       }
 
+      // Check persistent DB cache first to avoid re-downloading PDF from Supabase Storage
+      if (!forceRefresh) {
+        try {
+          await ensureCoiCacheTable();
+          const cachedRows = await prisma.$queryRawUnsafe(
+            `SELECT "extracted", "fileName" FROM "coi_extractions" WHERE "documentId" = $1 LIMIT 1`,
+            coiDoc.id
+          );
+          if (cachedRows && cachedRows.length > 0 && cachedRows[0].extracted) {
+            return res.json({
+              found: true,
+              isImage: false,
+              cached: true,
+              fileName: cachedRows[0].fileName || coiDoc.fileName,
+              extracted: cachedRows[0].extracted,
+            });
+          }
+        } catch (cacheErr) {
+          console.warn('[COI Cache] Read skipped:', cacheErr.message);
+        }
+      }
+
       const buffer = await downloadFile(coiDoc.fileUrl);
       const extracted = await parseCoiPdf(buffer);
+
+      // Save result to DB cache so future views never re-download this PDF
+      try {
+        await ensureCoiCacheTable();
+        await prisma.$executeRawUnsafe(
+          `
+            INSERT INTO "coi_extractions" ("documentId", "dealId", "fileName", "extracted", "updatedAt")
+            VALUES ($1, $2, $3, $4::jsonb, NOW())
+            ON CONFLICT ("documentId")
+            DO UPDATE SET "fileName" = EXCLUDED."fileName", "extracted" = EXCLUDED."extracted", "updatedAt" = NOW()
+          `,
+          coiDoc.id,
+          deal.id,
+          coiDoc.fileName || null,
+          JSON.stringify(extracted)
+        );
+      } catch (cacheErr) {
+        console.warn('[COI Cache] Write skipped:', cacheErr.message);
+      }
 
       return res.json({
         found: true,
         isImage: false,
+        cached: false,
         fileName: coiDoc.fileName,
         extracted,
       });

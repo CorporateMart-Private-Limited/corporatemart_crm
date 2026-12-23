@@ -2,8 +2,31 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { FileSearch, RefreshCw, AlertCircle, CheckCircle2, AlertTriangle } from 'lucide-react';
 import api from '../lib/api';
 
-// In-memory cache so switching deals never re-downloads the same COI PDF from Supabase
+// In-memory + localStorage cache so switching deals or refreshing never re-downloads the same COI PDF
 const coiCache = new Map();
+const COI_STORAGE_PREFIX = 'cm_coi_extract_v2:';
+
+function readCachedCoi(cacheKey) {
+  if (coiCache.has(cacheKey)) return coiCache.get(cacheKey);
+  try {
+    const raw = localStorage.getItem(COI_STORAGE_PREFIX + cacheKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    coiCache.set(cacheKey, parsed);
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedCoi(cacheKey, data) {
+  coiCache.set(cacheKey, data);
+  try {
+    localStorage.setItem(COI_STORAGE_PREFIX + cacheKey, JSON.stringify(data));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export default function CoiExtractedCard({ deal, enteredPan = '' }) {
   const [state, setState] = useState({ loading: false, data: null, error: null });
@@ -27,14 +50,19 @@ export default function CoiExtractedCard({ deal, enteredPan = '' }) {
     async (force = false) => {
       if (!dealId || !coiDoc) return;
       const cacheKey = `${dealId}:${coiDoc.id}`;
-      if (!force && coiCache.has(cacheKey)) {
-        setState({ loading: false, data: coiCache.get(cacheKey), error: null });
-        return;
+      if (!force) {
+        const cached = readCachedCoi(cacheKey);
+        if (cached) {
+          setState({ loading: false, data: cached, error: null });
+          return;
+        }
       }
       setState({ loading: true, data: null, error: null });
       try {
-        const res = await api.get(`/deals/${dealId}/coi-extract`);
-        coiCache.set(cacheKey, res.data);
+        const res = await api.get(`/deals/${dealId}/coi-extract`, {
+          params: force ? { refresh: 'true' } : undefined,
+        });
+        writeCachedCoi(cacheKey, res.data);
         setState({ loading: false, data: res.data, error: null });
       } catch (err) {
         setState({
