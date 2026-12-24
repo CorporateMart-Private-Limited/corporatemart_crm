@@ -682,6 +682,7 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       warmFunnelValue: 0,
       lostFunnelValue: 0,
       convertedFunnelValue: 0,
+      weeklyLeadCounts: [0, 0, 0, 0],
       bdmFunnel: {},
       monthMeta: {
         thisMonthLabel: startOfThisMonth.toLocaleString('en-US', { month: 'short', year: 'numeric' }),
@@ -930,7 +931,15 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
         }
       }
 
-      // Count converted funnel value for active month even when closed leads are hidden from the table
+      // Count weekly leads created in the current IST month (incl. closed/won)
+      if (l.createdAt) {
+        const createdIst = toIstDateStr(l.createdAt);
+        if (createdIst && createdIst.slice(0, 7) === toIstDateStr(new Date()).slice(0, 7)) {
+          const day = Number(createdIst.slice(8, 10)) || 1;
+          const wIdx = Math.min(3, Math.floor((day - 1) / 7));
+          analytics.weeklyLeadCounts[wIdx] += 1;
+        }
+      }
       if (matchesActiveMonth && matchesTableFilter && isClosedHidden && val > 0) {
         if (stage === 'CLOSED_WON' || rawCs === 'closed') {
           analytics.convertedFunnelValue += val;

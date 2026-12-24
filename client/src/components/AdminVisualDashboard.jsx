@@ -79,7 +79,7 @@ function RadialGauge({ percent = 0, topText = '', subText = '', statusLabel = ''
   );
 }
 
-function WeeklyCollectionChart({ allDeals = [] }) {
+function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [0, 0, 0, 0] }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
 
   // Compute Week 1–4 of the current IST month from verified non-Pre-CRM payments
@@ -95,10 +95,10 @@ function WeeklyCollectionChart({ allDeals = [] }) {
   };
 
   const weeks = [
-    { label: 'Week 1', collected: 0, payments: 0, deals: 0 },
-    { label: 'Week 2', collected: 0, payments: 0, deals: 0 },
-    { label: 'Week 3', collected: 0, payments: 0, deals: 0 },
-    { label: 'Week 4', collected: 0, payments: 0, deals: 0 },
+    { label: 'Week 1', collected: 0, payments: 0, deals: 0, leads: Number(weeklyLeadCounts?.[0] || 0) },
+    { label: 'Week 2', collected: 0, payments: 0, deals: 0, leads: Number(weeklyLeadCounts?.[1] || 0) },
+    { label: 'Week 3', collected: 0, payments: 0, deals: 0, leads: Number(weeklyLeadCounts?.[2] || 0) },
+    { label: 'Week 4', collected: 0, payments: 0, deals: 0, leads: Number(weeklyLeadCounts?.[3] || 0) },
   ];
 
   allDeals.forEach((d) => {
@@ -123,11 +123,14 @@ function WeeklyCollectionChart({ allDeals = [] }) {
 
   const maxCol = Math.max(1000, ...weeks.map((w) => w.collected));
   const maxDeals = Math.max(4, ...weeks.map((w) => w.deals));
+  const maxLeads = Math.max(4, ...weeks.map((w) => w.leads));
   const xPositions = [58, 128, 198, 268];
   const chartBottom = 114;
   const chartTop = 26;
   const chartH = chartBottom - chartTop;
   const dealPts = weeks.map((w, i) => `${xPositions[i]},${chartBottom - (w.deals / maxDeals) * chartH}`).join(' ');
+  const leadPts = weeks.map((w, i) => `${xPositions[i]},${chartBottom - (w.leads / maxLeads) * chartH}`).join(' ');
+  const hasLeadsData = weeks.some((w) => w.leads > 0);
   const hoveredWeek = hoveredIdx !== null ? weeks[hoveredIdx] : null;
   const totalMonthCollected = weeks.reduce((s, w) => s + w.collected, 0);
 
@@ -145,6 +148,10 @@ function WeeklyCollectionChart({ allDeals = [] }) {
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: '#10b981' }} />
             Deals
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: '#8b5cf6' }} />
+            Leads
           </span>
         </div>
       </div>
@@ -170,6 +177,10 @@ function WeeklyCollectionChart({ allDeals = [] }) {
             <div className="flex justify-between gap-3">
               <span className="font-sans text-slate-300">New Deals</span>
               <span className="font-bold text-emerald-300">{hoveredWeek.deals}</span>
+            </div>
+            <div className="flex justify-between gap-3">
+              <span className="font-sans text-slate-300">New Leads</span>
+              <span className="font-bold text-violet-300">{hoveredWeek.leads}</span>
             </div>
           </div>
         </div>
@@ -247,6 +258,23 @@ function WeeklyCollectionChart({ allDeals = [] }) {
             strokeWidth="2"
           />
         ))}
+
+        {hasLeadsData && (
+          <>
+            <polyline fill="none" stroke="#8b5cf6" strokeWidth="2" strokeDasharray="4 2" points={leadPts} />
+            {weeks.map((w, i) => (
+              <circle
+                key={`lead-pt-${w.label}`}
+                cx={xPositions[i]}
+                cy={chartBottom - (w.leads / maxLeads) * chartH}
+                r={hoveredIdx === i ? '4.5' : '3.5'}
+                fill="#ffffff"
+                stroke="#8b5cf6"
+                strokeWidth="2"
+              />
+            ))}
+          </>
+        )}
 
         {weeks.map((w, i) => (
           <rect
@@ -582,7 +610,7 @@ export default function AdminVisualDashboard({
               Accounts <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
-          <WeeklyCollectionChart allDeals={allDeals} />
+          <WeeklyCollectionChart allDeals={allDeals} weeklyLeadCounts={lmsAnalytics?.weeklyLeadCounts} />
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col justify-between space-y-2">
