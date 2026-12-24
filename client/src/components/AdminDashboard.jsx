@@ -161,6 +161,7 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
           id: pId,
           fullName: foundUser?.fullName || (pId === leadBdmId ? d.bdm?.fullName : 'BDM Member') || 'BDM Member',
           email: foundUser?.email || (pId === leadBdmId ? d.bdm?.email : '') || '',
+          workEmail: foundUser?.workEmail || (pId === leadBdmId ? d.bdm?.workEmail : '') || '',
           phone: foundUser?.phone || '',
           salesTarget: Number(foundUser?.salesTarget || 500000),
           dealsCount: 0,
@@ -843,6 +844,21 @@ export default function AdminDashboard({
     setMemberError(null);
     setShowMemberPassword(false);
     setMemberModalOpen(true);
+
+    // Ensure latest workEmail is loaded even if overview data came from a cached/fallback source
+    if (!bdm.workEmail && bdm.id) {
+      api.get('/users')
+        .then((res) => {
+          const fresh = (res.data?.users || []).find((u) => u.id === bdm.id);
+          if (fresh?.workEmail) {
+            setMemberFormData((prev) => ({
+              ...prev,
+              workEmail: prev.workEmail || fresh.workEmail,
+            }));
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleToggleMemberSelection = (memberId) => {
