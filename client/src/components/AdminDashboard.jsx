@@ -2214,6 +2214,11 @@ export default function AdminDashboard({
                         )}
                       </div>
                       <p className="text-xs text-slate-500 truncate">{bdm.email}</p>
+                      {bdm.workEmail && (
+                        <p className="text-xs text-indigo-600 font-medium truncate" title={`Work Email: ${bdm.workEmail}`}>
+                          Work: {bdm.workEmail}
+                        </p>
+                      )}
                       {bdm.phone && <p className="text-xs text-slate-400">{bdm.phone}</p>}
                       <div className="text-[11px] text-slate-500 pt-0.5 font-medium">
                         {isLeader ? (
