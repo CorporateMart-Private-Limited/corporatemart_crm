@@ -42,7 +42,13 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
       ? (typeof deal.coBdms[0] === 'string' ? deal.coBdms[0] : deal.coBdms[0]?.id || '')
       : '';
 
-  const [accountName, setAccountName] = useState(deal.receivingAccount || RECEIVING_ACCOUNTS[0]);
+  const resolveInitialAccount = (raw) => {
+    const clean = String(raw || '').trim().toLowerCase();
+    const matched = RECEIVING_ACCOUNTS.find((acc) => acc.trim().toLowerCase() === clean);
+    return matched || RECEIVING_ACCOUNTS[0];
+  };
+
+  const [accountName, setAccountName] = useState(() => resolveInitialAccount(deal.receivingAccount));
   const [waiveRemainingGst, setWaiveRemainingGst] = useState(false);
   const [coBdmId, setCoBdmId] = useState(defaultCoBdmId);
   const [bdmUsers, setBdmUsers] = useState(() =>
