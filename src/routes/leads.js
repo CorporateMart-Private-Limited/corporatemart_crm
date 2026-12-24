@@ -896,11 +896,12 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
           matchesTableFilter = false;
         }
       }
+      let isClosedHidden = false;
       if (!showClosedLeads) {
         const ls = (l.leadStatus || '').toUpperCase();
         const cs = (l.clientStatus || '').toLowerCase().trim();
         if (ls === 'CLOSED_WON' || ls === 'CLOSED_LOST' || cs === 'lost' || cs === 'closed') {
-          matchesTableFilter = false;
+          isClosedHidden = true;
         }
       }
       if (teamMember && teamMember !== 'ALL') {
@@ -929,7 +930,14 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
         }
       }
 
-      if (matchesActiveMonth && matchesTableFilter) {
+      // Count converted funnel value for active month even when closed leads are hidden from the table
+      if (matchesActiveMonth && matchesTableFilter && isClosedHidden && val > 0) {
+        if (stage === 'CLOSED_WON' || rawCs === 'closed') {
+          analytics.convertedFunnelValue += val;
+        }
+      }
+
+      if (matchesActiveMonth && matchesTableFilter && !isClosedHidden) {
         activeSummaryRows.push(l);
 
         // Client status for active month
@@ -974,7 +982,7 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
           else if (rawCs === 'warm') analytics.warmFunnelValue += val;
           else if (rawCs === 'lost') analytics.lostFunnelValue += val;
 
-          if (stage === 'CLOSED_WON') {
+          if (stage === 'CLOSED_WON' || rawCs === 'closed') {
             analytics.convertedFunnelValue += val;
           } else if (stage !== 'CLOSED_LOST') {
             analytics.activeFunnelValue += val;
@@ -1031,7 +1039,7 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
 
       const isSharedWithMeAsLeader = !isOwnLead && isTeamLeadUnderMe;
 
-      if (isSharedWithMeAsLeader && matchesActiveMonth && matchesTableFilter) {
+      if (isSharedWithMeAsLeader && matchesActiveMonth && matchesTableFilter && !isClosedHidden) {
         mySharedTeamCount++;
         let memberName = (l.bdmName1 || '').trim();
         if (!memberName || memberName.toLowerCase() === leaderKey || memberName === '-- None (Single BDM) --') {

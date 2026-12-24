@@ -172,8 +172,7 @@ export default function App() {
   }, []);
 
   const setDefaultTabForRole = (role) => {
-    if (role === 'ADMIN') setActiveTab('lms');
-    else setActiveTab('dashboard');
+    setActiveTab('dashboard');
   };
 
   const handleDirectLogin = async (email, password) => {
@@ -391,6 +390,7 @@ export default function App() {
 
         if (role === 'ADMIN') {
       return [
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
         { id: 'lms', label: 'Lead Management (LMS)', icon: UserPlus },
         { id: 'deals', label: 'Deals Monitor', icon: Briefcase, badge: stats?.counts?.totalDeals },
         { id: 'bdm', label: 'BDM Team', icon: TrendingUp },

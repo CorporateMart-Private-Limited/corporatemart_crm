@@ -3,6 +3,7 @@ import LeadManagementWorkbench from './LeadManagementWorkbench';
 import DashboardStats from './DashboardStats';
 import DealsTable from './DealsTable';
 import PortalLoader from './PortalLoader';
+import AdminVisualDashboard from './AdminVisualDashboard';
 import {
   TrendingUp,
   UserPlus,
@@ -38,6 +39,7 @@ import {
   Calendar,
   KeyRound,
   EyeOff,
+  Loader2,
 } from 'lucide-react';
 import api from '../lib/api';
 import { toast } from '../context/ToastContext';
@@ -264,23 +266,14 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
       accountsMap.get(d.accountsVerifiedById).dealsVerifiedCount += 1;
     }
 
-    // Tally all verified payments
+    // Tally all verified current-period payments (exclude Pre-CRM Tranche #0)
     (d.payments || []).forEach((p) => {
-      if (p.status === 'VERIFIED') {
-        const verifierId = p.verifiedById || d.accountsVerifiedById || d.assignedAccountsUserId;
-        if (verifierId) {
-          if (!accountsMap.has(verifierId)) {
-            accountsMap.set(verifierId, {
-              id: verifierId,
-              fullName: p.verifiedBy?.fullName || d.accountsVerifiedBy?.fullName || d.assignedAccountsUser?.fullName || 'Accounts Executive',
-              email: p.verifiedBy?.email || '',
-              phone: '',
-              assignedDealsCount: 0,
-              dealsVerifiedCount: 0,
-              paymentsVerifiedCount: 0,
-              totalVerifiedAmount: 0,
-            });
-          }
+      if (p.status === 'VERIFIED' && p.trancheNumber !== 0) {
+        const verifierId =
+          (p.verifiedById && accountsMap.has(p.verifiedById) ? p.verifiedById : null) ||
+          (d.accountsVerifiedById && accountsMap.has(d.accountsVerifiedById) ? d.accountsVerifiedById : null) ||
+          d.assignedAccountsUserId;
+        if (verifierId && accountsMap.has(verifierId)) {
           const acc = accountsMap.get(verifierId);
           acc.paymentsVerifiedCount += 1;
           acc.totalVerifiedAmount += Number(p.amount || 0);
@@ -433,7 +426,8 @@ export default function AdminDashboard({
   onTabChange,
   hideSubTabs = false,
 }) {
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [overviewLoaded, setOverviewLoaded] = useState(false);
   const [data, setData] = useState(() => {
     if (initialDeals && initialDeals.length > 0) {
       return buildOverviewFromDeals(initialDeals, [], initialStats);
@@ -441,7 +435,7 @@ export default function AdminDashboard({
     return null;
   });
   const [clients, setClients] = useState([]);
-  const [internalSubTab, setInternalSubTab] = useState(controlledTab || 'lms');
+  const [internalSubTab, setInternalSubTab] = useState(controlledTab || 'dashboard');
   const activeSubTab = controlledTab !== undefined ? controlledTab : internalSubTab;
   const setActiveSubTab = (tabId) => {
     setInternalSubTab(tabId);
@@ -590,15 +584,20 @@ export default function AdminDashboard({
     try {
       setLoading(true);
 
-      // Parallelize admin overview, clients, and leads requests
-      const [overviewResult, clientsResult, leadsResult] = await Promise.allSettled([
+      // Parallelize admin overview, clients, leads, and deleted record counts
+      const [overviewResult, clientsResult, leadsResult, deletedResult] = await Promise.allSettled([
         api.get('/dashboard/admin-overview'),
         api.get('/dashboard/clients'),
         api.get('/leads', { params: { monthFilter: 'THIS_MONTH' } }),
+        api.get('/dashboard/deleted-records', { params: { type: 'ALL' } }),
       ]);
 
       const overviewData = overviewResult.status === 'fulfilled' ? overviewResult.value.data : null;
       const clientsData = clientsResult.status === 'fulfilled' ? clientsResult.value.data?.clients || [] : [];
+
+      if (deletedResult.status === 'fulfilled' && deletedResult.value.data?.counts) {
+        setDeletedCounts(deletedResult.value.data.counts);
+      }
       
       if (leadsResult.status === 'fulfilled' && leadsResult.value.data) {
         const totalLeads = leadsResult.value.data.analytics?.thisMonthCount ?? leadsResult.value.data.pagination?.total ?? leadsResult.value.data.analytics?.totalLeads ?? (leadsResult.value.data.leads || []).length;
@@ -643,6 +642,7 @@ export default function AdminDashboard({
       }
     } finally {
       setLoading(false);
+      setOverviewLoaded(true);
     }
   };
 
@@ -1614,6 +1614,7 @@ export default function AdminDashboard({
       {!hideSubTabs && (
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
         {[
+          { id: 'dashboard', label: 'Dashboard', icon: Layers, count: allDeals.length },
           { id: 'deals', label: 'Deals Monitor', icon: Briefcase, count: allDeals.length },
           { id: 'lms', label: 'Lead Management (LMS)', icon: UserPlus, count: lmsCount },
           { id: 'bdm', label: 'BDM Team', icon: TrendingUp, count: bdmPerformance.length },
@@ -1653,6 +1654,34 @@ export default function AdminDashboard({
       )}
 
       {/* 4. VIEW CONTENT */}
+
+      {/* -------------------- TAB: VISUAL DASHBOARD -------------------- */}
+      {activeSubTab === 'dashboard' && (
+        !overviewLoaded ? (
+          <div className="bg-white border border-slate-200 rounded-2xl p-12 shadow-2xs flex flex-col items-center justify-center text-center gap-3 min-h-[360px]">
+            <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
+            <div className="text-sm font-bold text-slate-900">Loading Admin Dashboard...</div>
+            <p className="text-xs text-slate-500">Fetching all deals, LMS analytics, clients, and team metrics</p>
+          </div>
+        ) : (
+          <AdminVisualDashboard
+            summary={summary}
+            allDeals={allDeals}
+            bdmPerformance={bdmPerformance}
+            accountsPerformance={accountsPerformance}
+            legalPerformance={legalPerformance}
+            opsPerformance={opsPerformance}
+            unassignedOpsServices={unassignedOpsServices}
+            rmPerformance={rmPerformance}
+            clients={clients}
+            lmsCount={lmsCount}
+            lmsAnalytics={lmsAnalytics}
+            deletedCounts={deletedCounts}
+            onNavigateTab={(tabId) => setActiveSubTab(tabId)}
+            onOpenDossier={onOpenDossier}
+          />
+        )
+      )}
 
       {/* -------------------- TAB: LEAD MANAGEMENT SYSTEM (LMS) -------------------- */}
       {activeSubTab === 'lms' && (
@@ -3258,20 +3287,110 @@ export default function AdminDashboard({
                       </div>
                     )}
                   </>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {Object.entries(snap)
-                      .filter(([, val]) => val !== null && val !== undefined && val !== '')
-                      .map(([key, val]) => (
-                        <div key={key} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                          <div className="text-[10px] font-bold uppercase text-slate-500">{key}</div>
-                          <div className="text-slate-900 mt-0.5 break-words">
-                            {typeof val === 'object' ? JSON.stringify(val) : String(val)}
+                ) : (() => {
+                  const isIsoDateStr = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?Z)?$/.test(v.trim());
+                  const fmtDateOrDateTime = (v) => {
+                    if (!v) return '—';
+                    const s = String(v).trim();
+                    const d = new Date(s);
+                    if (Number.isNaN(d.getTime())) return s;
+                    if (/^\d{4}-\d{2}-\d{2}$/.test(s) || s.endsWith('T00:00:00.000Z') || s.endsWith('T00:00:00Z')) {
+                      return d.toLocaleDateString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                        timeZone: 'Asia/Kolkata',
+                      });
+                    }
+                    return d.toLocaleString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: true,
+                      timeZone: 'Asia/Kolkata',
+                    });
+                  };
+                  const formatFieldLabel = (k) =>
+                    k
+                      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+                      .replace(/_/g, ' ')
+                      .replace(/\bId\b/g, 'ID')
+                      .trim();
+
+                  const entries = Object.entries(snap).filter(([, val]) => val !== null && val !== undefined && val !== '');
+                  const followUpsEntry = entries.find(([key]) => key.toLowerCase() === 'followups');
+                  const otherEntries = entries.filter(([key]) => key.toLowerCase() !== 'followups');
+                  const followUpsList = Array.isArray(followUpsEntry?.[1]) ? followUpsEntry[1] : [];
+
+                  return (
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {otherEntries.map(([key, val]) => (
+                          <div key={key} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                            <div className="text-[10px] font-bold uppercase text-slate-500">{formatFieldLabel(key)}</div>
+                            <div className="text-slate-900 mt-0.5 break-words font-medium">
+                              {isIsoDateStr(val)
+                                ? fmtDateOrDateTime(val)
+                                : typeof val === 'object'
+                                ? JSON.stringify(val, null, 2)
+                                : String(val)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {followUpsList.length > 0 && (
+                        <div>
+                          <h4 className="font-bold text-slate-800 uppercase text-[11px] mb-2">
+                            Follow-Ups ({followUpsList.length})
+                          </h4>
+                          <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
+                            {followUpsList.map((fu, idx) => (
+                              <div key={fu.id || idx} className="p-3 space-y-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="font-bold text-slate-900">
+                                      {fu.date ? fmtDateOrDateTime(fu.date) : '—'}
+                                    </span>
+                                    {fu.status && (
+                                      <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${
+                                        String(fu.status).toUpperCase() === 'HOT'
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : String(fu.status).toUpperCase() === 'WARM'
+                                          ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                          : String(fu.status).toUpperCase() === 'LOST'
+                                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                                      }`}>
+                                        {fu.status}
+                                      </span>
+                                    )}
+                                    {fu.expectedDateOfCloser && (
+                                      <span className="text-[11px] text-slate-600">
+                                        EDC: <strong>{fmtDateOrDateTime(fu.expectedDateOfCloser)}</strong>
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {fu.addedByName ? `By ${fu.addedByName}` : ''}
+                                    {fu.addedAt ? ` • ${fmtDateOrDateTime(fu.addedAt)}` : ''}
+                                  </div>
+                                </div>
+                                {fu.remarks && (
+                                  <div className="text-slate-700 bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-100">
+                                    {fu.remarks}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
                           </div>
                         </div>
-                      ))}
-                  </div>
-                )}
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>

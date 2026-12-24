@@ -1,0 +1,1011 @@
+import React, { useState } from 'react';
+import {
+  TrendingUp,
+  CreditCard,
+  Scale,
+  Cog,
+  Send,
+  Building2,
+  Briefcase,
+  UserPlus,
+  CheckCircle2,
+  Clock,
+  IndianRupee,
+  ArrowRight,
+  Trophy,
+  AlertCircle,
+  ClipboardList,
+  Trash2,
+} from 'lucide-react';
+
+function fmtInr(n) {
+  return `₹${Math.round(Number(n || 0)).toLocaleString('en-IN')}`;
+}
+
+function fmtShort(v) {
+  const n = Math.abs(Number(v || 0));
+  if (n >= 10000000) return `${(n / 10000000).toFixed(1)}Cr`;
+  if (n >= 100000) return `${(n / 100000).toFixed(1)}L`;
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return `${Math.round(n)}`;
+}
+
+function RadialGauge({ percent = 0, topText = '', subText = '', statusLabel = '', statusColor = '#10b981' }) {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const r = 46;
+  const c = 2 * Math.PI * r;
+  const dash = (clamped / 100) * c;
+
+  return (
+    <div className="flex flex-col items-center justify-center py-2">
+      <div className="relative w-36 h-36">
+        <svg viewBox="0 0 120 120" className="w-full h-full -rotate-90">
+          <circle cx="60" cy="60" r={r} fill="none" stroke="#e2e8f0" strokeWidth="13" />
+          <circle
+            cx="60"
+            cy="60"
+            r={r}
+            fill="none"
+            stroke={statusColor}
+            strokeWidth="13"
+            strokeDasharray={`${dash} ${c - dash}`}
+            strokeLinecap="round"
+          />
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <span className="text-2xl font-extrabold text-slate-900 font-mono leading-none">{percent}%</span>
+          <span className="text-[10px] font-semibold text-slate-500 mt-1">Collected</span>
+        </div>
+      </div>
+      {topText && (
+        <div className="text-sm font-bold text-slate-800 font-mono mt-2 tabular-nums text-center">
+          {topText}
+        </div>
+      )}
+      {subText && <div className="text-xs text-slate-500 mt-0.5 text-center">{subText}</div>}
+      {statusLabel && (
+        <span
+          className="mt-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border"
+          style={{
+            backgroundColor: `${statusColor}15`,
+            color: statusColor,
+            borderColor: `${statusColor}40`,
+          }}
+        >
+          <CheckCircle2 className="w-3 h-3" /> {statusLabel}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function WeeklyCollectionChart({ allDeals = [] }) {
+  const [hoveredIdx, setHoveredIdx] = useState(null);
+
+  // Compute Week 1–4 of the current IST month from verified non-Pre-CRM payments
+  const istOffsetMs = 5.5 * 60 * 60 * 1000;
+  const nowIst = new Date(Date.now() + istOffsetMs).toISOString();
+  const currentMonth = nowIst.slice(0, 7);
+  const toIstDate = (d) => (d ? new Date(new Date(d).getTime() + istOffsetMs).toISOString().slice(0, 10) : '');
+  const toWeekIdx = (d) => {
+    const s = toIstDate(d);
+    if (!s || s.slice(0, 7) !== currentMonth) return -1;
+    const day = Number(s.slice(8, 10)) || 1;
+    return Math.min(3, Math.floor((day - 1) / 7));
+  };
+
+  const weeks = [
+    { label: 'Week 1', collected: 0, payments: 0, deals: 0 },
+    { label: 'Week 2', collected: 0, payments: 0, deals: 0 },
+    { label: 'Week 3', collected: 0, payments: 0, deals: 0 },
+    { label: 'Week 4', collected: 0, payments: 0, deals: 0 },
+  ];
+
+  allDeals.forEach((d) => {
+    const dIdx = toWeekIdx(d.createdAt);
+    if (dIdx >= 0) weeks[dIdx].deals += 1;
+
+    if (Array.isArray(d.payments) && d.payments.length > 0) {
+      d.payments
+        .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+        .forEach((p) => {
+          const pIdx = toWeekIdx(p.verifiedAt || p.paymentDate || p.createdAt || d.createdAt);
+          if (pIdx >= 0) {
+            weeks[pIdx].collected += Number(p.amount || 0);
+            weeks[pIdx].payments += 1;
+          }
+        });
+    } else if (d.isAccountsVerified && dIdx >= 0) {
+      weeks[dIdx].collected += Number(d.amountReceived || 0);
+      weeks[dIdx].payments += 1;
+    }
+  });
+
+  const maxCol = Math.max(1000, ...weeks.map((w) => w.collected));
+  const maxDeals = Math.max(4, ...weeks.map((w) => w.deals));
+  const xPositions = [58, 128, 198, 268];
+  const chartBottom = 114;
+  const chartTop = 26;
+  const chartH = chartBottom - chartTop;
+  const dealPts = weeks.map((w, i) => `${xPositions[i]},${chartBottom - (w.deals / maxDeals) * chartH}`).join(' ');
+  const hoveredWeek = hoveredIdx !== null ? weeks[hoveredIdx] : null;
+  const totalMonthCollected = weeks.reduce((s, w) => s + w.collected, 0);
+
+  return (
+    <div className="space-y-2 relative">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="text-slate-500 font-medium">
+          This Month: <strong className="font-mono text-slate-900">{fmtInr(totalMonthCollected)}</strong>
+        </span>
+        <div className="flex items-center gap-3 font-medium text-slate-600">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: '#2563eb' }} />
+            Collected (₹)
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: '#10b981' }} />
+            Deals
+          </span>
+        </div>
+      </div>
+
+      {hoveredWeek && (
+        <div
+          className="absolute z-20 top-7 pointer-events-none bg-slate-900 text-white rounded-xl px-3 py-2 shadow-lg border border-slate-700 text-[11px] min-w-[160px]"
+          style={{
+            left: hoveredIdx <= 1 ? `${Math.min(55, hoveredIdx * 24 + 14)}%` : undefined,
+            right: hoveredIdx >= 2 ? `${Math.max(2, (3 - hoveredIdx) * 20 + 4)}%` : undefined,
+          }}
+        >
+          <div className="font-bold text-slate-100 border-b border-slate-700 pb-1 mb-1">{hoveredWeek.label}</div>
+          <div className="space-y-0.5 font-mono">
+            <div className="flex justify-between gap-3">
+              <span className="font-sans text-slate-300">Collected</span>
+              <span className="font-bold text-white">{fmtInr(hoveredWeek.collected)}</span>
+            </div>
+            <div className="flex justify-between gap-3">
+              <span className="font-sans text-slate-300">Tranches</span>
+              <span className="font-bold text-blue-300">{hoveredWeek.payments}</span>
+            </div>
+            <div className="flex justify-between gap-3">
+              <span className="font-sans text-slate-300">New Deals</span>
+              <span className="font-bold text-emerald-300">{hoveredWeek.deals}</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <svg
+        viewBox="0 0 310 138"
+        className="w-full h-48 select-none"
+        onMouseLeave={() => setHoveredIdx(null)}
+      >
+        {[0, 0.5, 1].map((t) => {
+          const y = chartBottom - t * chartH;
+          return (
+            <g key={t}>
+              <line x1="36" y1={y} x2="298" y2={y} stroke="#e2e8f0" strokeDasharray="3 3" strokeWidth="1" />
+              <text x="32" y={y + 3} textAnchor="end" fontSize="9" fill="#94a3b8" className="font-mono">
+                {t === 0 ? '0' : `₹${fmtShort(Math.round(maxCol * t))}`}
+              </text>
+            </g>
+          );
+        })}
+
+        {hoveredIdx !== null && (
+          <rect x={xPositions[hoveredIdx] - 28} y={chartTop - 16} width="56" height={chartBottom - chartTop + 18} rx="8" fill="#eff6ff" />
+        )}
+
+        {weeks.map((w, i) => {
+          const h = w.collected > 0 ? Math.max(6, (w.collected / maxCol) * chartH) : 2;
+          const y = chartBottom - h;
+          const isHov = hoveredIdx === i;
+          return (
+            <g key={w.label}>
+              <rect
+                x={xPositions[i] - 16}
+                y={y}
+                width="32"
+                height={h}
+                rx="6"
+                fill={isHov ? '#1d4ed8' : '#3b82f6'}
+              />
+              <text
+                x={xPositions[i]}
+                y={Math.max(12, y - 5)}
+                textAnchor="middle"
+                fontSize="8.5"
+                fill={isHov ? '#1d4ed8' : '#475569'}
+                fontWeight="700"
+                className="font-mono"
+              >
+                {w.collected > 0 ? `₹${fmtShort(w.collected)}` : '₹0'}
+              </text>
+              <text
+                x={xPositions[i]}
+                y="130"
+                textAnchor="middle"
+                fontSize="10"
+                fill={isHov ? '#0f172a' : '#64748b'}
+                fontWeight={isHov ? '700' : '600'}
+              >
+                {w.label}
+              </text>
+            </g>
+          );
+        })}
+
+        <polyline fill="none" stroke="#10b981" strokeWidth="2" points={dealPts} />
+        {weeks.map((w, i) => (
+          <circle
+            key={`pt-${w.label}`}
+            cx={xPositions[i]}
+            cy={chartBottom - (w.deals / maxDeals) * chartH}
+            r={hoveredIdx === i ? '4.5' : '3.5'}
+            fill="#ffffff"
+            stroke="#10b981"
+            strokeWidth="2"
+          />
+        ))}
+
+        {weeks.map((w, i) => (
+          <rect
+            key={`hit-${w.label}`}
+            x={xPositions[i] - 32}
+            y="0"
+            width="64"
+            height="138"
+            fill="transparent"
+            className="cursor-pointer"
+            onMouseEnter={() => setHoveredIdx(i)}
+          />
+        ))}
+      </svg>
+    </div>
+  );
+}
+
+function LmsDonutChart({ analytics }) {
+  const [hoveredLabel, setHoveredLabel] = useState(null);
+  const bdmList = Array.isArray(analytics?.allBdmPerformance) ? analytics.allBdmPerformance : [];
+  const sumBdm = (key) => bdmList.reduce((s, m) => s + Number(m[key] || 0), 0);
+
+  const hot = Number(analytics?.byClientStatus?.Hot || 0) || sumBdm('hotCount');
+  const warm = Number(analytics?.byClientStatus?.Warm || 0) || sumBdm('warmCount');
+  const lost =
+    Number(analytics?.byClientStatus?.Lost || 0) ||
+    Number(analytics?.byStage?.CLOSED_LOST || 0) ||
+    sumBdm('lostCount');
+  const won =
+    Number(analytics?.byStage?.CLOSED_WON || 0) ||
+    Number(analytics?.byClientStatus?.Closed || 0) ||
+    sumBdm('closedCount');
+  const pendingFu =
+    Number(analytics?.pendingFollowupsCount || 0) ||
+    sumBdm('pendingFollowupsCount');
+  const totalLeads =
+    Number(analytics?.thisMonthCount ?? analytics?.totalLeads ?? 0) ||
+    hot + warm + lost + won;
+
+  const segments = [
+    { label: 'Hot', count: hot, color: '#10b981' },
+    { label: 'Warm', count: warm, color: '#f59e0b' },
+    { label: 'Pending F/U', count: pendingFu, color: '#ef4444' },
+    { label: 'Lost', count: lost, color: '#8b5cf6' },
+    { label: 'Won', count: won, color: '#3b82f6' },
+  ];
+  const chartTotal = segments.reduce((s, x) => s + x.count, 0);
+  const r = 46;
+  const c = 2 * Math.PI * r;
+  let offset = 0;
+
+  const activeSeg = hoveredLabel ? segments.find((s) => s.label === hoveredLabel) : null;
+  const activePct = activeSeg && chartTotal > 0 ? Math.round((activeSeg.count / chartTotal) * 100) : 0;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-col sm:flex-row items-center gap-5 py-1">
+        <div className="relative w-36 h-36 shrink-0">
+          <svg
+            viewBox="0 0 120 120"
+            className="w-full h-full -rotate-90 overflow-visible"
+            onMouseLeave={() => setHoveredLabel(null)}
+          >
+            <circle cx="60" cy="60" r={r} fill="none" stroke="#f1f5f9" strokeWidth="14" />
+            {chartTotal > 0 &&
+              segments.map((seg) => {
+                const dash = (seg.count / chartTotal) * c;
+                const cur = offset;
+                offset += dash;
+                if (seg.count <= 0) return null;
+                const isHov = hoveredLabel === seg.label;
+                return (
+                  <circle
+                    key={seg.label}
+                    cx="60"
+                    cy="60"
+                    r={r}
+                    fill="none"
+                    stroke={seg.color}
+                    strokeWidth={isHov ? '18' : '14'}
+                    strokeDasharray={`${dash} ${c - dash}`}
+                    strokeDashoffset={-cur}
+                    strokeLinecap="butt"
+                    opacity={hoveredLabel && !isHov ? 0.35 : 1}
+                    className="cursor-pointer transition-all duration-150"
+                    onMouseEnter={() => setHoveredLabel(seg.label)}
+                  />
+                );
+              })}
+          </svg>
+          <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-2">
+            {activeSeg ? (
+              <>
+                <span className="text-2xl font-extrabold font-mono leading-none" style={{ color: activeSeg.color }}>
+                  {activeSeg.count}
+                </span>
+                <span className="text-[11px] font-bold text-slate-800 mt-1">{activeSeg.label}</span>
+                <span className="text-[10px] font-semibold text-slate-400 font-mono">{activePct}%</span>
+              </>
+            ) : (
+              <>
+                <span className="text-2xl font-extrabold text-slate-900 font-mono leading-none">{totalLeads}</span>
+                <span className="text-[11px] font-semibold text-slate-500 mt-1">This Month</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex-1 w-full space-y-1.5 text-sm min-w-0">
+          {segments.map((seg) => {
+            const pct = chartTotal > 0 ? Math.round((seg.count / chartTotal) * 100) : 0;
+            const isHov = hoveredLabel === seg.label;
+            return (
+              <div
+                key={seg.label}
+                onMouseEnter={() => setHoveredLabel(seg.label)}
+                onMouseLeave={() => setHoveredLabel(null)}
+                className={`flex items-center justify-between gap-3 px-2 py-1 rounded-lg transition cursor-pointer ${
+                  isHov ? 'bg-slate-100' : 'hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-3 h-3 rounded-full shrink-0 inline-block" style={{ backgroundColor: seg.color }} />
+                  <span className={`truncate ${isHov ? 'font-bold text-slate-900' : 'font-medium text-slate-700'}`}>{seg.label}</span>
+                </div>
+                <div className="flex items-center gap-3 shrink-0 font-mono tabular-nums">
+                  <span className="text-slate-400 text-xs">{pct}%</span>
+                  <span className="font-bold w-8 text-right text-slate-900">{seg.count}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Funnel value mini strip */}
+      <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-center text-xs">
+        <div className="p-2 rounded-lg bg-slate-50">
+          <div className="text-[10px] font-bold uppercase text-slate-500">Active Funnel</div>
+          <div className="font-mono font-extrabold text-slate-900">₹{fmtShort(analytics?.activeFunnelValue || 0)}</div>
+        </div>
+        <div className="p-2 rounded-lg" style={{ backgroundColor: '#ecfdf5' }}>
+          <div className="text-[10px] font-bold uppercase" style={{ color: '#047857' }}>Hot Funnel</div>
+          <div className="font-mono font-extrabold" style={{ color: '#065f46' }}>₹{fmtShort(analytics?.hotFunnelValue || 0)}</div>
+        </div>
+        <div className="p-2 rounded-lg" style={{ backgroundColor: '#eff6ff' }}>
+          <div className="text-[10px] font-bold uppercase" style={{ color: '#1d4ed8' }}>Converted</div>
+          <div className="font-mono font-extrabold" style={{ color: '#1e3a8a' }}>₹{fmtShort(analytics?.convertedFunnelValue || 0)}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function AdminVisualDashboard({
+  summary = {},
+  allDeals = [],
+  bdmPerformance = [],
+  accountsPerformance = [],
+  legalPerformance = [],
+  opsPerformance = [],
+  unassignedOpsServices = [],
+  rmPerformance = [],
+  clients = [],
+  lmsCount = 0,
+  lmsAnalytics = null,
+  deletedCounts = { total: 0, deals: 0, leads: 0 },
+  onNavigateTab,
+  onOpenDossier,
+}) {
+  const [hoveredStage, setHoveredStage] = useState(null);
+
+  const totalRevenue = Number(summary.totalRevenue || 0);
+  const totalCollected = Number(summary.totalCollected || 0);
+  const totalPending = Number(summary.totalPending || Math.max(0, totalRevenue - totalCollected));
+  const collectionRate = totalRevenue > 0 ? Math.round((totalCollected / totalRevenue) * 100) : 0;
+
+  // Stage counts across all deals
+  const stageCounts = {
+    accounts: allDeals.filter((d) => ['STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'].includes(d.stage)).length,
+    legal: allDeals.filter((d) => ['STAGE_05_LEGAL_VERIFICATION', 'STAGE_05_LEGAL_REJECTED'].includes(d.stage)).length,
+    ops: allDeals.filter((d) => ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED'].includes(d.stage)).length,
+    rm: allDeals.filter((d) => ['STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER'].includes(d.stage)).length,
+    closed: allDeals.filter((d) => d.stage === 'CLOSED').length,
+    returned: allDeals.filter((d) => d.stage?.includes('REJECTED')).length,
+  };
+
+  const stageBars = [
+    { id: 'accounts', label: 'Accounts', count: stageCounts.accounts, color: '#f59e0b', tab: 'accounts' },
+    { id: 'legal', label: 'Legal', count: stageCounts.legal, color: '#6366f1', tab: 'legal' },
+    { id: 'ops', label: 'Ops', count: stageCounts.ops, color: '#3b82f6', tab: 'operations' },
+    { id: 'rm', label: 'RM', count: stageCounts.rm, color: '#0ea5e9', tab: 'rm' },
+    { id: 'closed', label: 'Closed', count: stageCounts.closed, color: '#10b981', tab: 'deals' },
+    { id: 'returned', label: 'Discrepancy', count: stageCounts.returned, color: '#ef4444', tab: 'deals' },
+  ];
+  const maxStageVal = Math.max(1, ...stageBars.map((s) => s.count));
+
+  // Top 6 BDMs by collected amount
+  const topBdms = [...bdmPerformance]
+    .sort((a, b) => Number(b.totalCollected || 0) - Number(a.totalCollected || 0))
+    .slice(0, 6);
+
+  // Ops aggregates
+  const opsTotals = opsPerformance.reduce(
+    (acc, op) => {
+      acc.completed += Number(op.completedServices || 0);
+      acc.inProgress += Number(op.inProgressServices || 0);
+      acc.pending += Number(op.pendingServices || 0);
+      acc.hold += Number(op.holdServices || 0);
+      acc.total += Number(op.totalServices || 0);
+      return acc;
+    },
+    { completed: 0, inProgress: 0, pending: 0, hold: 0, total: 0 }
+  );
+  const opsCountable = Math.max(0, opsTotals.total - opsTotals.hold);
+  const opsCompletionRate = opsCountable > 0 ? Math.round((opsTotals.completed / opsCountable) * 100) : 0;
+
+  // Accounts & Legal stats
+  const totalAccountsVerified = accountsPerformance.reduce((s, a) => s + Number(a.dealsVerifiedCount || a.verifiedDealsCount || a.verifiedCount || 0), 0);
+  const legalForwardedDeals = allDeals.filter((d) =>
+    ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED', 'STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER', 'CLOSED'].includes(d.stage)
+  );
+  const legalWithAgreement = legalForwardedDeals.filter((d) =>
+    Boolean(d.legalAgreementUrl) ||
+    (d.documents || []).some((doc) => doc.documentType === 'LEGAL_AGREEMENT' || doc.documentType === 'SERVICE_AGREEMENT')
+  ).length;
+  const legalWithoutAgreement = Math.max(0, legalForwardedDeals.length - legalWithAgreement);
+  const legalAgreePct = legalForwardedDeals.length > 0 ? Math.round((legalWithAgreement / legalForwardedDeals.length) * 100) : 0;
+
+  const recentDeals = allDeals.slice(0, 6);
+
+  return (
+    <div className="space-y-5">
+      {/* Row 1: 4 Executive KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div
+          onClick={() => onNavigateTab?.('deals')}
+          className="rounded-2xl border p-5 shadow-2xs cursor-pointer hover:shadow-xs transition space-y-2.5"
+          style={{ background: 'linear-gradient(135deg, #eff6ff 0%, #ffffff 70%)', borderColor: '#bfdbfe' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-xs shrink-0" style={{ backgroundColor: '#2563eb' }}>
+              <Briefcase className="w-5 h-5" />
+            </div>
+            <div className="text-right min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#1d4ed8' }}>Total Deal Value</div>
+              <div className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums truncate">{fmtInr(totalRevenue)}</div>
+            </div>
+          </div>
+          <div className="flex items-center justify-between text-xs font-medium" style={{ color: '#1d4ed8' }}>
+            <span><strong>{allDeals.length}</strong> total deals</span>
+            <span className="font-mono">Avg: ₹{fmtShort(allDeals.length > 0 ? totalRevenue / allDeals.length : 0)}</span>
+          </div>
+        </div>
+
+        <div
+          onClick={() => onNavigateTab?.('accounts')}
+          className="rounded-2xl border p-5 shadow-2xs cursor-pointer hover:shadow-xs transition space-y-2.5"
+          style={{ background: 'linear-gradient(135deg, #ecfdf5 0%, #ffffff 70%)', borderColor: '#a7f3d0' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-xs shrink-0" style={{ backgroundColor: '#059669' }}>
+              <IndianRupee className="w-5 h-5" />
+            </div>
+            <div className="text-right min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#047857' }}>Total Collected</div>
+              <div className="text-2xl font-extrabold font-mono tabular-nums truncate" style={{ color: '#064e3b' }}>{fmtInr(totalCollected)}</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ backgroundColor: '#d1fae5' }}>
+              <div className="h-full rounded-full" style={{ width: `${Math.min(100, collectionRate)}%`, backgroundColor: '#059669' }} />
+            </div>
+            <span className="text-xs font-bold font-mono" style={{ color: '#047857' }}>{collectionRate}%</span>
+          </div>
+        </div>
+
+        <div
+          onClick={() => onNavigateTab?.('deals')}
+          className="rounded-2xl border p-5 shadow-2xs cursor-pointer hover:shadow-xs transition space-y-2.5"
+          style={{ background: 'linear-gradient(135deg, #fffbeb 0%, #ffffff 70%)', borderColor: '#fde68a' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-xs shrink-0" style={{ backgroundColor: '#f59e0b' }}>
+              <Clock className="w-5 h-5" />
+            </div>
+            <div className="text-right min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#b45309' }}>Pending Balance</div>
+              <div className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums truncate">{fmtInr(totalPending)}</div>
+            </div>
+          </div>
+          <div className="flex items-center justify-between text-xs font-medium" style={{ color: '#92400e' }}>
+            <span>Uncollected: <strong>{Math.max(0, 100 - collectionRate)}%</strong></span>
+            <span>Discrepancy: <strong>{stageCounts.returned}</strong></span>
+          </div>
+        </div>
+
+        <div
+          onClick={() => onNavigateTab?.('lms')}
+          className="rounded-2xl border p-5 shadow-2xs cursor-pointer hover:shadow-xs transition space-y-2.5"
+          style={{ background: 'linear-gradient(135deg, #f5f3ff 0%, #ffffff 70%)', borderColor: '#ddd6fe' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-xs shrink-0" style={{ backgroundColor: '#7c3aed' }}>
+              <UserPlus className="w-5 h-5" />
+            </div>
+            <div className="text-right min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#6d28d9' }}>LMS Leads & Clients</div>
+              <div className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums">{lmsCount}</div>
+            </div>
+          </div>
+          <div className="flex items-center justify-between text-xs font-medium" style={{ color: '#6d28d9' }}>
+            <span>Clients: <strong>{clients.length}</strong></span>
+            <span>BDMs: <strong>{bdmPerformance.length}</strong></span>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 2: Week-wise Collection Graph & LMS Lead Funnel Donut */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col justify-between space-y-2">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Week-wise Collection Trend</h3>
+              <p className="text-xs text-slate-500">Verified collections (excl. Pre-CRM prior) • Hover for details</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.('accounts')}
+              className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer"
+            >
+              Accounts <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <WeeklyCollectionChart allDeals={allDeals} />
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col justify-between space-y-2">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">LMS Lead Status Overview</h3>
+              <p className="text-xs text-slate-500">Hot, Warm, Pending F/U, Lost & Won • Hover slice for details</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.('lms')}
+              className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer"
+            >
+              Open LMS <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <LmsDonutChart analytics={lmsAnalytics} />
+        </div>
+      </div>
+
+      {/* Row 2b: Pipeline Stage Bar Chart & Collection Radial Gauge */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col justify-between space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Deals Pipeline Breakdown</h3>
+              <p className="text-xs text-slate-500">Click any bar to jump to that department</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.('deals')}
+              className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer"
+            >
+              View Deals <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="flex items-end justify-between gap-3 h-48 pt-6 px-2">
+            {stageBars.map((bar) => {
+              const pct = Math.max(bar.count > 0 ? 12 : 4, Math.round((bar.count / maxStageVal) * 100));
+              const isHov = hoveredStage === bar.id;
+              return (
+                <div
+                  key={bar.id}
+                  onMouseEnter={() => setHoveredStage(bar.id)}
+                  onMouseLeave={() => setHoveredStage(null)}
+                  onClick={() => onNavigateTab?.(bar.tab)}
+                  className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end cursor-pointer"
+                >
+                  <span className="text-xs font-extrabold text-slate-800 font-mono">{bar.count}</span>
+                  <div className="w-full max-w-[44px] bg-slate-100 rounded-t-xl flex items-end overflow-hidden h-full">
+                    <div
+                      className="w-full rounded-t-xl transition-all duration-300"
+                      style={{
+                        height: `${pct}%`,
+                        backgroundColor: bar.color,
+                        opacity: hoveredStage && !isHov ? 0.45 : 1,
+                      }}
+                    />
+                  </div>
+                  <span className={`text-[11px] ${isHov ? 'font-bold text-slate-900' : 'font-semibold text-slate-500'}`}>
+                    {bar.label}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col justify-between">
+          <div className="flex items-center gap-2">
+            <Trophy className="w-4 h-4 text-amber-500" />
+            <h3 className="text-base font-bold text-slate-900">Overall Collection Rate</h3>
+          </div>
+          <RadialGauge
+            percent={collectionRate}
+            topText={`${fmtInr(totalCollected)} / ${fmtInr(totalRevenue)}`}
+            subText={`Pending: ${fmtInr(totalPending)}`}
+            statusLabel={collectionRate >= 80 ? 'Strong Collection' : collectionRate >= 50 ? 'On Track' : 'Needs Follow-up'}
+            statusColor={collectionRate >= 80 ? '#059669' : collectionRate >= 50 ? '#3b82f6' : '#f59e0b'}
+          />
+        </div>
+      </div>
+
+      {/* Row 3: BDM Team Leaderboard & Operations Health */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-emerald-600" />
+              <h3 className="text-base font-bold text-slate-900">Top BDM Performers</h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.('bdm')}
+              className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer"
+            >
+              BDM Team <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {topBdms.length === 0 ? (
+            <p className="text-xs text-slate-400 py-6 text-center">No BDM performance data yet.</p>
+          ) : (
+            <div className="space-y-3">
+              {topBdms.map((b, idx) => {
+                const target = Number(b.salesTarget || 1);
+                const collected = Number(b.totalCollected || 0);
+                const pct = Math.min(100, Math.round((collected / target) * 100));
+                const barColors = ['#059669', '#2563eb', '#7c3aed', '#0ea5e9', '#f59e0b', '#64748b'];
+                const lmsMatch = (lmsAnalytics?.allBdmPerformance || []).find(
+                  (m) => String(m.name || m.bdmName || '').replace(/\s*\([^)]*\)/g, '').toLowerCase().trim() === String(b.fullName || '').replace(/\s*\([^)]*\)/g, '').toLowerCase().trim()
+                );
+                return (
+                  <div key={b.id} className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-800 truncate">
+                        {idx + 1}. {b.fullName}
+                        {lmsMatch && (
+                          <span className="ml-2 text-[10px] font-normal text-slate-500 font-mono">
+                            ({lmsMatch.activeLeads ?? 0} leads • {lmsMatch.hotCount ?? 0} hot{lmsMatch.pendingFollowupsCount > 0 ? ` • ${lmsMatch.pendingFollowupsCount} overdue` : ''})
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono font-bold text-slate-900 shrink-0">
+                        {fmtInr(collected)}{' '}
+                        <span className="text-[11px] font-normal text-slate-400">/ ₹{fmtShort(target)} ({b.achievementPercent ?? pct}%)</span>
+                      </span>
+                    </div>
+                    <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-500"
+                        style={{ width: `${Math.max(collected > 0 ? 4 : 0, pct)}%`, backgroundColor: barColors[idx % barColors.length] }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Cog className="w-4 h-4 text-blue-600" />
+              <h3 className="text-base font-bold text-slate-900">Operations Health</h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.('operations')}
+              className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer"
+            >
+              Operations Desk <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center">
+            {[
+              { label: 'Completed', val: opsTotals.completed, color: '#059669', bg: '#ecfdf5' },
+              { label: 'Active', val: opsTotals.inProgress, color: '#2563eb', bg: '#eff6ff' },
+              { label: 'Pending', val: opsTotals.pending, color: '#d97706', bg: '#fffbeb' },
+              { label: 'Hold', val: opsTotals.hold, color: '#ea580c', bg: '#fff7ed' },
+              { label: 'Unassigned', val: unassignedOpsServices.length, color: '#dc2626', bg: '#fef2f2' },
+            ].map((item) => (
+              <div key={item.label} className="rounded-xl p-2.5 border border-slate-100" style={{ backgroundColor: item.bg }}>
+                <div className="text-lg font-extrabold font-mono" style={{ color: item.color }}>{item.val}</div>
+                <div className="text-[10px] font-bold uppercase text-slate-600 mt-0.5">{item.label}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-1.5 pt-1">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-600">Overall Completion Rate (excluding Hold)</span>
+              <span className="font-mono font-extrabold text-slate-900">{opsCompletionRate}%</span>
+            </div>
+            <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-500"
+                style={{ width: `${Math.min(100, opsCompletionRate)}%`, backgroundColor: '#2563eb' }}
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs text-slate-600">
+            <span className="inline-flex items-center gap-1.5">
+              <ClipboardList className="w-3.5 h-3.5 text-slate-400" />
+              Operations Team: <strong className="text-slate-900">{opsPerformance.length}</strong> members
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.('ops_manager')}
+              className="font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+            >
+              Manager Queue →
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 3b: Dedicated BDM Leads (LMS) Performance Table */}
+      {Array.isArray(lmsAnalytics?.allBdmPerformance) && lmsAnalytics.allBdmPerformance.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">BDM Performance — Leads (LMS)</h3>
+              <p className="text-xs text-slate-500">
+                Showing {lmsAnalytics.allBdmPerformance.length} BDMs • Active, Hot, Warm, Won, Lost, Overdue F/U & Funnel Value
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.('lms')}
+              className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              Open LMS <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="overflow-x-auto max-h-96 overflow-y-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-bold">
+                <tr>
+                  <th className="py-2.5 px-3">BDM</th>
+                  <th className="py-2.5 px-2 text-center">Total</th>
+                  <th className="py-2.5 px-2 text-center">Active</th>
+                  <th className="py-2.5 px-2 text-center">Hot</th>
+                  <th className="py-2.5 px-2 text-center">Warm</th>
+                  <th className="py-2.5 px-2 text-center">Won</th>
+                  <th className="py-2.5 px-2 text-center">Lost</th>
+                  <th className="py-2.5 px-2 text-center">Overdue F/U</th>
+                  <th className="py-2.5 px-3 text-right">Funnel Value</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {lmsAnalytics.allBdmPerformance.map((m) => (
+                  <tr key={m.name} className="hover:bg-slate-50 transition">
+                    <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                      <span>{m.name}</span>
+                      {m.isLeader && (
+                        <span className="ml-1.5 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                          Leader
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-900">{m.totalLeads ?? 0}</td>
+                    <td className="py-2.5 px-2 text-center font-mono text-slate-700">{m.activeLeads ?? 0}</td>
+                    <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#059669' }}>{m.hotCount ?? 0}</td>
+                    <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#d97706' }}>{m.warmCount ?? 0}</td>
+                    <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#2563eb' }}>{m.closedCount ?? 0}</td>
+                    <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#7c3aed' }}>{m.lostCount ?? 0}</td>
+                    <td className="py-2.5 px-2 text-center font-mono font-bold">
+                      <span style={{ color: (m.pendingFollowupsCount || 0) > 0 ? '#dc2626' : '#94a3b8' }}>
+                        {m.pendingFollowupsCount ?? 0}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
+                      {fmtInr(m.totalFunnel || 0)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Row 4: Accounts, Legal, RM/Clients & Deleted Records Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {/* Accounts */}
+        <div
+          onClick={() => onNavigateTab?.('accounts')}
+          className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-amber-300 transition"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <CreditCard className="w-4 h-4 text-amber-600" />
+              <h3 className="text-sm font-bold text-slate-900">Accounts Desk</h3>
+            </div>
+            <ArrowRight className="w-4 h-4 text-slate-400" />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/70">
+              <div className="text-[10px] font-bold uppercase text-amber-700">Pending Queue</div>
+              <div className="text-xl font-extrabold font-mono text-amber-900 mt-0.5">{stageCounts.accounts}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+              <div className="text-[10px] font-bold uppercase text-emerald-700">Verified Deals</div>
+              <div className="text-xl font-extrabold font-mono text-emerald-900 mt-0.5">{totalAccountsVerified}</div>
+            </div>
+          </div>
+          <div className="text-xs text-slate-500">
+            Accounts Staff: <strong className="text-slate-800">{accountsPerformance.length}</strong>
+          </div>
+        </div>
+
+        {/* Legal */}
+        <div
+          onClick={() => onNavigateTab?.('legal')}
+          className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-indigo-300 transition"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Scale className="w-4 h-4 text-indigo-600" />
+              <h3 className="text-sm font-bold text-slate-900">Legal Scrutiny</h3>
+            </div>
+            <ArrowRight className="w-4 h-4 text-slate-400" />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/70">
+              <div className="text-[10px] font-bold uppercase text-indigo-700">Pending</div>
+              <div className="text-xl font-extrabold font-mono text-indigo-900 mt-0.5">{stageCounts.legal}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="text-[10px] font-bold uppercase text-slate-600">Forwarded</div>
+              <div className="text-xl font-extrabold font-mono text-slate-900 mt-0.5">{legalForwardedDeals.length}</div>
+            </div>
+          </div>
+          <div className="space-y-1 text-[11px]">
+            <div className="flex justify-between text-slate-600">
+              <span>With Agreement: <strong className="text-emerald-700">{legalWithAgreement}</strong></span>
+              <span>Without: <strong className="text-amber-700">{legalWithoutAgreement}</strong></span>
+            </div>
+            <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+              <div className="h-full rounded-full" style={{ width: `${legalAgreePct}%`, backgroundColor: '#10b981' }} />
+            </div>
+          </div>
+        </div>
+
+        {/* RM & Clients */}
+        <div
+          onClick={() => onNavigateTab?.('rm')}
+          className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-sky-300 transition"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Send className="w-4 h-4 text-sky-600" />
+              <h3 className="text-sm font-bold text-slate-900">RM, Renewals & Clients</h3>
+            </div>
+            <ArrowRight className="w-4 h-4 text-slate-400" />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200/70">
+              <div className="text-[10px] font-bold uppercase text-sky-700">RM Handover</div>
+              <div className="text-xl font-extrabold font-mono text-sky-900 mt-0.5">{stageCounts.rm}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+              <div className="text-[10px] font-bold uppercase text-emerald-700">Closed Deals</div>
+              <div className="text-xl font-extrabold font-mono text-emerald-900 mt-0.5">{stageCounts.closed}</div>
+            </div>
+          </div>
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span className="inline-flex items-center gap-1">
+              <Building2 className="w-3.5 h-3.5 text-slate-400" />
+              Total Clients: <strong className="text-slate-800">{clients.length}</strong>
+            </span>
+            <span>RM Staff: <strong className="text-slate-800">{rmPerformance.length}</strong></span>
+          </div>
+        </div>
+
+        {/* Deleted Records */}
+        <div
+          onClick={() => onNavigateTab?.('deleted')}
+          className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-rose-300 transition"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-600" />
+              <h3 className="text-sm font-bold text-slate-900">Deleted Records</h3>
+            </div>
+            <ArrowRight className="w-4 h-4 text-slate-400" />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-200/70">
+              <div className="text-[10px] font-bold uppercase text-rose-700">Deleted Deals</div>
+              <div className="text-xl font-extrabold font-mono text-rose-900 mt-0.5">{deletedCounts?.deals ?? 0}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/70">
+              <div className="text-[10px] font-bold uppercase text-amber-700">Deleted Leads</div>
+              <div className="text-xl font-extrabold font-mono text-amber-900 mt-0.5">{deletedCounts?.leads ?? 0}</div>
+            </div>
+          </div>
+          <div className="text-xs text-slate-500">
+            Total Archived: <strong className="text-slate-800">{deletedCounts?.total ?? 0}</strong>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 5: Recent Deals */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-bold text-slate-900">Recent Deals</h3>
+          <button
+            type="button"
+            onClick={() => onNavigateTab?.('deals')}
+            className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer"
+          >
+            Open Deals Monitor <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        {recentDeals.length === 0 ? (
+          <div className="flex items-center gap-2 text-xs text-slate-400 py-4">
+            <AlertCircle className="w-4 h-4" /> No deals found.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {recentDeals.map((d) => (
+              <div
+                key={d.id}
+                onClick={() => onOpenDossier?.(d.id)}
+                className="p-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 hover:border-slate-300 cursor-pointer transition text-xs space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-[11px] text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">{d.dealCode}</span>
+                  <span className="font-mono font-extrabold text-emerald-700">{fmtInr(d.totalAmount)}</span>
+                </div>
+                <div className="font-bold text-slate-900 truncate">{d.client?.companyName || 'N/A'}</div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  BDM: {d.bdm?.fullName || 'N/A'}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
