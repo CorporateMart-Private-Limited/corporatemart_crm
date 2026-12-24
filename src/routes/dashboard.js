@@ -1256,7 +1256,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           select: { id: true, stage: true, isAccountsVerified: true, accountsVerifiedAt: true, accountsVerifiedById: true },
         }),
         prisma.payment.findMany({
-          where: { status: 'VERIFIED' },
+          where: { status: 'VERIFIED', trancheNumber: { not: 0 } },
           select: { id: true, amount: true, verifiedAt: true, verifiedById: true },
         }),
         prisma.dealService.findMany({
