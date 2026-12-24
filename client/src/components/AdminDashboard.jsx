@@ -524,6 +524,8 @@ export default function AdminDashboard({
   });
   const [memberSaving, setMemberSaving] = useState(false);
   const [memberError, setMemberError] = useState(null);
+  const [showMemberPassword, setShowMemberPassword] = useState(false);
+  const [bdmSearch, setBdmSearch] = useState('');
 
   // Delete employee confirmation state
   const [deletingMember, setDeletingMember] = useState(null);
@@ -804,6 +806,7 @@ export default function AdminDashboard({
       memberIds: [],
     });
     setMemberError(null);
+    setShowMemberPassword(false);
     setMemberModalOpen(true);
   };
 
@@ -838,6 +841,7 @@ export default function AdminDashboard({
       memberIds: currentTeamIds,
     });
     setMemberError(null);
+    setShowMemberPassword(false);
     setMemberModalOpen(true);
   };
 
@@ -2114,14 +2118,42 @@ export default function AdminDashboard({
       )}
 
       {/* -------------------- TAB 2: BDM TEAM PERFORMANCE -------------------- */}
-      {activeSubTab === 'bdm' && (
+      {activeSubTab === 'bdm' && (() => {
+        const bdmQ = bdmSearch.trim().toLowerCase();
+        const filteredBdmPerformance = bdmQ
+          ? bdmPerformance.filter((b) =>
+              [b.fullName, b.email, b.workEmail, b.phone, b.leaderName]
+                .some((f) => String(f || '').toLowerCase().includes(bdmQ))
+            )
+          : bdmPerformance;
+        return (
         <div className="space-y-4">
-          <div className="flex items-center justify-between bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
             <div>
               <h2 className="text-sm font-bold text-slate-900">BDM Sales Team Scorecard</h2>
               <p className="text-xs text-slate-500">Track target achievements, revenue generated, collection rates and edit sales targets</p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[210px] flex-1 sm:flex-none">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={bdmSearch}
+                  onChange={(e) => setBdmSearch(e.target.value)}
+                  placeholder="Search BDM name, email, phone..."
+                  className="w-full pl-8 pr-7 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-indigo-500 transition"
+                />
+                {bdmSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setBdmSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
               <button
                 onClick={handleOpenAddMember}
                 className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow-sm"
@@ -2139,8 +2171,13 @@ export default function AdminDashboard({
             </div>
           </div>
 
+          {filteredBdmPerformance.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
+              No BDM members match <strong>"{bdmSearch}"</strong>.
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {bdmPerformance.map((bdm) => {
+            {filteredBdmPerformance.map((bdm) => {
               const isEditing = editingTargetUserId === bdm.id;
               const isGoalMet = bdm.achievementPercent >= 100;
               const isLeader = isBdmLeader(bdm, bdmPerformance);
@@ -2358,8 +2395,10 @@ export default function AdminDashboard({
               );
             })}
           </div>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       {/* -------------------- TAB 3: ACCOUNTS DESK MONITOR -------------------- */}
       {activeSubTab === 'accounts' && (
@@ -3501,13 +3540,33 @@ export default function AdminDashboard({
                 <label className="text-slate-700 font-semibold block mb-1">
                   Password {editingMember ? '(Leave blank to keep current)' : '*'}
                 </label>
-                <input
-                  type="password"
-                  required={!editingMember}
-                  value={memberFormData.password}
-                  onChange={(e) => setMemberFormData({ ...memberFormData, password: e.target.value })}
-                  className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-slate-900 focus:outline-none focus:border-indigo-600 font-medium"
-                />
+                <div className="relative">
+                  <input
+                    type={showMemberPassword ? 'text' : 'password'}
+                    required={!editingMember}
+                    value={memberFormData.password}
+                    onChange={(e) => setMemberFormData({ ...memberFormData, password: e.target.value })}
+                    className="w-full bg-white border border-slate-300 rounded-lg p-2.5 pr-16 text-slate-900 focus:outline-none focus:border-indigo-600 font-medium"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowMemberPassword((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-indigo-600 cursor-pointer"
+                    tabIndex={-1}
+                  >
+                    {showMemberPassword ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>Hide</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Show</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               {editingMember?.role !== 'OPERATIONS' && (
