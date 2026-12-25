@@ -20,6 +20,7 @@ import {
   Crown,
 } from 'lucide-react';
 import api from '../lib/api';
+import OpsManagerVisualDashboard from './OpsManagerVisualDashboard';
 
 function LeadDonutChart({ hot = 0, warm = 0, lost = 0, converted = 0, pendingFollowups = 0 }) {
   const [hoveredLabel, setHoveredLabel] = useState(null);
@@ -1029,81 +1030,11 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
 
       {/* 4. OPERATIONS MANAGER SECTOR DASHBOARD */}
       {data.role === 'OPERATIONS' && data.isOpsManager && data.summary && (
-        <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <KpiCard
-              label="Total Active Services"
-              value={data.summary.totalServices}
-              sub={`Unassigned Queue: ${data.summary.unassignedCount}`}
-              icon={Cog}
-              tone="indigo"
-              onClick={() => onNavigateTab?.('operations')}
-            />
-            <KpiCard
-              label="In Progress / Pending"
-              value={data.summary.inProgressCount + data.summary.pendingCount}
-              sub={`Pending: ${data.summary.pendingCount} • In Progress: ${data.summary.inProgressCount}`}
-              icon={Clock}
-              tone="amber"
-            />
-            <KpiCard
-              label="Completed Services"
-              value={data.summary.completedCount}
-              sub={`This month: ${data.summary.monthCompletedCount} • Today: ${data.summary.todayCompletedCount}`}
-              icon={CheckCircle2}
-              tone="emerald"
-            />
-            <KpiCard
-              label="Overdue / Due Today"
-              value={data.summary.overdueCount}
-              sub={`Due today: ${data.summary.dueTodayCount} • Returned to Legal: ${data.summary.returnedToLegalCount}`}
-              icon={AlertTriangle}
-              tone={data.summary.overdueCount > 0 ? 'rose' : 'slate'}
-            />
-          </div>
-
-          {Array.isArray(data.specialistBreakdown) && data.specialistBreakdown.length > 0 && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900">Specialist Workload & Completion</h3>
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab?.('operations')}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 hover:text-indigo-900 cursor-pointer"
-                >
-                  <span>Manage Allocation</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] font-bold">
-                    <tr>
-                      <th className="py-2 px-3">Specialist</th>
-                      <th className="py-2 px-3 text-right">Total</th>
-                      <th className="py-2 px-3 text-right">Pending</th>
-                      <th className="py-2 px-3 text-right">In Progress</th>
-                      <th className="py-2 px-3 text-right">Completed</th>
-                      <th className="py-2 px-3 text-right">Overdue</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {data.specialistBreakdown.map((sp) => (
-                      <tr key={sp.name} className="hover:bg-slate-50/70">
-                        <td className="py-2 px-3 font-semibold text-slate-900">{sp.name}</td>
-                        <td className="py-2 px-3 text-right font-mono">{sp.total}</td>
-                        <td className="py-2 px-3 text-right font-mono text-amber-700">{sp.pending}</td>
-                        <td className="py-2 px-3 text-right font-mono text-blue-700">{sp.inProgress}</td>
-                        <td className="py-2 px-3 text-right font-mono font-bold text-emerald-700">{sp.completed}</td>
-                        <td className="py-2 px-3 text-right font-mono text-rose-700">{sp.overdue}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </>
+        <OpsManagerVisualDashboard
+          data={data}
+          onNavigateTab={onNavigateTab}
+          onOpenDossier={onOpenDossier}
+        />
       )}
 
       {/* 5. OPERATIONS MEMBER SECTOR DASHBOARD */}

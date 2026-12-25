@@ -1347,7 +1347,14 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           prisma.dealService.findMany({
             include: {
               assignedOpsUser: { select: { id: true, fullName: true } },
-              deal: { select: { stage: true } },
+              deal: {
+                select: {
+                  id: true,
+                  dealCode: true,
+                  stage: true,
+                  client: { select: { companyName: true } },
+                },
+              },
             },
           }),
           prisma.auditLog.count({ where: { action: 'OPS_RETURNED_TO_LEGAL' } }),
@@ -1357,48 +1364,139 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED', 'STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER', 'CLOSED'].includes(s.deal?.stage)
         );
 
-        const unassignedCount = opsActiveServices.filter((s) => !s.assignedOpsUserId && s.status !== 'COMPLETED').length;
+        const unassignedCount = opsActiveServices.filter((s) => !s.assignedOpsUserId && s.status !== 'COMPLETED' && s.status !== 'HOLD').length;
         const completed = opsActiveServices.filter((s) => s.status === 'COMPLETED');
+        const hold = opsActiveServices.filter((s) => s.status === 'HOLD');
         const pending = opsActiveServices.filter((s) => s.status === 'PENDING' || s.status === 'ASSIGNED');
-        const inProgress = opsActiveServices.filter((s) => !['PENDING', 'ASSIGNED', 'COMPLETED'].includes(s.status));
+        const inProgress = opsActiveServices.filter((s) => !['PENDING', 'ASSIGNED', 'COMPLETED', 'HOLD'].includes(s.status));
         const overdue = opsActiveServices.filter(
-          (s) => s.status !== 'COMPLETED' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) < todayIst
+          (s) => s.status !== 'COMPLETED' && s.status !== 'HOLD' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) < todayIst
         );
         const dueToday = opsActiveServices.filter(
-          (s) => s.status !== 'COMPLETED' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) === todayIst
+          (s) => s.status !== 'COMPLETED' && s.status !== 'HOLD' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) === todayIst
         );
 
+        const countableTotal = Math.max(0, opsActiveServices.length - hold.length);
+        const completionRate = countableTotal > 0 ? Math.round((completed.length / countableTotal) * 100) : 0;
+        const uniqueDealsCount = new Set(opsActiveServices.map((s) => s.deal?.id || s.dealId).filter(Boolean)).size;
+
+        // Week 1–4 of current IST month throughput
+        const toWeekIdx = (d) => {
+          const s = toIstDate(d);
+          if (!s || s.slice(0, 7) !== monthIst) return -1;
+          const day = Number(s.slice(8, 10)) || 1;
+          return Math.min(3, Math.floor((day - 1) / 7));
+        };
+        const weeklyTrend = [
+          { label: 'Week 1', assigned: 0, completed: 0 },
+          { label: 'Week 2', assigned: 0, completed: 0 },
+          { label: 'Week 3', assigned: 0, completed: 0 },
+          { label: 'Week 4', assigned: 0, completed: 0 },
+        ];
+        opsActiveServices.forEach((s) => {
+          const aIdx = toWeekIdx(s.createdAt);
+          if (aIdx >= 0) weeklyTrend[aIdx].assigned += 1;
+          if (s.status === 'COMPLETED') {
+            const cIdx = toWeekIdx(s.completedAt || s.updatedAt);
+            if (cIdx >= 0) weeklyTrend[cIdx].completed += 1;
+          }
+        });
+
         const specialistMap = {};
+        const topServiceMap = {};
         opsActiveServices.forEach((s) => {
           const name = s.assignedOpsUser?.fullName || 'Unassigned';
           if (!specialistMap[name]) {
-            specialistMap[name] = { name, total: 0, pending: 0, inProgress: 0, completed: 0, overdue: 0 };
+            specialistMap[name] = { name, total: 0, pending: 0, inProgress: 0, completed: 0, hold: 0, overdue: 0 };
           }
           specialistMap[name].total++;
           if (s.status === 'COMPLETED') specialistMap[name].completed++;
+          else if (s.status === 'HOLD') specialistMap[name].hold++;
           else if (s.status === 'PENDING' || s.status === 'ASSIGNED') specialistMap[name].pending++;
           else specialistMap[name].inProgress++;
-          if (s.status !== 'COMPLETED' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) < todayIst) {
+          if (s.status !== 'COMPLETED' && s.status !== 'HOLD' && s.targetCompletionDate && toIstDate(s.targetCompletionDate) < todayIst) {
             specialistMap[name].overdue++;
           }
+
+          const svcName = (s.serviceName || 'Other Service').trim();
+          if (!topServiceMap[svcName]) {
+            topServiceMap[svcName] = { name: svcName, total: 0, completed: 0, pending: 0, inProgress: 0, hold: 0 };
+          }
+          topServiceMap[svcName].total++;
+          if (s.status === 'COMPLETED') topServiceMap[svcName].completed++;
+          else if (s.status === 'HOLD') topServiceMap[svcName].hold++;
+          else if (s.status === 'PENDING' || s.status === 'ASSIGNED') topServiceMap[svcName].pending++;
+          else topServiceMap[svcName].inProgress++;
         });
+
+        const specialistBreakdown = Object.values(specialistMap)
+          .map((sp) => {
+            const countable = Math.max(0, sp.total - sp.hold);
+            return {
+              ...sp,
+              completionRate: countable > 0 ? Math.round((sp.completed / countable) * 100) : 0,
+            };
+          })
+          .sort((a, b) => b.total - a.total);
+
+        const topServices = Object.values(topServiceMap)
+          .sort((a, b) => b.total - a.total)
+          .slice(0, 6);
+
+        const urgentServices = [
+          ...overdue.map((s) => ({ ...s, _priority: 1, _isOverdue: true, _isDueToday: false })),
+          ...dueToday.map((s) => ({ ...s, _priority: 2, _isOverdue: false, _isDueToday: true })),
+          ...opsActiveServices
+            .filter((s) => !s.assignedOpsUserId && s.status !== 'COMPLETED' && s.status !== 'HOLD')
+            .map((s) => ({ ...s, _priority: 3, _isOverdue: false, _isDueToday: false })),
+        ]
+          .filter((s, idx, arr) => arr.findIndex((x) => x.id === s.id) === idx)
+          .sort((a, b) => a._priority - b._priority)
+          .slice(0, 8)
+          .map((s) => ({
+            id: s.id,
+            dealId: s.deal?.id || s.dealId,
+            dealCode: s.deal?.dealCode || '—',
+            companyName: s.deal?.client?.companyName || 'Unknown Client',
+            serviceName: s.serviceName || 'Service',
+            assignedTo: s.assignedOpsUser?.fullName || 'Unassigned',
+            status: s.status,
+            targetDate: s.targetCompletionDate || null,
+            isOverdue: s._isOverdue,
+            isDueToday: s._isDueToday,
+          }));
 
         return res.json({
           role,
           isOpsManager: true,
           summary: {
             totalServices: opsActiveServices.length,
+            uniqueDealsCount,
             unassignedCount,
             pendingCount: pending.length,
             inProgressCount: inProgress.length,
             completedCount: completed.length,
+            holdCount: hold.length,
+            countableTotal,
+            completionRate,
             overdueCount: overdue.length,
             dueTodayCount: dueToday.length,
             returnedToLegalCount,
             todayCompletedCount: completed.filter((s) => toIstDate(s.completedAt) === todayIst).length,
             monthCompletedCount: completed.filter((s) => toIstMonth(s.completedAt) === monthIst).length,
           },
-          specialistBreakdown: Object.values(specialistMap).sort((a, b) => b.total - a.total),
+          weeklyTrend,
+          statusBreakdown: {
+            completed: completed.length,
+            inProgress: inProgress.length,
+            pending: pending.length,
+            hold: hold.length,
+            overdue: overdue.length,
+            unassigned: unassignedCount,
+          },
+          specialistBreakdown,
+          topServices,
+          urgentServices,
         });
       }
 
