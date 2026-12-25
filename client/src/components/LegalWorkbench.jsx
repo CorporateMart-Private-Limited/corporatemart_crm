@@ -103,6 +103,7 @@ export default function LegalWorkbench({ currentUser, queueTab, onQueueTabChange
   const [isEmailingAgreement, setIsEmailingAgreement] = useState(false);
   const [signedAgreementFile, setSignedAgreementFile] = useState(null);
   const [uploadingSignedAgreement, setUploadingSignedAgreement] = useState(false);
+  const [deletingSignedDocId, setDeletingSignedDocId] = useState(null);
 
   // Queue tabs: 'pending' | 'forwarded' | 'signed'
   const [page, setPage] = useState(1);
@@ -295,6 +296,32 @@ export default function LegalWorkbench({ currentUser, queueTab, onQueueTabChange
       });
     } finally {
       setUploadingSignedAgreement(false);
+    }
+  };
+
+  const handleDeleteSignedAgreement = async (doc) => {
+    if (!selectedDeal || !doc?.id) return;
+    if (!window.confirm(`Delete signed agreement "${doc.fileName || doc.title}"?`)) return;
+    try {
+      setDeletingSignedDocId(doc.id);
+      setFeedback(null);
+      const res = await api.delete(`/deals/${selectedDeal.id}/signed-agreement/${doc.id}`);
+      if (res.data?.deal) {
+        setSelectedDeal(res.data.deal);
+      }
+      setFeedback({
+        type: 'success',
+        message: `Signed agreement "${doc.fileName || doc.title}" deleted successfully.`,
+      });
+      await fetchLegalQueue();
+      onRefreshParent?.();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.error || err.message || 'Failed to delete signed agreement.',
+      });
+    } finally {
+      setDeletingSignedDocId(null);
     }
   };
 
@@ -1678,13 +1705,25 @@ export default function LegalWorkbench({ currentUser, queueTab, onQueueTabChange
                               {sDoc.createdAt ? ` • Uploaded ${new Date(sDoc.createdAt).toLocaleDateString()}` : ''}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handlePreviewDoc(sDoc.id)}
-                            className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded text-xs font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" /> Preview
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handlePreviewDoc(sDoc.id)}
+                              className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> Preview
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSignedAgreement(sDoc)}
+                              disabled={deletingSignedDocId === sDoc.id}
+                              className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              title="Delete wrong signed agreement"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {deletingSignedDocId === sDoc.id ? 'Deleting...' : 'Delete'}
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>

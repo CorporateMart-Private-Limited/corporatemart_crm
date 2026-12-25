@@ -3144,6 +3144,76 @@ router.post(
 );
 
 // -----------------------------------------------------------------------------
+// DELETE /api/deals/:id/signed-agreement/:docId - Delete a Signed Agreement Document
+// -----------------------------------------------------------------------------
+router.delete(
+  '/:id/signed-agreement/:docId',
+  authenticateToken,
+  requireRoles('LEGAL', 'ADMIN'),
+  async (req, res) => {
+    try {
+      const { id, docId } = req.params;
+      const deal = await prisma.deal.findUnique({
+        where: { id },
+        include: { documents: true },
+      });
+
+      if (!deal) {
+        return res.status(404).json({ error: 'Deal not found.' });
+      }
+
+      const targetDoc = (deal.documents || []).find((d) => d.id === docId);
+      if (!targetDoc) {
+        return res.status(404).json({ error: 'Signed agreement document not found.' });
+      }
+
+      const titleLower = String(targetDoc.title || '').toLowerCase();
+      if (!titleLower.includes('signed document') && !titleLower.includes('signed agreement')) {
+        return res.status(400).json({ error: 'Only signed agreement documents can be removed from here.' });
+      }
+
+      if (targetDoc.fileUrl) {
+        try {
+          await deleteFile(targetDoc.fileUrl);
+        } catch (delErr) {
+          console.warn('Could not delete signed agreement file from storage:', targetDoc.fileUrl, delErr.message);
+        }
+      }
+
+      await prisma.document.delete({ where: { id: targetDoc.id } });
+
+      const updatedDeal = await prisma.deal.findUnique({
+        where: { id: deal.id },
+        include: {
+          client: { include: { directors: true } },
+          documents: true,
+          services: true,
+          payments: true,
+        },
+      });
+
+      await recordAuditLog({
+        dealId: deal.id,
+        userId: req.user.id,
+        action: 'SIGNED_AGREEMENT_DELETED',
+        fromStage: deal.stage,
+        toStage: deal.stage,
+        remarks: `Legal team (${req.user.fullName}) deleted Signed Document ("${targetDoc.fileName || targetDoc.title}") from vault.`,
+        skipNotification: true,
+      });
+
+      return res.json({
+        message: 'Signed agreement deleted successfully.',
+        deal: updatedDeal,
+      });
+    } catch (error) {
+      console.error('Delete signed agreement error:', error);
+      return res.status(500).json({ error: `Failed to delete signed agreement: ${error.message}` });
+    }
+  }
+);
+
+// -----------------------------------------------------------------------------
 // PATCH /api/deals/:id/services/:serviceId - Stage 06: Ops Milestone / Service Amount Update
 // -----------------------------------------------------------------------------
 router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERATIONS', 'ADMIN', 'BDM', 'RM', 'ACCOUNTS', 'LEGAL'), async (req, res) => {
