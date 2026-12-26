@@ -4,6 +4,7 @@ import DashboardStats from './DashboardStats';
 import DealsTable from './DealsTable';
 import PortalLoader from './PortalLoader';
 import AdminVisualDashboard from './AdminVisualDashboard';
+import OpsManagerVisualDashboard from './OpsManagerVisualDashboard';
 import {
   TrendingUp,
   UserPlus,
@@ -429,6 +430,9 @@ export default function AdminDashboard({
 }) {
   const [loading, setLoading] = useState(true);
   const [overviewLoaded, setOverviewLoaded] = useState(false);
+  const [dashboardView, setDashboardView] = useState('sales'); // 'sales' | 'operations'
+  const [opsDashboardData, setOpsDashboardData] = useState(null);
+  const [opsDashboardLoading, setOpsDashboardLoading] = useState(false);
   const [data, setData] = useState(() => {
     if (initialDeals && initialDeals.length > 0) {
       return buildOverviewFromDeals(initialDeals, [], initialStats);
@@ -582,6 +586,24 @@ export default function AdminDashboard({
       setSavingPassword(false);
     }
   };
+
+  const fetchOpsDashboardData = async () => {
+    try {
+      setOpsDashboardLoading(true);
+      const res = await api.get('/dashboard/sector-metrics', { params: { view: 'ops' } });
+      setOpsDashboardData(res.data || null);
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to load Operations Dashboard.');
+    } finally {
+      setOpsDashboardLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSubTab === 'dashboard' && dashboardView === 'operations' && !opsDashboardData && !opsDashboardLoading) {
+      fetchOpsDashboardData();
+    }
+  }, [activeSubTab, dashboardView]);
 
   const fetchAdminData = async () => {
     try {
@@ -1677,30 +1699,100 @@ export default function AdminDashboard({
 
       {/* -------------------- TAB: VISUAL DASHBOARD -------------------- */}
       {activeSubTab === 'dashboard' && (
-        !overviewLoaded ? (
-          <div className="bg-white border border-slate-200 rounded-2xl p-12 shadow-2xs flex flex-col items-center justify-center text-center gap-3 min-h-[360px]">
-            <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
-            <div className="text-sm font-bold text-slate-900">Loading Admin Dashboard...</div>
-            <p className="text-xs text-slate-500">Fetching all deals, LMS analytics, clients, and team metrics</p>
+        <div className="space-y-4">
+          {/* Dual Dashboard Switcher: Sales vs Operations */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl p-2 shadow-2xs">
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setDashboardView('sales')}
+                className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition cursor-pointer ${
+                  dashboardView === 'sales'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Sales Dashboard</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDashboardView('operations')}
+                className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition cursor-pointer ${
+                  dashboardView === 'operations'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Cog className="w-3.5 h-3.5 text-blue-600" />
+                <span>Operations Dashboard</span>
+              </button>
+            </div>
+            {dashboardView === 'operations' && (
+              <button
+                type="button"
+                onClick={fetchOpsDashboardData}
+                disabled={opsDashboardLoading}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${opsDashboardLoading ? 'animate-spin' : ''}`} />
+                <span>Refresh Ops</span>
+              </button>
+            )}
           </div>
-        ) : (
-          <AdminVisualDashboard
-            summary={summary}
-            allDeals={allDeals}
-            bdmPerformance={bdmPerformance}
-            accountsPerformance={accountsPerformance}
-            legalPerformance={legalPerformance}
-            opsPerformance={opsPerformance}
-            unassignedOpsServices={unassignedOpsServices}
-            rmPerformance={rmPerformance}
-            clients={clients}
-            lmsCount={lmsCount}
-            lmsAnalytics={lmsAnalytics}
-            deletedCounts={deletedCounts}
-            onNavigateTab={(tabId) => setActiveSubTab(tabId)}
-            onOpenDossier={onOpenDossier}
-          />
-        )
+
+          {dashboardView === 'sales' ? (
+            !overviewLoaded ? (
+              <div className="bg-white border border-slate-200 rounded-2xl p-12 shadow-2xs flex flex-col items-center justify-center text-center gap-3 min-h-[360px]">
+                <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
+                <div className="text-sm font-bold text-slate-900">Loading Sales Dashboard...</div>
+                <p className="text-xs text-slate-500">Fetching all deals, LMS analytics, clients, and team metrics</p>
+              </div>
+            ) : (
+              <AdminVisualDashboard
+                summary={summary}
+                allDeals={allDeals}
+                bdmPerformance={bdmPerformance}
+                accountsPerformance={accountsPerformance}
+                legalPerformance={legalPerformance}
+                opsPerformance={opsPerformance}
+                unassignedOpsServices={unassignedOpsServices}
+                rmPerformance={rmPerformance}
+                clients={clients}
+                lmsCount={lmsCount}
+                lmsAnalytics={lmsAnalytics}
+                deletedCounts={deletedCounts}
+                onNavigateTab={(tabId) => setActiveSubTab(tabId)}
+                onOpenDossier={onOpenDossier}
+              />
+            )
+          ) : opsDashboardLoading && !opsDashboardData ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-12 shadow-2xs flex flex-col items-center justify-center text-center gap-3 min-h-[360px]">
+              <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+              <div className="text-sm font-bold text-slate-900">Loading Operations Dashboard...</div>
+              <p className="text-xs text-slate-500">Fetching active services, throughput, and specialist workload</p>
+            </div>
+          ) : opsDashboardData ? (
+            <OpsManagerVisualDashboard
+              data={opsDashboardData}
+              onNavigateTab={(tabId) => {
+                if (tabId === 'operations-allocation' || tabId === 'operations-team' || tabId === 'operations-dossier') {
+                  setActiveSubTab('ops_manager');
+                } else {
+                  setActiveSubTab(tabId);
+                }
+              }}
+              onOpenDossier={onOpenDossier}
+            />
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-xs text-slate-500">
+              No Operations Dashboard data available yet.{' '}
+              <button type="button" onClick={fetchOpsDashboardData} className="text-blue-600 font-semibold hover:underline cursor-pointer">
+                Retry
+              </button>
+            </div>
+          )}
+        </div>
       )}
 
       {/* -------------------- TAB: LEAD MANAGEMENT SYSTEM (LMS) -------------------- */}

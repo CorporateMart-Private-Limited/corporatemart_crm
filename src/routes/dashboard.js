@@ -1337,8 +1337,9 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
       });
     }
 
-    if (role === 'OPERATIONS') {
+    if (role === 'OPERATIONS' || (role === 'ADMIN' && req.query.view === 'ops')) {
       const isOpsManager =
+        role === 'ADMIN' ||
         req.user.email === 'ops@corporatemart.com' ||
         (req.user.fullName || '').toLowerCase().includes('manager');
 

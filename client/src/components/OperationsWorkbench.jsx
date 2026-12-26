@@ -1820,38 +1820,66 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
           </div>
         </div>
 
-        {/* View Switcher Pills (Only for dual-role non-OPERATIONS users; OPERATIONS tabs live in left sidebar) */}
-        {!isManager && currentUser?.role !== 'OPERATIONS' && (
-          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 self-stretch md:self-auto justify-center">
-            <button
-              onClick={() => setActiveTab('my_tasks')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'my_tasks'
-                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                  : 'text-slate-600 hover:text-slate-900'
-                }`}
-            >
-              <Briefcase className="w-3.5 h-3.5 text-emerald-600" />
-              <span>My Assigned Tasks & Deal Dossier</span>
-              <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-50 text-emerald-700">
-                {myServices.filter((s) => s.status !== 'COMPLETED').length}
-              </span>
-            </button>
+        <div className="flex flex-wrap items-center gap-2 self-stretch md:self-auto justify-end">
+          {/* View Switcher Pills (Only for dual-role non-OPERATIONS users; OPERATIONS tabs live in left sidebar) */}
+          {!isManager && currentUser?.role !== 'OPERATIONS' && (
+            <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 self-stretch md:self-auto justify-center">
+              <button
+                onClick={() => setActiveTab('my_tasks')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'my_tasks'
+                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                  }`}
+              >
+                <Briefcase className="w-3.5 h-3.5 text-emerald-600" />
+                <span>My Assigned Tasks & Deal Dossier</span>
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-50 text-emerald-700">
+                  {myServices.filter((s) => s.status !== 'COMPLETED').length}
+                </span>
+              </button>
 
-            <button
-              onClick={() => setActiveTab('pool')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'pool'
-                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                  : 'text-slate-600 hover:text-slate-900'
-                }`}
-            >
-              <Layers className="w-3.5 h-3.5 text-amber-600" />
-              <span>General Task Pool</span>
-              <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-amber-50 text-amber-700">
-                {poolServices.length}
-              </span>
-            </button>
-          </div>
-        )}
+              <button
+                onClick={() => setActiveTab('pool')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'pool'
+                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                  }`}
+              >
+                <Layers className="w-3.5 h-3.5 text-amber-600" />
+                <span>General Task Pool</span>
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-amber-50 text-amber-700">
+                  {poolServices.length}
+                </span>
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              const list = activeTab === 'pool'
+                ? poolServices
+                : isManager
+                  ? services
+                  : myServices;
+              if (!list || list.length === 0) {
+                toast.warning('No operations services available to export.');
+                return;
+              }
+              const filename = activeTab === 'pool'
+                ? 'Operations_General_Pool.xlsx'
+                : isManager
+                  ? 'Operations_Services_Allocation_Report.xlsx'
+                  : 'My_Operations_Tasks.xlsx';
+              exportOpsServicesToCsv(list, filename);
+              toast.success('Operations report exported!');
+            }}
+            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow-sm cursor-pointer shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export Report</span>
+          </button>
+        </div>
       </div>
 
       {feedback && (
