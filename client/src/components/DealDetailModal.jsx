@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   X,
+  RotateCcw,
   CreditCard,
   FileText,
   Clock,
@@ -69,6 +70,9 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
   });
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deletingDeal, setDeletingDeal] = useState(false);
+  const [returnToBdmOpen, setReturnToBdmOpen] = useState(false);
+  const [returnToBdmReason, setReturnToBdmReason] = useState('');
+  const [returningToBdm, setReturningToBdm] = useState(false);
 
   // Manual Customer Email Update State
   const [emailModalOpen, setEmailModalOpen] = useState(false);
@@ -476,6 +480,23 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
             <span className={`text-xs px-3 py-1 rounded-full border font-semibold ${STAGE_CONFIG[deal.stage]?.color}`}>
               {STAGE_CONFIG[deal.stage]?.label}
             </span>
+
+            {/* Return to BDM Button (Admin only — works from any stage including delivered/completed) */}
+            {currentUser?.role === 'ADMIN' && deal.stage !== 'STAGE_04_ACCOUNTS_REJECTED' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReturnToBdmReason('');
+                  setReturnToBdmOpen(true);
+                }}
+                disabled={actionLoading || deletingDeal || returningToBdm}
+                className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition shadow-2xs cursor-pointer"
+                title="Admin override: return this deal back to BDM for correction from any stage"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-700" />
+                <span>Return to BDM</span>
+              </button>
+            )}
 
             {/* Count in Last Month Button (Admin only) */}
             {currentUser?.role === 'ADMIN' && (
@@ -1625,6 +1646,76 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
             onRefreshParent();
           }}
         />
+
+      {/* ADMIN RETURN TO BDM MODAL */}
+      {returnToBdmOpen && (
+        <div className="fixed inset-0 z-[110] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Return Deal to BDM</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Send <strong className="font-mono">{deal.dealCode}</strong> back to BDM&apos;s editable Discrepancy queue
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReturnToBdmOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700 block">
+                Reason for Return <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                autoFocus
+                value={returnToBdmReason}
+                onChange={(e) => setReturnToBdmReason(e.target.value)}
+                placeholder="Explain what the BDM needs to fix (e.g. wrong service selected)..."
+                className="w-full rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-amber-500 focus:outline-none p-2.5 text-xs text-slate-900 resize-none"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReturnToBdmOpen(false)}
+                disabled={returningToBdm}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={returningToBdm || !returnToBdmReason.trim()}
+                onClick={async () => {
+                  const notes = returnToBdmReason.trim();
+                  if (!notes) return;
+                  try {
+                    setReturningToBdm(true);
+                    const res = await api.post(`/deals/${deal.id}/admin-return-bdm`, { notes });
+                    toast.success(res.data?.message || `Deal ${deal.dealCode} returned to BDM.`);
+                    setReturnToBdmOpen(false);
+                    setReturnToBdmReason('');
+                    await fetchDeal();
+                    onRefreshParent?.();
+                  } catch (err) {
+                    toast.error(err.response?.data?.error || 'Failed to return deal to BDM.');
+                  } finally {
+                    setReturningToBdm(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {returningToBdm ? 'Returning...' : 'Confirm Return to BDM'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* DELETE DEAL CONFIRMATION MODAL */}
       {deleteConfirmOpen && (

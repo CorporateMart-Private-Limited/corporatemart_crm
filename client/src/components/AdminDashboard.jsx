@@ -1773,17 +1773,147 @@ export default function AdminDashboard({
               <p className="text-xs text-slate-500">Fetching active services, throughput, and specialist workload</p>
             </div>
           ) : opsDashboardData ? (
-            <OpsManagerVisualDashboard
-              data={opsDashboardData}
-              onNavigateTab={(tabId) => {
-                if (tabId === 'operations-allocation' || tabId === 'operations-team' || tabId === 'operations-dossier') {
-                  setActiveSubTab('ops_manager');
-                } else {
-                  setActiveSubTab(tabId);
-                }
-              }}
-              onOpenDossier={onOpenDossier}
-            />
+            <div className="space-y-5">
+              {/* Admin-only Department Summary Cards (Accounts, Legal, RM/Clients) — NOT shown to Operations Manager */}
+              {(() => {
+                const opsStageCounts = {
+                  accounts: allDeals.filter((d) => ['STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'].includes(d.stage)).length,
+                  legal: allDeals.filter((d) => ['STAGE_05_LEGAL_VERIFICATION', 'STAGE_05_LEGAL_REJECTED'].includes(d.stage)).length,
+                  rm: allDeals.filter((d) => ['STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER'].includes(d.stage)).length,
+                  closed: allDeals.filter((d) => d.stage === 'CLOSED').length,
+                };
+                const totalAccountsVerified = accountsPerformance.reduce(
+                  (s, a) => s + Number(a.dealsVerifiedCount || a.verifiedDealsCount || a.verifiedCount || 0),
+                  0
+                );
+                const legalForwardedDeals = allDeals.filter((d) =>
+                  ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED', 'STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER', 'CLOSED'].includes(d.stage)
+                );
+                const legalWithAgreement = legalForwardedDeals.filter((d) =>
+                  Boolean(d.legalAgreementUrl) ||
+                  (d.documents || []).some((doc) => {
+                    const dt = String(doc.documentType || '').toUpperCase();
+                    const titleLower = String(doc.title || '').toLowerCase();
+                    return (
+                      dt === 'LEGAL_AGREEMENT' ||
+                      dt === 'SERVICE_AGREEMENT' ||
+                      titleLower.includes('signed document') ||
+                      titleLower.includes('signed agreement') ||
+                      titleLower.includes('legal service agreement')
+                    );
+                  })
+                ).length;
+                const legalWithoutAgreement = Math.max(0, legalForwardedDeals.length - legalWithAgreement);
+                const legalAgreePct = legalForwardedDeals.length > 0 ? Math.round((legalWithAgreement / legalForwardedDeals.length) * 100) : 0;
+
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {/* Accounts Desk */}
+                    <div
+                      onClick={() => setActiveSubTab('accounts')}
+                      className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-amber-300 transition"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <CreditCard className="w-4 h-4 text-amber-600" />
+                          <h3 className="text-sm font-bold text-slate-900">Accounts Desk</h3>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-slate-400" />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/70">
+                          <div className="text-[10px] font-bold uppercase text-amber-700">Pending Queue</div>
+                          <div className="text-xl font-extrabold font-mono text-amber-900 mt-0.5">{opsStageCounts.accounts}</div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+                          <div className="text-[10px] font-bold uppercase text-emerald-700">Verified Deals</div>
+                          <div className="text-xl font-extrabold font-mono text-emerald-900 mt-0.5">{totalAccountsVerified}</div>
+                        </div>
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        Accounts Staff: <strong className="text-slate-800">{accountsPerformance.length}</strong>
+                      </div>
+                    </div>
+
+                    {/* Legal Scrutiny */}
+                    <div
+                      onClick={() => setActiveSubTab('legal')}
+                      className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-indigo-300 transition"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Scale className="w-4 h-4 text-indigo-600" />
+                          <h3 className="text-sm font-bold text-slate-900">Legal Scrutiny</h3>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-slate-400" />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/70">
+                          <div className="text-[10px] font-bold uppercase text-indigo-700">Pending</div>
+                          <div className="text-xl font-extrabold font-mono text-indigo-900 mt-0.5">{opsStageCounts.legal}</div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                          <div className="text-[10px] font-bold uppercase text-slate-600">Forwarded</div>
+                          <div className="text-xl font-extrabold font-mono text-slate-900 mt-0.5">{legalForwardedDeals.length}</div>
+                        </div>
+                      </div>
+                      <div className="space-y-1 text-[11px]">
+                        <div className="flex justify-between text-slate-600">
+                          <span>With Agreement: <strong className="text-emerald-700">{legalWithAgreement}</strong></span>
+                          <span>Without: <strong className="text-amber-700">{legalWithoutAgreement}</strong></span>
+                        </div>
+                        <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div className="h-full rounded-full" style={{ width: `${legalAgreePct}%`, backgroundColor: '#10b981' }} />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* RM, Renewals & Clients */}
+                    <div
+                      onClick={() => setActiveSubTab('rm')}
+                      className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-sky-300 transition"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Send className="w-4 h-4 text-sky-600" />
+                          <h3 className="text-sm font-bold text-slate-900">RM, Renewals & Clients</h3>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-slate-400" />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200/70">
+                          <div className="text-[10px] font-bold uppercase text-sky-700">RM Handover</div>
+                          <div className="text-xl font-extrabold font-mono text-sky-900 mt-0.5">{opsStageCounts.rm}</div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+                          <div className="text-[10px] font-bold uppercase text-emerald-700">Closed Deals</div>
+                          <div className="text-xl font-extrabold font-mono text-emerald-900 mt-0.5">{opsStageCounts.closed}</div>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-xs text-slate-500">
+                        <span className="inline-flex items-center gap-1">
+                          <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                          Total Clients: <strong className="text-slate-800">{clients.length}</strong>
+                        </span>
+                        <span>RM Staff: <strong className="text-slate-800">{rmPerformance.length}</strong></span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <OpsManagerVisualDashboard
+                data={opsDashboardData}
+                onNavigateTab={(tabId) => {
+                  if (tabId === 'operations-allocation' || tabId === 'operations-team' || tabId === 'operations-dossier') {
+                    setActiveSubTab('ops_manager');
+                  } else {
+                    setActiveSubTab(tabId);
+                  }
+                }}
+                onOpenDossier={onOpenDossier}
+              />
+            </div>
           ) : (
             <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-xs text-slate-500">
               No Operations Dashboard data available yet.{' '}

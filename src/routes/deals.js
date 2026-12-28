@@ -2810,6 +2810,53 @@ router.post('/:id/ops-reject', authenticateToken, requireRoles('OPERATIONS', 'AD
   }
 });
 
+// POST /api/deals/:id/admin-return-bdm - Admin can return ANY deal (even completed/delivered) back to BDM
+router.post('/:id/admin-return-bdm', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
+  try {
+    const cleanNotes = String(req.body?.notes || '').trim();
+    if (!cleanNotes) {
+      return res.status(400).json({ error: 'Discrepancy reason is mandatory when returning a deal to BDM.' });
+    }
+
+    const deal = await prisma.deal.findUnique({ where: { id: req.params.id } });
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    const fromStage = deal.stage;
+    const updatedDeal = await prisma.deal.update({
+      where: { id: deal.id },
+      data: {
+        stage: 'STAGE_04_ACCOUNTS_REJECTED',
+        currentDiscrepancy: cleanNotes,
+      },
+      include: {
+        client: { include: { directors: true } },
+        services: true,
+        payments: true,
+        documents: true,
+      },
+    });
+
+    await recordAuditLog({
+      dealId: deal.id,
+      userId: req.user.id,
+      action: 'ADMIN_RETURNED_TO_BDM',
+      fromStage,
+      toStage: 'STAGE_04_ACCOUNTS_REJECTED',
+      remarks: `Admin ${req.user.fullName} returned deal ${deal.dealCode} from ${fromStage} to BDM with reason: ${cleanNotes}`,
+    });
+
+    return res.json({
+      message: `Deal ${deal.dealCode} returned to BDM for correction.`,
+      deal: updatedDeal,
+    });
+  } catch (error) {
+    console.error('Admin return to BDM error:', error);
+    return res.status(500).json({ error: 'Failed to return deal to BDM.' });
+  }
+});
+
 // POST /api/deals/:id/legal-return-accounts - Stage 05: Legal returns deal to Accounts with discrepancy
 router.post('/:id/legal-return-accounts', authenticateToken, requireRoles('LEGAL', 'ADMIN'), async (req, res) => {
   try {

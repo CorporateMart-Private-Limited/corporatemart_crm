@@ -702,6 +702,7 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       hotFunnelValue: 0,
       warmFunnelValue: 0,
       lostFunnelValue: 0,
+      pendingFollowupsFunnelValue: 0,
       convertedFunnelValue: 0,
       weeklyLeadCounts: [0, 0, 0, 0],
       bdmFunnel: {},
@@ -964,6 +965,8 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       if (matchesActiveMonth && matchesTableFilter && isClosedHidden && val > 0) {
         if (stage === 'CLOSED_WON' || rawCs === 'closed') {
           analytics.convertedFunnelValue += val;
+        } else if (stage === 'CLOSED_LOST' || rawCs === 'lost') {
+          analytics.lostFunnelValue += val;
         }
       }
 
@@ -1010,7 +1013,8 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
           analytics.totalEstimatedValue += val;
           if (rawCs === 'hot') analytics.hotFunnelValue += val;
           else if (rawCs === 'warm') analytics.warmFunnelValue += val;
-          else if (rawCs === 'lost') analytics.lostFunnelValue += val;
+          else if (rawCs === 'lost' || stage === 'CLOSED_LOST') analytics.lostFunnelValue += val;
+          if (isOverdue) analytics.pendingFollowupsFunnelValue += val;
 
           if (stage === 'CLOSED_WON' || rawCs === 'closed') {
             analytics.convertedFunnelValue += val;

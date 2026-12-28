@@ -1017,6 +1017,9 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         totalFunnelValue: 0,
         hotFunnelValue: 0,
         warmFunnelValue: 0,
+        pendingFollowupsFunnelValue: 0,
+        lostFunnelValue: 0,
+        convertedFunnelValue: 0,
         meetingsScheduled: 0,
         pendingFollowups: 0,
         convertedLeads: 0,
@@ -1084,7 +1087,10 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           const ls = (l.leadStatus || 'OPEN').toUpperCase();
           const cs = (l.clientStatus || 'warm').toLowerCase().trim();
           const isClosed = ls === 'CLOSED_WON' || ls === 'CLOSED_LOST' || cs === 'lost' || cs === 'closed';
-          if (ls === 'CLOSED_WON') lms.convertedLeads++;
+          if (ls === 'CLOSED_WON') {
+            lms.convertedLeads++;
+            lms.convertedFunnelValue += val;
+          }
           if (!isClosed) {
             lms.activeLeads++;
             lms.totalFunnelValue += val;
@@ -1097,12 +1103,14 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
             }
           } else if (cs === 'lost' || ls === 'CLOSED_LOST') {
             lms.lostCount++;
+            lms.lostFunnelValue += val;
           }
           if (['Google/Team Meet', 'Conference Call', 'Physical Meeting'].includes(l.meetingStatus)) {
             lms.meetingsScheduled++;
           }
           if (isLeadOverdue(l)) {
             lms.pendingFollowups++;
+            lms.pendingFollowupsFunnelValue += val;
           }
         });
         lms.conversionRate = lms.totalLeads > 0 ? Math.round((lms.convertedLeads / lms.totalLeads) * 100) : 0;
@@ -1158,15 +1166,33 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           let mAchieved = 0;
           let mTotalDeals = 0;
           let mClosedDeals = 0;
+          let mRemainingDealsCount = 0;
+          let mRemainingDealsAmount = 0;
+          let mTotalDealsAmount = 0;
           teamDeals.forEach((d) => {
             const share = computeMemberDealShare(d, m.id);
             if (share.participated) {
+              const dealParticipants = Array.from(
+                new Set([
+                  d.bdm?.id || d.bdmId,
+                  ...(d.coBdms || []).map((c) => (typeof c === 'string' ? c : c.id)),
+                ].filter(Boolean))
+              );
+              const splitDivisor = dealParticipants.length || 1;
               mTotalDeals += 1;
               if (d.stage === 'CLOSED') mClosedDeals += 1;
+              const pend = Number(d.pendingAmount || 0);
+              if (pend > 0) {
+                mRemainingDealsCount += 1;
+                mRemainingDealsAmount += pend / splitDivisor;
+              }
+              mTotalDealsAmount += Number(d.totalAmount || 0) / splitDivisor;
             }
             mAchieved += share.verified;
           });
           mAchieved = Math.round(mAchieved);
+          mRemainingDealsAmount = Math.round(mRemainingDealsAmount);
+          mTotalDealsAmount = Math.round(mTotalDealsAmount);
           const mPercent = mTarget > 0 ? Math.round((mAchieved / mTarget) * 100) : 0;
           const mStatus = mPercent >= 100 ? 'Target Hit' : mPercent >= 70 ? 'On Track' : 'Need Focus';
 
@@ -1183,12 +1209,16 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           let mHot = 0;
           let mConverted = 0;
           let mPendingFollowups = 0;
+          let mTotalFunnelValue = 0;
           mLeads.forEach((l) => {
             const ls = (l.leadStatus || 'OPEN').toUpperCase();
             const cs = (l.clientStatus || 'warm').toLowerCase().trim();
             const isClosed = ls === 'CLOSED_WON' || ls === 'CLOSED_LOST' || cs === 'lost' || cs === 'closed';
             if (ls === 'CLOSED_WON') mConverted++;
-            if (!isClosed && cs === 'hot') mHot++;
+            if (!isClosed) {
+              mTotalFunnelValue += Number(l.dealValue || 0) || 0;
+              if (cs === 'hot') mHot++;
+            }
             if (isLeadOverdue(l)) mPendingFollowups++;
           });
 
@@ -1203,10 +1233,14 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
             totalDeals: mTotalDeals,
             closedDeals: mClosedDeals,
             activeDeals: mTotalDeals - mClosedDeals,
+            remainingDealsCount: mRemainingDealsCount,
+            remainingDealsAmount: mRemainingDealsAmount,
+            totalDealsAmount: mTotalDealsAmount,
             totalLeads: mLeads.length,
             hotLeads: mHot,
             convertedLeads: mConverted,
             pendingFollowups: mPendingFollowups,
+            totalFunnelValue: Math.round(mTotalFunnelValue),
           };
         });
 
