@@ -2199,7 +2199,13 @@ export default function AdminDashboard({
                       const safePage = Math.min(dealMonitorPage, totalPages);
                       return filteredDeals.slice((safePage - 1) * 10, safePage * 10);
                     })().map((deal) => {
-                      const stageMeta = STAGE_LABELS[deal.stage] || {
+                      const isAdminRejected =
+                        deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
+                        deal.isAccountsVerified &&
+                        deal.isLegalVerified;
+                      const stageMeta = isAdminRejected
+                        ? { label: 'Admin Rejected', color: 'bg-amber-50 text-amber-800 border-amber-300' }
+                        : STAGE_LABELS[deal.stage] || {
                         label: deal.stage,
                         color: 'bg-slate-100 text-slate-700 border-slate-200',
                       };

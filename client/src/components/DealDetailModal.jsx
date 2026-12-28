@@ -477,9 +477,23 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
           </div>
 
           <div className="flex items-center space-x-2.5">
-            <span className={`text-xs px-3 py-1 rounded-full border font-semibold ${STAGE_CONFIG[deal.stage]?.color}`}>
-              {STAGE_CONFIG[deal.stage]?.label}
-            </span>
+            {(() => {
+              const isAdminRejected =
+                deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
+                deal.isAccountsVerified &&
+                deal.isLegalVerified;
+              const badgeColor = isAdminRejected
+                ? 'bg-amber-50 text-amber-800 border-amber-300'
+                : STAGE_CONFIG[deal.stage]?.color;
+              const badgeLabel = isAdminRejected
+                ? 'Admin Rejected'
+                : STAGE_CONFIG[deal.stage]?.label;
+              return (
+                <span className={`text-xs px-3 py-1 rounded-full border font-semibold ${badgeColor}`}>
+                  {badgeLabel}
+                </span>
+              );
+            })()}
 
             {/* Return to BDM Button (Admin only — works from any stage including delivered/completed) */}
             {currentUser?.role === 'ADMIN' && deal.stage !== 'STAGE_04_ACCOUNTS_REJECTED' && (
