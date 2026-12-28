@@ -363,6 +363,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
           currentDiscrepancy: true,
           isAccountsVerified: true,
           isLegalVerified: true,
+          legalAgreementUrl: true,
           createdAt: true,
           client: {
             select: {
@@ -385,6 +386,9 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
           },
           payments: {
             select: { id: true, amount: true, status: true, trancheNumber: true, accountName: true, coBdmId: true, splitWithCoBdm: true, paymentDate: true, createdAt: true },
+          },
+          documents: {
+            select: { id: true, documentType: true, title: true },
           },
           services: {
             select: {
@@ -436,7 +440,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
           allMyDeals.push(d);
         }
       });
-      allDeals.forEach((d) => {
+      allDealsForStage.forEach((d) => {
         if (!seenDealIds.has(d.id) && (d.payments || []).some((p) => p.coBdmId === b.id)) {
           seenDealIds.add(d.id);
           allMyDeals.push(d);

@@ -342,6 +342,27 @@ async function ensureLeadsTable() {
           ALTER TABLE "leads" ADD COLUMN "quotationFileSize" INTEGER;
         EXCEPTION WHEN duplicate_column THEN END;
         BEGIN
+          ALTER TABLE "leads" ADD COLUMN "meetingProofUrl" TEXT;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "meetingProofName" TEXT;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "meetingProofSize" INTEGER;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "documentReceived" TEXT DEFAULT 'NO';
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "receivedDocUrl" TEXT;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "receivedDocName" TEXT;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "receivedDocSize" INTEGER;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
           ALTER TABLE "leads" ADD COLUMN "clientStatus" TEXT DEFAULT 'Warm';
         EXCEPTION WHEN duplicate_column THEN END;
         BEGIN
@@ -1406,6 +1427,11 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
           sourcingStatus: l.sourcingStatus,
           meetingStatus: l.meetingStatus,
           meetingDate: l.meetingDate,
+          meetingProofUrl: l.meetingProofUrl || null,
+          meetingProofName: l.meetingProofName || null,
+          documentReceived: l.documentReceived || 'NO',
+          receivedDocUrl: l.receivedDocUrl || null,
+          receivedDocName: l.receivedDocName || null,
           clientStatus: l.clientStatus,
           leadStatus: l.leadStatus,
           dealValue: l.dealValue,
@@ -1419,6 +1445,63 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
           isOverdue,
           overdueDays,
         };
+      });
+
+      const entryKey = (entry.name || '').toLowerCase().trim();
+      let selfNotSharingCount = 0;
+      let selfSharingCount = 0;
+      let selfSharingFunnel = 0;
+      let sharedByOtherCount = 0;
+      let sharedByOtherFunnel = 0;
+      let selfNotSharingActive = 0;
+      let selfNotSharingHot = 0;
+      let selfNotSharingWarm = 0;
+      let selfNotSharingWon = 0;
+      let selfNotSharingLost = 0;
+      let selfNotSharingOverdue = 0;
+      let selfNotSharingFunnel = 0;
+
+      mLeads.forEach((l) => {
+        const b1 = getCanonicalBdmName(l.bdmName1).toLowerCase().trim();
+        const b2Raw = getCanonicalBdmName(l.bdmName2).toLowerCase().trim();
+        const b2 = b2Raw && b2Raw !== 'management' ? b2Raw : '';
+        const ldrRaw = getCanonicalBdmName(l.leaderName).toLowerCase().trim();
+        const ldr = ldrRaw && ldrRaw !== 'management' ? ldrRaw : '';
+        const isLeadSharingFlag = String(l.closerStatus || '').toUpperCase().includes('LEAD SHARING');
+        const isSharedLead = isLeadSharingFlag || Boolean(b2 && b2 !== b1);
+
+        if (b1 === entryKey) {
+          if (isSharedLead) {
+            selfSharingCount++;
+            if (isActiveLead(l)) {
+              selfSharingFunnel += parseFloat(l.dealValue) || 0;
+            }
+          } else {
+            selfNotSharingCount++;
+            if (isWonLead(l)) {
+              selfNotSharingWon++;
+            } else if (isLostLead(l)) {
+              selfNotSharingLost++;
+            } else {
+              selfNotSharingActive++;
+              const csLower = (l.clientStatus || 'warm').toLowerCase().trim();
+              if (csLower === 'hot') selfNotSharingHot++;
+              else selfNotSharingWarm++;
+              selfNotSharingFunnel += parseFloat(l.dealValue) || 0;
+            }
+            const { isOverdue: snsOverdue } = getLeadOverdueStatus(l, todayStr);
+            if (snsOverdue) selfNotSharingOverdue++;
+          }
+        } else {
+          const isExplicitShare = b2 === entryKey;
+          const isImplicitLeaderShare = !b2 && isLeadSharingFlag && ldr === entryKey;
+          if (isExplicitShare || isImplicitLeaderShare) {
+            sharedByOtherCount++;
+            if (isActiveLead(l)) {
+              sharedByOtherFunnel += parseFloat(l.dealValue) || 0;
+            }
+          }
+        }
       });
 
       return {
@@ -1442,6 +1525,18 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
         totalFunnel,
         pendingFollowupsCount,
         maxDaysOverdue,
+        selfNotSharingCount,
+        selfSharingCount,
+        selfSharingFunnel,
+        sharedByOtherCount,
+        sharedByOtherFunnel,
+        selfNotSharingActive,
+        selfNotSharingHot,
+        selfNotSharingWarm,
+        selfNotSharingWon,
+        selfNotSharingLost,
+        selfNotSharingOverdue,
+        selfNotSharingFunnel,
         leads: modalLeads,
       };
     });
@@ -1503,6 +1598,13 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
       quotationFilePath,
       quotationFileName: bodyQuotationFileName,
       quotationFileSize: bodyQuotationFileSize,
+      meetingProofPath,
+      meetingProofName: bodyMeetingProofName,
+      meetingProofSize: bodyMeetingProofSize,
+      documentReceived: bodyDocumentReceived,
+      receivedDocPath,
+      receivedDocName: bodyReceivedDocName,
+      receivedDocSize: bodyReceivedDocSize,
     } = req.body;
 
     const cleanParentLeadId = parentLeadId && String(parentLeadId).trim() ? String(parentLeadId).trim() : null;
@@ -1598,6 +1700,26 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
     if (leadStatus && !LEAD_STAGES_LIST.includes(leadStatus)) {
       return res.status(400).json({
         error: `Invalid leadStatus "${leadStatus}". Allowed values: ${LEAD_STAGES_LIST.join(', ')}`,
+      });
+    }
+
+    if (!meetingDate || !String(meetingDate).trim()) {
+      return res.status(400).json({
+        error: 'Meeting Date (First Follow-Up) is mandatory.',
+      });
+    }
+
+    const isMeetingStatus = String(meetingStatus || '').trim().toLowerCase() === 'meeting';
+    if (isMeetingStatus && (!meetingProofPath || !String(meetingProofPath).trim())) {
+      return res.status(400).json({
+        error: 'Meeting proof image is mandatory when Meeting is selected.',
+      });
+    }
+
+    const normalizedDocReceived = String(bodyDocumentReceived || 'NO').trim().toUpperCase() === 'YES' ? 'YES' : 'NO';
+    if (normalizedDocReceived === 'YES' && (!receivedDocPath || !String(receivedDocPath).trim())) {
+      return res.status(400).json({
+        error: 'Please upload the received document when Document Received is set to Yes.',
       });
     }
 
@@ -1698,8 +1820,10 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
         "leaderName", "bdmName1", "bdmName2", "closerStatus", "sourcingStatus",
         "meetingStatus", "meetingDate", "clientStatus", "expectedDateOfCloser", "leadStatus", "dealValue",
         "remarks", "quotationFileUrl", "quotationFileName", "quotationFileSize",
+        "meetingProofUrl", "meetingProofName", "meetingProofSize",
+        "documentReceived", "receivedDocUrl", "receivedDocName", "receivedDocSize",
         "createdById", "nextFollowUpDate", "parentLeadId", "createdAt", "updatedAt"
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, NOW(), NOW())`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, NOW(), NOW())`,
       id,
       companyName.trim().toUpperCase(),
       directorName ? directorName.trim().toUpperCase() : null,
@@ -1720,6 +1844,13 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
       quotationFileUrl,
       quotationFileName,
       quotationFileSize,
+      meetingProofPath ? String(meetingProofPath).trim() : null,
+      bodyMeetingProofName ? String(bodyMeetingProofName).trim() : null,
+      bodyMeetingProofSize ? parseInt(bodyMeetingProofSize, 10) || null : null,
+      normalizedDocReceived,
+      receivedDocPath ? String(receivedDocPath).trim() : null,
+      bodyReceivedDocName ? String(bodyReceivedDocName).trim() : null,
+      bodyReceivedDocSize ? parseInt(bodyReceivedDocSize, 10) || null : null,
       req.user.id,
       initialFollowUpDate,
       cleanParentLeadId
@@ -1806,6 +1937,56 @@ router.get('/:id/quotation', authenticateToken, async (req, res) => {
   } catch (error) {
     console.error('[LMS] Quotation retrieval error:', error);
     return res.status(500).json({ error: 'Failed to retrieve quotation: ' + error.message });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// GET /api/leads/:id/meeting-proof - Signed URL for Meeting Proof image
+// -----------------------------------------------------------------------------
+router.get('/:id/meeting-proof', authenticateToken, async (req, res) => {
+  try {
+    await ensureLeadsTable();
+    const { id } = req.params;
+    const [lead] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
+    if (!lead || !lead.meetingProofUrl) {
+      return res.status(404).json({ error: 'Meeting proof not found for this lead.' });
+    }
+    if (!userCanAccessLead(lead, req.user)) {
+      return res.status(403).json({ error: 'Not authorized to view this meeting proof.' });
+    }
+    const signedUrl = await getSignedUrl(lead.meetingProofUrl);
+    if (req.query.inline === 'true' && req.headers.accept?.includes('application/json')) {
+      return res.json({ signedUrl, fileName: lead.meetingProofName || 'meeting-proof' });
+    }
+    return res.redirect(signedUrl);
+  } catch (error) {
+    console.error('[LMS] Meeting proof retrieval error:', error);
+    return res.status(500).json({ error: 'Failed to retrieve meeting proof: ' + error.message });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// GET /api/leads/:id/received-doc - Signed URL for Received Document
+// -----------------------------------------------------------------------------
+router.get('/:id/received-doc', authenticateToken, async (req, res) => {
+  try {
+    await ensureLeadsTable();
+    const { id } = req.params;
+    const [lead] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
+    if (!lead || !lead.receivedDocUrl) {
+      return res.status(404).json({ error: 'Received document not found for this lead.' });
+    }
+    if (!userCanAccessLead(lead, req.user)) {
+      return res.status(403).json({ error: 'Not authorized to view this received document.' });
+    }
+    const signedUrl = await getSignedUrl(lead.receivedDocUrl);
+    if (req.query.inline === 'true' && req.headers.accept?.includes('application/json')) {
+      return res.json({ signedUrl, fileName: lead.receivedDocName || 'received-document' });
+    }
+    return res.redirect(signedUrl);
+  } catch (error) {
+    console.error('[LMS] Received document retrieval error:', error);
+    return res.status(500).json({ error: 'Failed to retrieve received document: ' + error.message });
   }
 });
 

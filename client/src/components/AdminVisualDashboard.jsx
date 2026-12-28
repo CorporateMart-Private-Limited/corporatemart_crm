@@ -473,10 +473,9 @@ export default function AdminVisualDashboard({
   ];
   const maxStageVal = Math.max(1, ...stageBars.map((s) => s.count));
 
-  // Top 6 BDMs by collected amount
+  // All BDMs sorted by collected amount
   const topBdms = [...bdmPerformance]
-    .sort((a, b) => Number(b.totalCollected || 0) - Number(a.totalCollected || 0))
-    .slice(0, 6);
+    .sort((a, b) => Number(b.totalCollected || 0) - Number(a.totalCollected || 0));
 
   // Ops aggregates
   const opsTotals = opsPerformance.reduce(
@@ -500,7 +499,17 @@ export default function AdminVisualDashboard({
   );
   const legalWithAgreement = legalForwardedDeals.filter((d) =>
     Boolean(d.legalAgreementUrl) ||
-    (d.documents || []).some((doc) => doc.documentType === 'LEGAL_AGREEMENT' || doc.documentType === 'SERVICE_AGREEMENT')
+    (d.documents || []).some((doc) => {
+      const dt = String(doc.documentType || '').toUpperCase();
+      const titleLower = String(doc.title || '').toLowerCase();
+      return (
+        dt === 'LEGAL_AGREEMENT' ||
+        dt === 'SERVICE_AGREEMENT' ||
+        titleLower.includes('signed document') ||
+        titleLower.includes('signed agreement') ||
+        titleLower.includes('legal service agreement')
+      );
+    })
   ).length;
   const legalWithoutAgreement = Math.max(0, legalForwardedDeals.length - legalWithAgreement);
   const legalAgreePct = legalForwardedDeals.length > 0 ? Math.round((legalWithAgreement / legalForwardedDeals.length) * 100) : 0;
@@ -700,7 +709,7 @@ export default function AdminVisualDashboard({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <TrendingUp className="w-4 h-4 text-emerald-600" />
-              <h3 className="text-base font-bold text-slate-900">Top BDM Performers</h3>
+              <h3 className="text-base font-bold text-slate-900">BDM Performance Leaderboard</h3>
             </div>
             <button
               type="button"
@@ -713,7 +722,7 @@ export default function AdminVisualDashboard({
           {topBdms.length === 0 ? (
             <p className="text-xs text-slate-400 py-6 text-center">No BDM performance data yet.</p>
           ) : (
-            <div className="space-y-3">
+            <div className="space-y-3 max-h-[250px] overflow-y-auto pr-2">
               {topBdms.map((b, idx) => {
                 const target = Number(b.salesTarget || 1);
                 const collected = Number(b.totalCollected || 0);
@@ -752,71 +761,388 @@ export default function AdminVisualDashboard({
         </div>
       </div>
 
-      {/* Row 3b: Dedicated BDM Leads (LMS) Performance Table */}
-      {Array.isArray(lmsAnalytics?.allBdmPerformance) && lmsAnalytics.allBdmPerformance.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">BDM Performance — Leads (LMS)</h3>
-              <p className="text-xs text-slate-500">
-                Showing {lmsAnalytics.allBdmPerformance.length} BDMs • Active, Hot, Warm, Won, Lost, Overdue F/U & Funnel Value
-              </p>
+      {/* Row 3a: Team Performance & Today's Daily Performance */}
+      {(() => {
+        // 1. Group BDMs into teams by leaderName
+        const teamMap = new Map();
+        const normName = (s) => String(s || '').replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
+        bdmPerformance.forEach((b) => {
+          const rawLeader = String(b.leaderName || 'Management').trim() || 'Management';
+          const key = normName(rawLeader) || 'management';
+          if (!teamMap.has(key)) {
+            teamMap.set(key, {
+              leaderName: rawLeader,
+              members: 0,
+              collected: 0,
+              target: 0,
+              deals: 0,
+              activeLeads: 0,
+              hotLeads: 0,
+              overdueLeads: 0,
+            });
+          }
+          const t = teamMap.get(key);
+          t.members += 1;
+          t.collected += Number(b.totalCollected || 0);
+          t.target += Number(b.salesTarget || 0);
+          t.deals += Number(b.dealsCount || 0);
+          const lmsMatch = (lmsAnalytics?.allBdmPerformance || []).find(
+            (m) => normName(m.name || m.bdmName) === normName(b.fullName)
+          );
+          if (lmsMatch) {
+            t.activeLeads += Number(lmsMatch.activeLeads || 0);
+            t.hotLeads += Number(lmsMatch.hotCount || 0);
+            t.overdueLeads += Number(lmsMatch.pendingFollowupsCount || 0);
+          }
+        });
+        const teams = Array.from(teamMap.values()).sort((a, b) => b.collected - a.collected);
+
+        // 2. Today's Performance (IST) from allDeals
+        const istOffsetMs = 5.5 * 60 * 60 * 1000;
+        const todayIstStr = new Date(Date.now() + istOffsetMs).toISOString().slice(0, 10);
+        const toIst = (d) => (d ? new Date(new Date(d).getTime() + istOffsetMs).toISOString().slice(0, 10) : '');
+        const todayDeals = allDeals.filter((d) => toIst(d.createdAt) === todayIstStr);
+        const todayDealsValue = todayDeals.reduce((s, d) => s + Number(d.totalAmount || 0), 0);
+
+        let todayVerifiedAmt = 0;
+        let todayVerifiedCount = 0;
+        let todayPendingAmt = 0;
+        let todayPendingCount = 0;
+        const todayBdmMap = new Map();
+        const ensureTodayBdm = (name, isLeader = false) => {
+          const clean = String(name || 'Unknown').trim() || 'Unknown';
+          const k = normName(clean) || 'unknown';
+          if (!todayBdmMap.has(k)) {
+            const matchedLms = (lmsAnalytics?.allBdmPerformance || []).find((m) => normName(m.name) === k);
+            todayBdmMap.set(k, {
+              name: clean,
+              isLeader: isLeader || Boolean(matchedLms?.isLeader),
+              deals: 0,
+              dealValue: 0,
+              verified: 0,
+              pending: 0,
+            });
+          }
+          return todayBdmMap.get(k);
+        };
+
+        todayDeals.forEach((d) => {
+          const bName = d.bdm?.fullName || 'Unknown';
+          const row = ensureTodayBdm(bName);
+          row.deals += 1;
+          row.dealValue += Number(d.totalAmount || 0);
+        });
+
+        allDeals.forEach((d) => {
+          const bName = d.bdm?.fullName || 'Unknown';
+          (d.payments || []).forEach((p) => {
+            if (p.trancheNumber === 0) return;
+            const pDate = toIst(p.verifiedAt || p.paymentDate || p.createdAt);
+            const cDate = toIst(p.createdAt || p.paymentDate);
+            if (p.status === 'VERIFIED' && pDate === todayIstStr) {
+              const amt = Number(p.amount || 0);
+              todayVerifiedAmt += amt;
+              todayVerifiedCount += 1;
+              ensureTodayBdm(bName).verified += amt;
+            } else if (p.status === 'PENDING_VERIFICATION' && cDate === todayIstStr) {
+              const amt = Number(p.amount || 0);
+              todayPendingAmt += amt;
+              todayPendingCount += 1;
+              ensureTodayBdm(bName).pending += amt;
+            }
+          });
+        });
+
+        const todayBdmRows = Array.from(todayBdmMap.values()).sort(
+          (a, b) => (b.verified + b.pending + b.dealValue) - (a.verified + a.pending + a.dealValue)
+        );
+
+        const teamColors = ['#2563eb', '#059669', '#7c3aed', '#d97706', '#0ea5e9'];
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Team Performance Card */}
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Team Performance</h3>
+                  <p className="text-xs text-slate-500">Grouped by reporting Team Leader • Deals, collections & LMS activity</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab?.('bdm')}
+                  className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  BDM Team <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {teams.length === 0 ? (
+                <p className="text-xs text-slate-400 py-6 text-center">No team data available yet.</p>
+              ) : (
+                <div className="space-y-3 max-h-[260px] overflow-y-auto pr-1">
+                  {teams.map((t, idx) => {
+                    const pct = t.target > 0 ? Math.min(100, Math.round((t.collected / t.target) * 100)) : 0;
+                    const rawPct = t.target > 0 ? Math.round((t.collected / t.target) * 100) : 0;
+                    return (
+                      <div key={t.leaderName} className="p-3 rounded-xl bg-slate-50/70 border border-slate-100 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-bold text-slate-900 truncate">{t.leaderName}</span>
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 shrink-0">
+                              {t.members} {t.members === 1 ? 'member' : 'members'}
+                            </span>
+                          </div>
+                          <span className="font-mono font-bold text-slate-900 shrink-0">
+                            {fmtInr(t.collected)}{' '}
+                            <span className="text-[11px] font-normal text-slate-500">/ ₹{fmtShort(t.target)} ({rawPct}%)</span>
+                          </span>
+                        </div>
+                        <div className="h-2 bg-slate-200/70 rounded-full overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all duration-500"
+                            style={{ width: `${Math.max(t.collected > 0 ? 4 : 0, pct)}%`, backgroundColor: teamColors[idx % teamColors.length] }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 font-mono">
+                          <span>Deals: <strong className="text-slate-900">{t.deals}</strong></span>
+                          <span>Active Leads: <strong className="text-slate-900">{t.activeLeads}</strong></span>
+                          <span style={{ color: '#059669' }}>Hot: <strong>{t.hotLeads}</strong></span>
+                          <span style={{ color: t.overdueLeads > 0 ? '#dc2626' : '#94a3b8' }}>Overdue: <strong>{t.overdueLeads}</strong></span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigateTab?.('lms')}
-              className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer shrink-0"
-            >
-              Open LMS <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+
+            {/* Today's Performance Card */}
+            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Today's Performance</h3>
+                  <p className="text-xs text-slate-500">
+                    Daily snapshot • {new Date(Date.now() + istOffsetMs).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })} (IST)
+                  </p>
+                </div>
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  Live
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="p-3 rounded-xl border" style={{ backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }}>
+                  <div className="text-[10px] font-bold uppercase" style={{ color: '#1d4ed8' }}>New Deals</div>
+                  <div className="text-xl font-extrabold font-mono text-slate-900 mt-0.5">{todayDeals.length}</div>
+                  <div className="text-[10px] font-mono text-blue-700 mt-0.5 truncate">₹{fmtShort(todayDealsValue)}</div>
+                </div>
+                <div className="p-3 rounded-xl border" style={{ backgroundColor: '#ecfdf5', borderColor: '#a7f3d0' }}>
+                  <div className="text-[10px] font-bold uppercase" style={{ color: '#047857' }}>Verified</div>
+                  <div className="text-base font-extrabold font-mono mt-1 truncate" style={{ color: '#064e3b' }}>
+                    ₹{fmtShort(todayVerifiedAmt)}
+                  </div>
+                  <div className="text-[10px] font-mono text-emerald-700 mt-0.5">{todayVerifiedCount} tranche{todayVerifiedCount === 1 ? '' : 's'}</div>
+                </div>
+                <div className="p-3 rounded-xl border" style={{ backgroundColor: '#fffbeb', borderColor: '#fde68a' }}>
+                  <div className="text-[10px] font-bold uppercase" style={{ color: '#b45309' }}>Pending</div>
+                  <div className="text-base font-extrabold font-mono mt-1 truncate" style={{ color: '#78350f' }}>
+                    ₹{fmtShort(todayPendingAmt)}
+                  </div>
+                  <div className="text-[10px] font-mono text-amber-700 mt-0.5">{todayPendingCount} tranche{todayPendingCount === 1 ? '' : 's'}</div>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-100 pt-2.5">
+                <div className="text-[10px] font-bold uppercase text-slate-400 mb-1.5">BDM / Leader Wise Today</div>
+                {todayBdmRows.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-4 text-center">No BDM activity recorded today yet.</p>
+                ) : (
+                  <div className="overflow-x-auto max-h-[165px] overflow-y-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                        <tr>
+                          <th className="py-1.5 px-2">BDM / Leader</th>
+                          <th className="py-1.5 px-1.5 text-center">New Deal</th>
+                          <th className="py-1.5 px-2 text-right" style={{ color: '#047857' }}>Verified</th>
+                          <th className="py-1.5 px-2 text-right" style={{ color: '#b45309' }}>Pending</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {todayBdmRows.map((row) => (
+                          <tr key={row.name} className="hover:bg-slate-50 transition">
+                            <td className="py-2 px-2 font-semibold text-slate-900 whitespace-nowrap">
+                              {row.name}
+                              {row.isLeader && (
+                                <span className="ml-1.5 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                  Leader
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-1.5 text-center font-mono font-bold text-slate-900">
+                              {row.deals}
+                            </td>
+                            <td className="py-2 px-2 text-right font-mono font-bold" style={{ color: row.verified > 0 ? '#047857' : '#94a3b8' }}>
+                              {fmtInr(row.verified)}
+                            </td>
+                            <td className="py-2 px-2 text-right font-mono font-bold" style={{ color: row.pending > 0 ? '#b45309' : '#94a3b8' }}>
+                              {fmtInr(row.pending)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
-          <div className="overflow-x-auto max-h-96 overflow-y-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-bold">
-                <tr>
-                  <th className="py-2.5 px-3">BDM</th>
-                  <th className="py-2.5 px-2 text-center">Total</th>
-                  <th className="py-2.5 px-2 text-center">Active</th>
-                  <th className="py-2.5 px-2 text-center">Hot</th>
-                  <th className="py-2.5 px-2 text-center">Warm</th>
-                  <th className="py-2.5 px-2 text-center">Won</th>
-                  <th className="py-2.5 px-2 text-center">Lost</th>
-                  <th className="py-2.5 px-2 text-center">Overdue F/U</th>
-                  <th className="py-2.5 px-3 text-right">Funnel Value</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {lmsAnalytics.allBdmPerformance.map((m) => (
-                  <tr key={m.name} className="hover:bg-slate-50 transition">
-                    <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap">
-                      <span>{m.name}</span>
-                      {m.isLeader && (
-                        <span className="ml-1.5 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
-                          Leader
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-900">{m.totalLeads ?? 0}</td>
-                    <td className="py-2.5 px-2 text-center font-mono text-slate-700">{m.activeLeads ?? 0}</td>
-                    <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#059669' }}>{m.hotCount ?? 0}</td>
-                    <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#d97706' }}>{m.warmCount ?? 0}</td>
-                    <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#2563eb' }}>{m.closedCount ?? 0}</td>
-                    <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#7c3aed' }}>{m.lostCount ?? 0}</td>
-                    <td className="py-2.5 px-2 text-center font-mono font-bold">
-                      <span style={{ color: (m.pendingFollowupsCount || 0) > 0 ? '#dc2626' : '#94a3b8' }}>
-                        {m.pendingFollowupsCount ?? 0}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
-                      {fmtInr(m.totalFunnel || 0)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        );
+      })()}
+
+      {/* Row 3b: Self & Not Sharing Table + Shared Leads Visual Chart */}
+      {Array.isArray(lmsAnalytics?.allBdmPerformance) && lmsAnalytics.allBdmPerformance.length > 0 && (() => {
+        const lmsList = lmsAnalytics.allBdmPerformance;
+        const selfOnlyList = [...lmsList]
+          .filter((m) => (m.selfNotSharingCount ?? 0) > 0 || m.isLeader)
+          .sort((a, b) => (a.isLeader === b.isLeader ? (b.selfNotSharingFunnel || 0) - (a.selfNotSharingFunnel || 0) : a.isLeader ? -1 : 1));
+        const sharedList = [...lmsList]
+          .filter((m) => (m.selfSharingCount || 0) + (m.sharedByOtherCount || 0) > 0)
+          .sort((a, b) => ((b.selfSharingCount || 0) + (b.sharedByOtherCount || 0)) - ((a.selfSharingCount || 0) + (a.sharedByOtherCount || 0)));
+
+        return (
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            {/* Left: Self & Not Sharing Leads Only (No Duplicates) */}
+            <div className="xl:col-span-7 bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">BDM Performance — Self & Not Sharing</h3>
+                  <p className="text-xs text-slate-500">
+                    Unique self-filled leads only (no shared/duplicate leads) • Showing {selfOnlyList.length} BDMs & Leaders
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab?.('lms')}
+                  className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  Open LMS <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-bold">
+                    <tr>
+                      <th className="py-2.5 px-3">BDM</th>
+                      <th className="py-2.5 px-2 text-center">Total</th>
+                      <th className="py-2.5 px-2 text-center">Active</th>
+                      <th className="py-2.5 px-2 text-center">Hot</th>
+                      <th className="py-2.5 px-2 text-center">Warm</th>
+                      <th className="py-2.5 px-2 text-center">Won</th>
+                      <th className="py-2.5 px-2 text-center">Lost</th>
+                      <th className="py-2.5 px-2 text-center">Overdue</th>
+                      <th className="py-2.5 px-3 text-right">Funnel Value</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {selfOnlyList.map((m) => (
+                      <tr key={m.name} className="hover:bg-slate-50 transition">
+                        <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                          <span>{m.name}</span>
+                          {m.isLeader && (
+                            <span className="ml-1.5 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                              Leader
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-900">{m.selfNotSharingCount ?? 0}</td>
+                        <td className="py-2.5 px-2 text-center font-mono text-slate-700">{m.selfNotSharingActive ?? 0}</td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#059669' }}>{m.selfNotSharingHot ?? 0}</td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#d97706' }}>{m.selfNotSharingWarm ?? 0}</td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#2563eb' }}>{m.selfNotSharingWon ?? 0}</td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: '#7c3aed' }}>{m.selfNotSharingLost ?? 0}</td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold">
+                          <span style={{ color: (m.selfNotSharingOverdue || 0) > 0 ? '#dc2626' : '#94a3b8' }}>
+                            {m.selfNotSharingOverdue ?? 0}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
+                          {fmtInr(m.selfNotSharingFunnel || 0)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Right: Lead Sharing Breakdown List with Funnel Values */}
+            <div className="xl:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Lead Sharing Breakdown</h3>
+                  <p className="text-xs text-slate-500">Active funnel value for Self (Sharing) & Shared by Other</p>
+                </div>
+                <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-600">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: '#f59e0b' }} />
+                    Self (Sharing)
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: '#8b5cf6' }} />
+                    Shared by Other
+                  </span>
+                </div>
+              </div>
+
+              {sharedList.length === 0 ? (
+                <p className="text-xs text-slate-400 text-center py-8">No shared leads found yet.</p>
+              ) : (
+                <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                      <tr>
+                        <th className="py-2.5 px-3">BDM</th>
+                        <th className="py-2.5 px-2 text-center" style={{ color: '#b45309' }}>Self (Sharing)</th>
+                        <th className="py-2.5 px-2 text-center" style={{ color: '#6d28d9' }}>Shared by Other</th>
+                        <th className="py-2.5 px-3 text-right">Total Funnel Value</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {sharedList.map((m) => {
+                        const selfSh = Number(m.selfSharingCount || 0);
+                        const selfVal = Number(m.selfSharingFunnel || 0);
+                        const byOther = Number(m.sharedByOtherCount || 0);
+                        const otherVal = Number(m.sharedByOtherFunnel || 0);
+                        const totalVal = selfVal + otherVal;
+                        return (
+                          <tr key={m.name} className="hover:bg-slate-50 transition">
+                            <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                              {m.name}
+                              {m.isLeader && (
+                                <span className="ml-1.5 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                  Leader
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: selfSh > 0 ? '#b45309' : '#94a3b8' }}>
+                              {selfSh}
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-mono font-bold" style={{ color: byOther > 0 ? '#6d28d9' : '#94a3b8' }}>
+                              {byOther}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {fmtInr(totalVal)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Row 4: Accounts, Legal, RM/Clients & Deleted Records Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
