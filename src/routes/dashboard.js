@@ -1614,4 +1614,107 @@ router.get('/deleted-records', authenticateToken, requireRoles('ADMIN'), async (
   }
 });
 
+// -----------------------------------------------------------------------------
+// Receiving Accounts Active / Inactive Management
+// -----------------------------------------------------------------------------
+const DEFAULT_RECEIVING_ACCOUNTS = [
+  { name: 'Corporatemart private limited', isGst: true, isActive: true, sortOrder: 1 },
+  { name: 'CM Services', isGst: false, isActive: true, sortOrder: 2 },
+  { name: 'Tendermart private limited', isGst: false, isActive: true, sortOrder: 3 },
+];
+
+let receivingAccountsReady = false;
+async function ensureReceivingAccountsTable() {
+  if (receivingAccountsReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "receiving_accounts" (
+      "name" TEXT PRIMARY KEY,
+      "isGst" BOOLEAN NOT NULL DEFAULT true,
+      "isActive" BOOLEAN NOT NULL DEFAULT true,
+      "sortOrder" INTEGER NOT NULL DEFAULT 0,
+      "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  for (const acc of DEFAULT_RECEIVING_ACCOUNTS) {
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO "receiving_accounts" ("name", "isGst", "isActive", "sortOrder")
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT ("name") DO NOTHING`,
+      acc.name,
+      acc.isGst,
+      acc.isActive,
+      acc.sortOrder
+    );
+  }
+  receivingAccountsReady = true;
+}
+
+/**
+ * GET /api/dashboard/receiving-accounts
+ * Authenticated: list all 3 receiving accounts with active/inactive flags
+ */
+router.get('/receiving-accounts', authenticateToken, async (req, res) => {
+  try {
+    await ensureReceivingAccountsTable();
+    const accounts = await prisma.$queryRawUnsafe(
+      `SELECT "name", "isGst", "isActive", "sortOrder" FROM "receiving_accounts" ORDER BY "sortOrder" ASC, "name" ASC`
+    );
+    return res.json({ accounts });
+  } catch (error) {
+    console.error('Receiving accounts fetch error:', error);
+    return res.status(500).json({ error: 'Failed to load receiving accounts.' });
+  }
+});
+
+/**
+ * PATCH /api/dashboard/receiving-accounts
+ * Admin-only: toggle active/inactive status of a receiving account
+ */
+router.patch('/receiving-accounts', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
+  try {
+    await ensureReceivingAccountsTable();
+    const name = String(req.body?.name || '').trim();
+    const isActive = Boolean(req.body?.isActive);
+    if (!name) {
+      return res.status(400).json({ error: 'Account name is required.' });
+    }
+
+    const current = await prisma.$queryRawUnsafe(
+      `SELECT "name", "isGst", "isActive", "sortOrder" FROM "receiving_accounts" ORDER BY "sortOrder" ASC`
+    );
+    const target = current.find((a) => a.name.toLowerCase() === name.toLowerCase());
+    if (!target) {
+      return res.status(404).json({ error: 'Receiving account not found.' });
+    }
+
+    if (!isActive) {
+      const otherActiveCount = current.filter(
+        (a) => a.name !== target.name && a.isActive
+      ).length;
+      if (otherActiveCount === 0) {
+        return res.status(400).json({
+          error: 'At least one receiving account must remain active.',
+        });
+      }
+    }
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE "receiving_accounts" SET "isActive" = $1, "updatedAt" = NOW() WHERE "name" = $2`,
+      isActive,
+      target.name
+    );
+
+    const updated = await prisma.$queryRawUnsafe(
+      `SELECT "name", "isGst", "isActive", "sortOrder" FROM "receiving_accounts" ORDER BY "sortOrder" ASC, "name" ASC`
+    );
+    return res.json({
+      message: `${target.name} marked as ${isActive ? 'Active' : 'Inactive'}.`,
+      accounts: updated,
+    });
+  } catch (error) {
+    console.error('Receiving accounts toggle error:', error);
+    return res.status(500).json({ error: 'Failed to update receiving account status.' });
+  }
+});
+
 module.exports = router;

@@ -227,6 +227,39 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
     }
   }, [dealToEdit, initialData, isOpen]);
 
+  const [activeReceivingAccounts, setActiveReceivingAccounts] = useState(RECEIVING_ACCOUNTS);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let mounted = true;
+    api
+      .get('/dashboard/receiving-accounts')
+      .then((res) => {
+        if (!mounted) return;
+        const rows = Array.isArray(res.data?.accounts) ? res.data.accounts : [];
+        if (rows.length > 0) {
+          const activeNames = rows.filter((a) => a.isActive).map((a) => a.name);
+          if (activeNames.length > 0) {
+            setActiveReceivingAccounts(activeNames);
+            if (!isEditMode) {
+              setForm((prev) => {
+                const stillActive = activeNames.some(
+                  (name) => name.toLowerCase() === String(prev.accountName || '').toLowerCase()
+                );
+                return stillActive ? prev : { ...prev, accountName: activeNames[0] };
+              });
+            }
+          }
+        }
+      })
+      .catch(() => {
+        // Fallback to static RECEIVING_ACCOUNTS
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [isOpen, isEditMode]);
+
   // Form State
   const [form, setForm] = useState({
     companyName: '',
@@ -747,6 +780,12 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
         toast.warning(msg, 'Payment Proof Required');
         return false;
       }
+    }
+    if (!nonGstAccount && !String(form.gstin || '').trim()) {
+      const msg = 'GSTIN Number is mandatory for GST receiving accounts. Enter the 15-character GSTIN or type "NA" if not available.';
+      setError(msg);
+      toast.warning(msg, 'GSTIN Required');
+      return false;
     }
     if (!form.hasDisbursement) {
       const msg = 'Disbursement Percentage: Please select Yes or No.';
@@ -1480,20 +1519,9 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
                       GST Billing Applicable?
                     </label>
                   </div>
-
-                  {form.gstStatus && (
-                    <div>
-                      <label className="text-xs text-slate-700 font-semibold block mb-1">GSTIN Number</label>
-                      <input
-                        type="text"
-                        value={form.gstin}
-                        onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })}
-                        placeholder="27ABCDE1234F1Z5"
-                        maxLength={15}
-                        className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono text-slate-900 focus:border-slate-800 focus:outline-none"
-                      />
-                    </div>
-                  )}
+                  <p className="text-[11px] text-slate-500">
+                    GSTIN is captured in <strong>Step 2</strong> after selecting the payment receiving account.
+                  </p>
                 </div>
               </div>
 
@@ -1681,17 +1709,56 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
                   onChange={(e) => handleAccountNameChange(e.target.value)}
                   className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-800"
                 >
-                  {RECEIVING_ACCOUNTS.map((acc) => (
+                  {activeReceivingAccounts.map((acc) => (
                     <option key={acc} value={acc}>
                       {acc}
                     </option>
                   ))}
+                  {isEditMode &&
+                    form.accountName &&
+                    !activeReceivingAccounts.some(
+                      (a) => a.toLowerCase() === String(form.accountName || '').toLowerCase()
+                    ) && (
+                      <option value={form.accountName}>
+                        {form.accountName} (Inactive)
+                      </option>
+                    )}
                 </select>
                 {nonGstAccount && (
                   <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
                     Non-GST Account selected: 0% GST applies — Deal Amount equals total payable without GST.
                   </p>
                 )}
+
+                {/* GSTIN Number (moved from Step 1 — mandatory for GST accounts, optional for Non-GST) */}
+                <div className="pt-2 border-t border-slate-200/80 space-y-1">
+                  <label className="text-xs text-slate-700 font-semibold block">
+                    GSTIN Number{' '}
+                    {nonGstAccount ? (
+                      <span className="text-slate-400 font-normal">(Optional for Non-GST account)</span>
+                    ) : (
+                      <span className="text-rose-500">*</span>
+                    )}
+                  </label>
+                  <input
+                    type="text"
+                    required={!nonGstAccount}
+                    value={form.gstin}
+                    onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })}
+                    placeholder={nonGstAccount ? 'Optional (leave blank if Non-GST)' : '24ABCDE1234F1Z5 or NA'}
+                    maxLength={15}
+                    className={`w-full bg-white border rounded-lg px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none ${
+                      !nonGstAccount && !form.gstin.trim()
+                        ? 'border-amber-300 focus:border-slate-800'
+                        : 'border-slate-300 focus:border-slate-800'
+                    }`}
+                  />
+                  {!nonGstAccount && (
+                    <p className="text-[11px] text-slate-500">
+                      Mandatory for GST account. Enter 15-character GSTIN, or type <strong>NA</strong> if not available (Accounts can update it later).
+                    </p>
+                  )}
+                </div>
               </div>
 
               {/* 2. Services Scope & Bifurcation */}

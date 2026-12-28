@@ -513,6 +513,45 @@ export default function AdminDashboard({
   // Export menu toggle
   const [showExportMenu, setShowExportMenu] = useState(false);
 
+  // Receiving Accounts active/inactive state
+  const [receivingAccounts, setReceivingAccounts] = useState([]);
+  const [togglingAccountName, setTogglingAccountName] = useState(null);
+
+  const fetchReceivingAccounts = async () => {
+    try {
+      const res = await api.get('/dashboard/receiving-accounts');
+      if (Array.isArray(res.data?.accounts)) {
+        setReceivingAccounts(res.data.accounts);
+      }
+    } catch {
+      // silent fallback
+    }
+  };
+
+  useEffect(() => {
+    if (activeSubTab === 'accounts') {
+      fetchReceivingAccounts();
+    }
+  }, [activeSubTab]);
+
+  const handleToggleReceivingAccount = async (acc) => {
+    try {
+      setTogglingAccountName(acc.name);
+      const res = await api.patch('/dashboard/receiving-accounts', {
+        name: acc.name,
+        isActive: !acc.isActive,
+      });
+      if (Array.isArray(res.data?.accounts)) {
+        setReceivingAccounts(res.data.accounts);
+      }
+      toast.success(res.data?.message || `${acc.name} updated.`);
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to update account status.');
+    } finally {
+      setTogglingAccountName(null);
+    }
+  };
+
   // Member management modal state
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
@@ -2530,6 +2569,72 @@ export default function AdminDashboard({
               <Download className="w-3.5 h-3.5" />
               <span>Export Accounts Report</span>
             </button>
+          </div>
+
+          {/* Receiving Accounts Active / Inactive Control */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Receiving Accounts Control</h3>
+                <p className="text-xs text-slate-500">
+                  Toggle accounts Active / Inactive — inactive accounts are hidden from the New Deal modal
+                </p>
+              </div>
+              <span className="text-[11px] font-semibold text-slate-500">
+                Active: <strong className="text-emerald-700">{receivingAccounts.filter((a) => a.isActive).length}</strong> / {receivingAccounts.length || 3}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {receivingAccounts.map((acc) => {
+                const isBusy = togglingAccountName === acc.name;
+                return (
+                  <div
+                    key={acc.name}
+                    className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 transition ${
+                      acc.isActive
+                        ? 'bg-emerald-50/40 border-emerald-200'
+                        : 'bg-slate-50 border-slate-200 opacity-75'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-xs font-bold text-slate-900 truncate">{acc.name}</div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                            acc.isGst
+                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {acc.isGst ? 'GST' : 'Non-GST'}
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                            acc.isActive
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}
+                        >
+                          {acc.isActive ? 'Active' : 'Inactive'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleToggleReceivingAccount(acc)}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 disabled:opacity-50 ${
+                        acc.isActive
+                          ? 'bg-white hover:bg-rose-50 text-rose-700 border-rose-200'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                      }`}
+                    >
+                      {isBusy ? '...' : acc.isActive ? 'Deactivate' : 'Activate'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

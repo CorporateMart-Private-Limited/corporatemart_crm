@@ -80,6 +80,9 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
   const [isEditingPan, setIsEditingPan] = useState(false);
   const [panInput, setPanInput] = useState('');
   const [savingPan, setSavingPan] = useState(false);
+  const [isEditingGstin, setIsEditingGstin] = useState(false);
+  const [gstinInput, setGstinInput] = useState('');
+  const [savingGstin, setSavingGstin] = useState(false);
   const [verifyingPan, setVerifyingPan] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [activeDashboardMetric, setActiveDashboardMetric] = useState(null); // null | 'total' | 'received' | 'pending'
@@ -211,6 +214,8 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
     if (selectedDeal) {
       setTransactionRemark(selectedDeal.payments?.[0]?.narration || '');
       setPanInput(selectedDeal.client?.panNumber || '');
+      setGstinInput(selectedDeal.client?.gstin || '');
+      setIsEditingGstin(false);
       setIsEditingPan(false);
     }
   }, [selectedDeal?.id]);
@@ -271,6 +276,28 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
       toast.error(err.response?.data?.error || 'Failed to update PAN number.');
     } finally {
       setSavingPan(false);
+    }
+  };
+
+  const handleSaveGstin = async () => {
+    if (!selectedDeal) return;
+    const formatted = gstinInput.trim().toUpperCase();
+    if (formatted && formatted !== 'NA' && formatted.length !== 15) {
+      toast.warning('Enter a 15-character GSTIN, "NA", or leave blank.');
+      return;
+    }
+    try {
+      setSavingGstin(true);
+      setFeedback(null);
+      await api.patch(`/deals/${selectedDeal.id}/gstin`, { gstin: formatted });
+      toast.success(`Client GSTIN updated to ${formatted || 'Blank'}`);
+      setIsEditingGstin(false);
+      await fetchAccountsQueue();
+      onRefreshParent?.();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to update GSTIN number.');
+    } finally {
+      setSavingGstin(false);
     }
   };
 
@@ -1128,6 +1155,8 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
                           type="button"
                           onClick={() => {
                             setPanInput(selectedDeal.client?.panNumber || '');
+      setGstinInput(selectedDeal.client?.gstin || '');
+      setIsEditingGstin(false);
                             setIsEditingPan(true);
                           }}
                           className="text-[11px] text-slate-600 hover:text-slate-900 font-semibold flex items-center gap-1 hover:underline"
@@ -1175,6 +1204,8 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
                             type="button"
                             onClick={() => {
                               setPanInput(selectedDeal.client?.panNumber || '');
+      setGstinInput(selectedDeal.client?.gstin || '');
+      setIsEditingGstin(false);
                               setIsEditingPan(false);
                             }}
                             className="px-2 py-1.5 text-slate-500 hover:text-slate-800 text-xs"
@@ -1398,11 +1429,56 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
                     </span>
                   </div>
 
-                  <div className="p-3 bg-white border border-slate-200 rounded-lg">
-                    <span className="text-slate-500 block text-xs font-medium">GSTIN</span>
-                    <span className="font-mono font-semibold text-sm text-slate-900 mt-0.5 block">
-                      {selectedDeal.client.gstin || 'Non-GST'}
-                    </span>
+                  <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 block text-xs font-medium">GSTIN</span>
+                      {!isEditingGstin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGstinInput(selectedDeal.client.gstin || '');
+                            setIsEditingGstin(true);
+                          }}
+                          className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="w-3 h-3" /> Edit
+                        </button>
+                      )}
+                    </div>
+                    {!isEditingGstin ? (
+                      <span className="font-mono font-semibold text-sm text-slate-900 block">
+                        {selectedDeal.client.gstin || 'Non-GST'}
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={gstinInput}
+                          onChange={(e) => setGstinInput(e.target.value.toUpperCase())}
+                          placeholder="15-digit GSTIN or NA"
+                          maxLength={15}
+                          className="flex-1 min-w-0 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs font-mono text-slate-900 focus:outline-none focus:border-slate-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSaveGstin}
+                          disabled={savingGstin}
+                          className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Save className="w-3 h-3" /> {savingGstin ? '...' : 'Save'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsEditingGstin(false);
+                            setGstinInput(selectedDeal.client.gstin || '');
+                          }}
+                          className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[11px] font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="p-3 bg-white border border-slate-200 rounded-lg">

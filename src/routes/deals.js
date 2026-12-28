@@ -8,6 +8,7 @@ const { archiveDeletedRecord } = require('../lib/deletedRecords');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
 const { notifyCustomerStageChange, buildStageEmailHtml } = require('../lib/emailService');
 const { sendEmail } = require('../lib/mailer');
+const { generateAndSendInvoiceForPayment } = require('../lib/invoiceGenerator');
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -2023,7 +2024,22 @@ router.post('/:id/accounts-verify', authenticateToken, requireRoles('ACCOUNTS', 
         remarks: `Accounts ${req.user.fullName} verified payment, PAN, and forwarded file to Legal. Notes: ${notes || 'N/A'}${dealRemarkUpdate ? ` | Txn Remark: "${dealRemarkUpdate}"` : ''}`,
       });
 
-      return res.json({ message: 'Accounts verification approved. File forwarded to Legal queue.' });
+      // Auto-generate & email Tax Invoice for Tranche #1 (non-blocking)
+      let invoiceResult = null;
+      if (tranche1?.id) {
+        invoiceResult = await generateAndSendInvoiceForPayment({
+          dealId: deal.id,
+          paymentId: tranche1.id,
+          actorUserId: req.user.id,
+        });
+      }
+
+      return res.json({
+        message: invoiceResult?.invoiceNo
+          ? `Accounts verification approved. Invoice ${invoiceResult.invoiceNo} generated${invoiceResult.emailedTo ? ` & emailed to ${invoiceResult.emailedTo}` : ''}. File forwarded to Legal queue.`
+          : 'Accounts verification approved. File forwarded to Legal queue.',
+        invoice: invoiceResult,
+      });
     } else if (action === 'REJECT') {
       if (!notes) {
         return res.status(400).json({ error: 'Discrepancy reason is mandatory when returning a file to BDM.' });
@@ -2158,6 +2174,50 @@ router.patch('/:id/pan', authenticateToken, requireRoles('ACCOUNTS', 'ADMIN', 'B
   } catch (error) {
     console.error('Update PAN error:', error);
     return res.status(500).json({ error: 'Failed to update PAN number.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// PATCH /api/deals/:id/gstin - Accounts / Admin updates client GSTIN number
+// -----------------------------------------------------------------------------
+router.patch('/:id/gstin', authenticateToken, requireRoles('ACCOUNTS', 'ADMIN', 'BDM', 'LEGAL'), async (req, res) => {
+  try {
+    const rawGstin = String(req.body?.gstin ?? '').trim().toUpperCase();
+    if (rawGstin && rawGstin !== 'NA' && rawGstin.length !== 15) {
+      return res.status(400).json({ error: 'Invalid GSTIN. Enter a 15-character GSTIN, "NA", or leave blank.' });
+    }
+
+    const deal = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: { client: true },
+    });
+
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    const valueToSave = rawGstin || null;
+    const updatedClient = await prisma.client.update({
+      where: { id: deal.clientId },
+      data: {
+        gstin: valueToSave,
+        ...(valueToSave && valueToSave !== 'NA' ? { gstStatus: true } : {}),
+      },
+    });
+
+    await recordAuditLog({
+      dealId: deal.id,
+      userId: req.user.id,
+      action: 'CLIENT_GSTIN_UPDATED',
+      fromStage: deal.stage,
+      toStage: deal.stage,
+      remarks: `Client GSTIN updated to "${valueToSave || 'Blank'}" by ${req.user.fullName} (${req.user.role}).`,
+    });
+
+    return res.json({ message: 'Client GSTIN updated successfully.', client: updatedClient });
+  } catch (error) {
+    console.error('Update GSTIN error:', error);
+    return res.status(500).json({ error: 'Failed to update GSTIN number.' });
   }
 });
 
@@ -2553,10 +2613,20 @@ router.post(
           remarks: `Accounts ${req.user.fullName} verified balance payment Tranche #${paymentToVerify.trancheNumber} of ₹${paymentAmount}. Deal now ₹${newAmountReceived}/₹${totalDealAmount} paid. Part-payment lock released. ${notes || ''}`,
         });
 
+        // Auto-generate & email Tax Invoice for verified balance tranche (non-blocking)
+        const invoiceResult = await generateAndSendInvoiceForPayment({
+          dealId: deal.id,
+          paymentId: paymentToVerify.id,
+          actorUserId: req.user.id,
+        });
+
         return res.json({
-          message: `Balance payment of ₹${paymentAmount} verified! Total received: ₹${newAmountReceived}. Part-payment lock released for Operations.`,
+          message: invoiceResult?.invoiceNo
+            ? `Balance payment of ₹${paymentAmount} verified! Invoice ${invoiceResult.invoiceNo} generated${invoiceResult.emailedTo ? ` & emailed to ${invoiceResult.emailedTo}` : ''}.`
+            : `Balance payment of ₹${paymentAmount} verified! Total received: ₹${newAmountReceived}. Part-payment lock released for Operations.`,
           pendingAmount: newPendingAmount,
           isFullyPaid,
+          invoice: invoiceResult,
         });
       } else if (action === 'REJECT') {
         if (!notes) {
