@@ -1706,8 +1706,19 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
       const tranche1AmountChanged = Math.abs(receivedVal - prevTranche1Amount) > 0.01;
       const totalAmountChanged = Math.abs(totalVal - prevTotalAmount) > 0.01;
       const accountChanged = selectedAccount.toUpperCase() !== (deal.receivingAccount || '').toUpperCase();
+      const returnDirectlyToOps = Boolean(
+        resubmit &&
+        deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
+        deal.isAccountsVerified &&
+        deal.isLegalVerified &&
+        !tranche1AmountChanged &&
+        !accountChanged
+      );
+      if (returnDirectlyToOps) {
+        newStage = 'STAGE_06_OPERATIONS_PROCESSING';
+      }
       const needsAccountsReverification =
-        (resubmit && newStage === 'STAGE_04_ACCOUNTS_VERIFICATION') ||
+        (resubmit && !returnDirectlyToOps && newStage === 'STAGE_04_ACCOUNTS_VERIFICATION') ||
         tranche1AmountChanged ||
         accountChanged;
 
@@ -1826,7 +1837,12 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
     }, { maxWait: 15000, timeout: 30000 });
 
     const auditAction = resubmit ? 'DEAL_RESUBMITTED_BY_BDM' : 'DEAL_UPDATED_BY_BDM';
-    const targetDeptName = newStage === 'STAGE_05_LEGAL_VERIFICATION' ? 'Legal' : 'Accounts';
+    const targetDeptName =
+      newStage === 'STAGE_06_OPERATIONS_PROCESSING'
+        ? 'Operations'
+        : newStage === 'STAGE_05_LEGAL_VERIFICATION'
+        ? 'Legal'
+        : 'Accounts';
     const auditRemarks = resubmit
       ? `BDM ${req.user.fullName} updated deal details, re-entered information, and re-submitted application to ${targetDeptName} for verification.`
       : `BDM ${req.user.fullName} updated deal details.`;
