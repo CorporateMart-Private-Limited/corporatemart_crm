@@ -52,6 +52,24 @@ router.post('/signed-upload-url', authenticateToken, async (req, res) => {
       }
       const cleanName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
       targetPath = `leads/quotations/${Date.now()}_${cleanName}`;
+    } else if (folder === 'leads/meeting-proofs') {
+      const ext = path.extname(fileName).toLowerCase();
+      if (!['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic'].includes(ext)) {
+        return res.status(400).json({
+          error: `Invalid file format (${ext}). Only image files (JPG, PNG, WEBP, GIF, HEIC) are allowed for meeting proof.`,
+        });
+      }
+      const cleanName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      targetPath = `leads/meeting-proofs/${Date.now()}_${cleanName}`;
+    } else if (folder === 'leads/received-docs') {
+      const ext = path.extname(fileName).toLowerCase();
+      if (!['.pdf', '.doc', '.docx', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic'].includes(ext)) {
+        return res.status(400).json({
+          error: `Invalid file format (${ext}). Only PDF, Word, or image files are allowed for received documents.`,
+        });
+      }
+      const cleanName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      targetPath = `leads/received-docs/${Date.now()}_${cleanName}`;
     } else {
       if (!dealId) {
         return res.status(400).json({ error: 'Deal ID is required.' });
