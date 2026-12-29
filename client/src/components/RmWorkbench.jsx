@@ -139,7 +139,10 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
   const [pagination, setPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 1 });
   const [activeTab, setActiveTab] = useState('ALL'); // 'ALL' | 'ACTIVE_FILING' | 'READY_HANDOVER' | 'CLOSED'
   const [searchQuery, setSearchQuery] = useState('');
-  const [ageFilter, setAgeFilter] = useState('ALL'); // 'ALL' | '60' | '90'
+  const [createdDateFilter, setCreatedDateFilter] = useState(''); // 'YYYY-MM-DD'
+  const [ageFilter, setAgeFilter] = useState('ALL'); // 'ALL' | '25' | '50'
+  const [sendingReminderDealId, setSendingReminderDealId] = useState(null);
+  const [sentReminderDealIds, setSentReminderDealIds] = useState({});
 
   // RM Communication state
   const [copiedServiceId, setCopiedServiceId] = useState(null);
@@ -220,6 +223,8 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
         limit: 10,
       };
       if (searchQuery.trim()) params.search = searchQuery.trim();
+      if (createdDateFilter) params.createdDate = createdDateFilter;
+      if (ageFilter === '25' || ageFilter === '50') params.minAgeDays = ageFilter;
       const res = await api.get('/deals', { params });
       const fetchedDeals = res.data.deals || [];
       setDeals(fetchedDeals);
@@ -264,7 +269,26 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
       fetchRmQueue(1);
     }, 250);
     return () => clearTimeout(timer);
-  }, [searchQuery]);
+  }, [searchQuery, createdDateFilter, ageFilter]);
+
+  const handleSendReviewReminder = async (deal, e) => {
+    if (e) e.stopPropagation();
+    if (!deal) return;
+    if (!deal.client?.email) {
+      toast.warning('Client email address is missing on this deal.');
+      return;
+    }
+    try {
+      setSendingReminderDealId(deal.id);
+      const res = await api.post(`/deals/${deal.id}/rm-review-reminder`);
+      setSentReminderDealIds((prev) => ({ ...prev, [deal.id]: true }));
+      toast.success(res.data?.message || `Reminder email sent to ${deal.client.email}`);
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to send reminder email.');
+    } finally {
+      setSendingReminderDealId(null);
+    }
+  };
 
   const handleAddRenewal = (template) => {
     const futureDate = new Date(Date.now() + template.dueMonths * 30 * 24 * 60 * 60 * 1000)
@@ -400,6 +424,14 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
     return Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
   };
 
+  const getIstDateKey = (dateVal) => {
+    if (!dateVal) return '';
+    const d = new Date(dateVal);
+    if (Number.isNaN(d.getTime())) return '';
+    const ist = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
+    return ist.toISOString().slice(0, 10);
+  };
+
   // Filter deals
   const filteredDeals = useMemo(() => {
     return deals.filter((d) => {
@@ -416,8 +448,13 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
         if (d.stage !== 'CLOSED') return false;
       }
 
+      // Specific created date filter (IST)
+      if (createdDateFilter && getIstDateKey(d.createdAt) !== createdDateFilter) {
+        return false;
+      }
+
       // Deal age filter (since created)
-      if (ageFilter === '60' || ageFilter === '90') {
+      if (ageFilter === '25' || ageFilter === '50') {
         const minDays = Number(ageFilter);
         if (getDaysSinceCreated(d.createdAt) < minDays) return false;
       }
@@ -437,7 +474,7 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
 
       return true;
     });
-  }, [deals, activeTab, ageFilter, searchQuery]);
+  }, [deals, activeTab, createdDateFilter, ageFilter, searchQuery]);
 
   // Derived selected deal status
   const selectedDealTotalServices = selectedDeal?.services?.length || 0;
@@ -450,8 +487,8 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
   const activeFilingCount = deals.filter((d) => d.stage !== 'CLOSED' && !(d.services?.length > 0 && d.services.every((s) => s.status === 'COMPLETED'))).length;
   const readyHandoverCount = deals.filter((d) => d.stage !== 'CLOSED' && d.services?.length > 0 && d.services.every((s) => s.status === 'COMPLETED')).length;
   const closedCount = deals.filter((d) => d.stage === 'CLOSED').length;
-  const age60Count = deals.filter((d) => getDaysSinceCreated(d.createdAt) >= 60).length;
-  const age90Count = deals.filter((d) => getDaysSinceCreated(d.createdAt) >= 90).length;
+  const age25Count = deals.filter((d) => getDaysSinceCreated(d.createdAt) >= 25).length;
+  const age50Count = deals.filter((d) => getDaysSinceCreated(d.createdAt) >= 50).length;
 
   if (loading && deals.length === 0) {
     return (
@@ -569,10 +606,35 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
               />
             </div>
 
+            {/* Created Date Filter */}
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1 shrink-0">
+                <Calendar className="w-3 h-3 text-slate-400" /> Created Date:
+              </span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={createdDateFilter}
+                  onChange={(e) => setCreatedDateFilter(e.target.value)}
+                  className="bg-white border border-slate-300 rounded-md px-2 py-1 text-[11px] font-medium text-slate-800 focus:outline-none focus:border-slate-800"
+                />
+                {createdDateFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setCreatedDateFilter('')}
+                    className="px-2 py-1 rounded-md text-[11px] font-semibold text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                    title="Clear date filter"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
             {/* Deal Age Filter (Days Since Created) */}
             <div className="flex items-center justify-between gap-1.5 pt-0.5">
               <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1 shrink-0">
-                <Calendar className="w-3 h-3 text-slate-400" /> Since Created:
+                <Clock className="w-3 h-3 text-slate-400" /> Since Created:
               </span>
               <div className="flex items-center gap-1">
                 <button
@@ -588,25 +650,25 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAgeFilter((prev) => (prev === '60' ? 'ALL' : '60'))}
+                  onClick={() => setAgeFilter((prev) => (prev === '25' ? 'ALL' : '25'))}
                   className={`px-2 py-1 rounded-md text-[11px] font-medium border transition ${
-                    ageFilter === '60'
+                    ageFilter === '25'
                       ? 'bg-amber-600 text-white border-amber-600'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
                   }`}
                 >
-                  60 Days ({age60Count})
+                  25 Days ({age25Count})
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAgeFilter((prev) => (prev === '90' ? 'ALL' : '90'))}
+                  onClick={() => setAgeFilter((prev) => (prev === '50' ? 'ALL' : '50'))}
                   className={`px-2 py-1 rounded-md text-[11px] font-medium border transition ${
-                    ageFilter === '90'
+                    ageFilter === '50'
                       ? 'bg-rose-600 text-white border-rose-600'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50'
                   }`}
                 >
-                  90 Days ({age90Count})
+                  50 Days ({age50Count})
                 </button>
               </div>
             </div>
@@ -673,7 +735,7 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
                     </div>
 
                     {/* Progress Indicator */}
-                    <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
+                    <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] gap-2">
                       <span className="text-slate-500">
                         BDM: <strong className="text-slate-700">{d.bdm?.fullName?.split(' ')[0] || 'N/A'}</strong>
                         {d.createdAt && (
@@ -682,25 +744,49 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
                           </span>
                         )}
                       </span>
-                      <span
-                        className={`font-semibold flex items-center gap-1 ${
-                          allDone
-                            ? 'text-emerald-700'
-                            : 'text-sky-700'
-                        }`}
-                      >
-                        {allDone ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>All Done ({doneSvc}/{totalSvc})</span>
-                          </>
-                        ) : (
-                          <>
-                            <Clock className="w-3.5 h-3.5 text-sky-600" />
-                            <span>{doneSvc}/{totalSvc} Done</span>
-                          </>
+                      <div className="flex items-center gap-2">
+                        {(ageFilter === '25' || ageFilter === '50') && (
+                          <button
+                            type="button"
+                            disabled={sendingReminderDealId === d.id}
+                            onClick={(e) => handleSendReviewReminder(d, e)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold border flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
+                              sentReminderDealIds[d.id]
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                                : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                            }`}
+                            title={`Send review reminder email to ${d.client?.email || 'client'}`}
+                          >
+                            <Mail className="w-3 h-3" />
+                            <span>
+                              {sendingReminderDealId === d.id
+                                ? 'Sending...'
+                                : sentReminderDealIds[d.id]
+                                  ? 'Sent'
+                                  : 'Reminder'}
+                            </span>
+                          </button>
                         )}
-                      </span>
+                        <span
+                          className={`font-semibold flex items-center gap-1 ${
+                            allDone
+                              ? 'text-emerald-700'
+                              : 'text-sky-700'
+                          }`}
+                        >
+                          {allDone ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>All Done ({doneSvc}/{totalSvc})</span>
+                            </>
+                          ) : (
+                            <>
+                              <Clock className="w-3.5 h-3.5 text-sky-600" />
+                              <span>{doneSvc}/{totalSvc} Done</span>
+                            </>
+                          )}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 );
@@ -790,13 +876,32 @@ export default function RmWorkbench({ currentUser, onRefreshParent, onOpenDossie
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onOpenDossier && onOpenDossier(selectedDeal.id)}
-                  className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-md border border-slate-300 flex items-center gap-1.5 transition shadow-xs whitespace-nowrap"
-                >
-                  <Eye className="w-4 h-4 text-slate-500" /> Full Modal Dossier
-                </button>
+                <div className="flex items-center gap-2">
+                  {(ageFilter === '25' || ageFilter === '50') && (
+                    <button
+                      type="button"
+                      disabled={sendingReminderDealId === selectedDeal.id}
+                      onClick={(e) => handleSendReviewReminder(selectedDeal, e)}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-md flex items-center gap-1.5 transition shadow-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>
+                        {sendingReminderDealId === selectedDeal.id
+                          ? 'Sending...'
+                          : sentReminderDealIds[selectedDeal.id]
+                            ? 'Reminder Sent'
+                            : 'Send Reminder'}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenDossier && onOpenDossier(selectedDeal.id)}
+                    className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-md border border-slate-300 flex items-center gap-1.5 transition shadow-xs whitespace-nowrap"
+                  >
+                    <Eye className="w-4 h-4 text-slate-500" /> Full Modal Dossier
+                  </button>
+                </div>
               </div>
                 );
               })()}

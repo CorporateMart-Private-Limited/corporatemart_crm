@@ -650,7 +650,7 @@ router.get('/clients/search', authenticateToken, async (req, res) => {
 
 router.get('/', authenticateToken, async (req, res) => {
   try {
-    const { stage, roleFilter, search, queueTab } = req.query;
+    const { stage, roleFilter, search, queueTab, createdDate, minAgeDays } = req.query;
     const cacheKey = `${req.user.id}:${req.user.role}:${req.originalUrl}`;
     const cached = dealsCache.get(cacheKey);
     if (!req.query.refresh && cached && Date.now() - cached.timestamp < DEALS_CACHE_TTL_MS) {
@@ -809,6 +809,30 @@ router.get('/', authenticateToken, async (req, res) => {
           { bdm: { fullName: { contains: search.trim(), mode: 'insensitive' } } },
           { coBdms: { some: { fullName: { contains: search.trim(), mode: 'insensitive' } } } },
         ],
+      });
+    }
+
+    // Filter by exact creation date (YYYY-MM-DD in IST +05:30)
+    if (createdDate && /^\d{4}-\d{2}-\d{2}$/.test(String(createdDate).trim())) {
+      const cleanDate = String(createdDate).trim();
+      const startOfDay = new Date(`${cleanDate}T00:00:00.000+05:30`);
+      const endOfDay = new Date(`${cleanDate}T23:59:59.999+05:30`);
+      conditions.push({
+        createdAt: {
+          gte: startOfDay,
+          lte: endOfDay,
+        },
+      });
+    }
+
+    // Filter by minimum age in days since creation (e.g. 25, 50)
+    const parsedMinAgeDays = Number(minAgeDays);
+    if (Number.isFinite(parsedMinAgeDays) && parsedMinAgeDays > 0) {
+      const cutoffDate = new Date(Date.now() - parsedMinAgeDays * 24 * 60 * 60 * 1000);
+      conditions.push({
+        createdAt: {
+          lte: cutoffDate,
+        },
       });
     }
 
@@ -4135,6 +4159,73 @@ router.patch('/:id/count-in-last-month', authenticateToken, requireRoles('ADMIN'
   } catch (err) {
     console.error('Count in last month failed:', err);
     return res.status(500).json({ error: err.message || 'Failed to move deal to last month.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// POST /api/deals/:id/rm-review-reminder - RM sends "Application Under Review" email
+// -----------------------------------------------------------------------------
+router.post('/:id/rm-review-reminder', authenticateToken, requireRoles('RM', 'ADMIN'), async (req, res) => {
+  try {
+    const deal = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: {
+        client: true,
+        services: true,
+      },
+    });
+
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    const clientEmail = (deal.client?.email || '').trim();
+    if (!clientEmail || !clientEmail.includes('@')) {
+      return res.status(400).json({ error: 'Client email address is missing or invalid on this deal.' });
+    }
+
+    const clientName = deal.client?.clientName || deal.client?.companyName || 'Valued Client';
+    const companyName = deal.client?.companyName || deal.dealCode;
+    const serviceNames = (deal.services || []).map((s) => s.serviceName).filter(Boolean);
+
+    await sendEmail({
+      to: clientEmail,
+      subject: `Application Status Update: Under Review at Centers — ${companyName} (${deal.dealCode})`,
+      html: `
+        <div style="font-family: Arial, sans-serif; color: #1e293b; font-size: 14px; line-height: 1.6; max-width: 600px;">
+          <p>Dear <strong>${clientName}</strong>,</p>
+          <p>Greetings from <strong>CorporateMart</strong>.</p>
+          <p>We would like to assure you that your application for <strong>${companyName}</strong> (Reference: <strong>${deal.dealCode}</strong>) is currently <strong>under review at the respective centers / authorities</strong>.</p>
+          ${
+            serviceNames.length > 0
+              ? `<p style="margin: 12px 0 6px;"><strong>Services in Progress:</strong></p>
+                 <ul style="margin: 0 0 12px; padding-left: 18px; color: #334155;">
+                   ${serviceNames.map((name) => `<li>${name}</li>`).join('')}
+                 </ul>`
+              : ''
+          }
+          <p>Our team is actively tracking the review process and will notify you immediately as soon as there is any update or approval from the center.</p>
+          <p style="margin-top: 20px; color: #475569;">Warm regards,<br/><strong>Relationship Management Team</strong><br/>CorporateMart</p>
+        </div>
+      `,
+    });
+
+    await recordAuditLog({
+      dealId: deal.id,
+      userId: req.user.id,
+      action: 'RM_REVIEW_REMINDER_SENT',
+      fromStage: deal.stage,
+      toStage: deal.stage,
+      remarks: `RM ${req.user.fullName} sent "Application Under Review in Centers" reminder email to ${clientEmail}.`,
+    });
+
+    return res.json({
+      message: `Reminder email sent to ${clientEmail}`,
+      emailedTo: clientEmail,
+    });
+  } catch (error) {
+    console.error('RM review reminder email error:', error);
+    return res.status(500).json({ error: 'Failed to send reminder email.' });
   }
 });
 

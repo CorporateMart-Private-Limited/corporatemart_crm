@@ -18,6 +18,7 @@ import {
   Trophy,
   Sparkles,
   Crown,
+  ChevronRight,
 } from 'lucide-react';
 import api from '../lib/api';
 import OpsManagerVisualDashboard from './OpsManagerVisualDashboard';
@@ -1183,35 +1184,275 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
 
       {/* 6. RM SECTOR DASHBOARD */}
       {data.role === 'RM' && data.summary && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <KpiCard
-            label="Pending RM Handover"
-            value={data.summary.pendingHandoverCount}
-            sub="Ready for client handover & closure"
-            icon={Send}
-            tone="amber"
-            onClick={() => onNavigateTab?.('rm')}
-          />
-          <KpiCard
-            label="Closed Deals"
-            value={data.summary.closedDealsCount}
-            sub={`This month: ${data.summary.monthClosedCount} • Today: ${data.summary.todayClosedCount}`}
-            icon={CheckCircle2}
-            tone="emerald"
-          />
-          <KpiCard
-            label="Handover Completion Rate"
-            value={`${data.summary.handoverRate}%`}
-            sub="Closed vs total RM-stage deals"
-            icon={TrendingUp}
-            tone="indigo"
-          />
-          <KpiCard
-            label="Total Closed Deal Value"
-            value={fmtInr(data.summary.totalClosedValue)}
-            sub="Completed & handed-over portfolio"
-            icon={Briefcase}
-          />
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <KpiCard
+              label="Pending RM Handover"
+              value={data.summary.pendingHandoverCount}
+              sub="Ready for client handover & closure"
+              icon={Send}
+              tone="amber"
+              onClick={() => onNavigateTab?.('rm')}
+            />
+            <KpiCard
+              label="Closed Deals"
+              value={data.summary.closedDealsCount}
+              sub={`This month: ${data.summary.monthClosedCount} • Today: ${data.summary.todayClosedCount}`}
+              icon={CheckCircle2}
+              tone="emerald"
+            />
+            <KpiCard
+              label="Handover Completion Rate"
+              value={`${data.summary.handoverRate}%`}
+              sub="Closed vs total RM-stage deals"
+              icon={TrendingUp}
+              tone="indigo"
+            />
+            <KpiCard
+              label="Total Closed Deal Value"
+              value={fmtInr(data.summary.totalClosedValue)}
+              sub="Completed & handed-over portfolio"
+              icon={Briefcase}
+            />
+          </div>
+
+          {/* Accounts Desk & Legal Scrutiny Summary Cards */}
+          {(data.accountsDesk || data.legalScrutiny) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {data.accountsDesk && (
+                <div
+                  onClick={() => document.getElementById('rm-accounts-queue-table')?.scrollIntoView({ behavior: 'smooth' })}
+                  className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-amber-300 transition"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <CreditCard className="w-4 h-4 text-amber-600" />
+                      <h3 className="text-sm font-bold text-slate-900">Accounts Desk</h3>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/70">
+                      <div className="text-[10px] font-bold uppercase text-amber-700">Pending Queue</div>
+                      <div className="text-xl font-extrabold font-mono text-amber-900 mt-0.5">
+                        {data.accountsDesk.pendingCount}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+                      <div className="text-[10px] font-bold uppercase text-emerald-700">Verified Deals</div>
+                      <div className="text-xl font-extrabold font-mono text-emerald-900 mt-0.5">
+                        {data.accountsDesk.verifiedDealsCount}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    Accounts Staff: <strong className="text-slate-800">{data.accountsDesk.staffCount}</strong>
+                  </div>
+                </div>
+              )}
+
+              {data.legalScrutiny && (
+                <div
+                  onClick={() => document.getElementById('rm-legal-queue-table')?.scrollIntoView({ behavior: 'smooth' })}
+                  className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-indigo-300 transition"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Scale className="w-4 h-4 text-indigo-600" />
+                      <h3 className="text-sm font-bold text-slate-900">Legal Scrutiny</h3>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/70">
+                      <div className="text-[10px] font-bold uppercase text-indigo-700">Pending</div>
+                      <div className="text-xl font-extrabold font-mono text-indigo-900 mt-0.5">
+                        {data.legalScrutiny.pendingCount}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <div className="text-[10px] font-bold uppercase text-slate-600">Forwarded</div>
+                      <div className="text-xl font-extrabold font-mono text-slate-900 mt-0.5">
+                        {data.legalScrutiny.forwardedCount}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="space-y-1 text-[11px]">
+                    <div className="flex justify-between text-slate-600">
+                      <span>With Agreement: <strong className="text-emerald-700">{data.legalScrutiny.withAgreementCount}</strong></span>
+                      <span>Without: <strong className="text-amber-700">{data.legalScrutiny.withoutAgreementCount}</strong></span>
+                    </div>
+                    <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{ width: `${data.legalScrutiny.agreementPct}%`, backgroundColor: '#10b981' }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Deals Currently in Accounts Queue */}
+          {data.accountsDesk && (
+            <div id="rm-accounts-queue-table" className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <Clock className="w-4 h-4 text-amber-600" />
+                <span>Deals Currently in Accounts Queue ({data.accountsDesk.pendingDeals?.length || 0})</span>
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs min-w-[700px]">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[11px] bg-slate-50/60">
+                      <th className="py-2 px-3">Deal Code</th>
+                      <th className="py-2 px-3">Client Company</th>
+                      <th className="py-2 px-3">BDM</th>
+                      <th className="py-2 px-3">Receiving Bank</th>
+                      <th className="py-2 px-3 text-right">Amount</th>
+                      <th className="py-2 px-3 text-center">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(data.accountsDesk.pendingDeals || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-6 text-center text-slate-400">
+                          No deals currently pending in Accounts queue.
+                        </td>
+                      </tr>
+                    ) : (
+                      (data.accountsDesk.pendingDeals || []).map((deal) => {
+                        const preCrmPayment = Array.isArray(deal.payments)
+                          ? deal.payments.find((p) => p.trancheNumber === 0)
+                          : null;
+                        const isPreCrmDeal = Boolean(preCrmPayment);
+                        return (
+                          <tr
+                            key={deal.id}
+                            className={
+                              isPreCrmDeal
+                                ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                                : 'hover:bg-slate-50'
+                            }
+                          >
+                            <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>{deal.dealCode}</span>
+                                {isPreCrmDeal && (
+                                  <span
+                                    className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                    title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                                  >
+                                    Remaining Payment
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-800">{deal.client?.companyName}</td>
+                            <td className="py-2.5 px-3 text-slate-600">{deal.bdm?.fullName}</td>
+                            <td className="py-2.5 px-3 text-slate-600">{deal.receivingAccount || 'N/A'}</td>
+                            <td className="py-2.5 px-3 text-right font-bold text-slate-900">
+                              ₹{Number(deal.totalAmount || 0).toLocaleString('en-IN')}
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => onOpenDossier?.(deal.id)}
+                                className="px-2 py-1 bg-slate-100 hover:bg-slate-900 hover:text-white rounded text-[11px] font-semibold transition cursor-pointer"
+                              >
+                                Inspect
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Deals Currently in Legal Scrutiny */}
+          {data.legalScrutiny && (
+            <div id="rm-legal-queue-table" className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <Clock className="w-4 h-4 text-purple-600" />
+                <span>Deals Currently in Legal Scrutiny ({data.legalScrutiny.pendingDeals?.length || 0})</span>
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs min-w-[700px]">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[11px] bg-slate-50/60">
+                      <th className="py-2 px-3">Deal Code</th>
+                      <th className="py-2 px-3">Client Company</th>
+                      <th className="py-2 px-3">BDM</th>
+                      <th className="py-2 px-3">Legal Counsel</th>
+                      <th className="py-2 px-3 text-right">Amount</th>
+                      <th className="py-2 px-3 text-center">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(data.legalScrutiny.pendingDeals || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-6 text-center text-slate-400">
+                          No deals currently pending in Legal Scrutiny.
+                        </td>
+                      </tr>
+                    ) : (
+                      (data.legalScrutiny.pendingDeals || []).map((deal) => {
+                        const preCrmPayment = Array.isArray(deal.payments)
+                          ? deal.payments.find((p) => p.trancheNumber === 0)
+                          : null;
+                        const isPreCrmDeal = Boolean(preCrmPayment);
+                        return (
+                          <tr
+                            key={deal.id}
+                            className={
+                              isPreCrmDeal
+                                ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                                : 'hover:bg-slate-50'
+                            }
+                          >
+                            <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>{deal.dealCode}</span>
+                                {isPreCrmDeal && (
+                                  <span
+                                    className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                    title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                                  >
+                                    Remaining Payment
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-800">{deal.client?.companyName}</td>
+                            <td className="py-2.5 px-3 text-slate-600">{deal.bdm?.fullName}</td>
+                            <td className="py-2.5 px-3 text-slate-600">
+                              {deal.assignedLegalUser?.fullName || 'Adv. Ananya Roy (Legal)'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-slate-900">
+                              ₹{Number(deal.totalAmount || 0).toLocaleString('en-IN')}
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => onOpenDossier?.(deal.id)}
+                                className="px-2 py-1 bg-slate-100 hover:bg-slate-900 hover:text-white rounded text-[11px] font-semibold transition cursor-pointer"
+                              >
+                                Inspect
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -1612,14 +1612,68 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
     }
 
     if (role === 'RM') {
-      const rmDeals = await prisma.deal.findMany({
-        where: { stage: { in: ['STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER', 'CLOSED'] } },
-        select: { id: true, stage: true, totalAmount: true, completedAt: true, updatedAt: true },
-      });
+      const [
+        rmDeals,
+        accountsVerifiedCount,
+        accountsStaffCount,
+        accountsPendingDeals,
+        legalForwardedDeals,
+        legalPendingDeals,
+      ] = await Promise.all([
+        prisma.deal.findMany({
+          where: { stage: { in: ['STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER', 'CLOSED'] } },
+          select: { id: true, stage: true, totalAmount: true, serviceCompletedAt: true, updatedAt: true },
+        }),
+        prisma.deal.count({ where: { isAccountsVerified: true } }),
+        prisma.user.count({ where: { role: 'ACCOUNTS' } }),
+        prisma.deal.findMany({
+          where: { stage: 'STAGE_04_ACCOUNTS_VERIFICATION' },
+          select: {
+            id: true,
+            dealCode: true,
+            totalAmount: true,
+            receivingAccount: true,
+            client: { select: { companyName: true } },
+            bdm: { select: { fullName: true } },
+            payments: {
+              where: { trancheNumber: 0 },
+              select: { id: true, amount: true, trancheNumber: true },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        prisma.deal.findMany({
+          where: { isLegalVerified: true },
+          select: { id: true, legalAgreementUrl: true },
+        }),
+        prisma.deal.findMany({
+          where: { stage: 'STAGE_05_LEGAL_VERIFICATION' },
+          select: {
+            id: true,
+            dealCode: true,
+            totalAmount: true,
+            client: { select: { companyName: true } },
+            bdm: { select: { fullName: true } },
+            assignedLegalUser: { select: { fullName: true } },
+            payments: {
+              where: { trancheNumber: 0 },
+              select: { id: true, amount: true, trancheNumber: true },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+      ]);
 
       const pendingHandover = rmDeals.filter((d) => d.stage !== 'CLOSED');
       const closedDeals = rmDeals.filter((d) => d.stage === 'CLOSED');
       const totalClosedValue = closedDeals.reduce((s, d) => s + Number(d.totalAmount || 0), 0);
+
+      const legalWithAgreement = legalForwardedDeals.filter((d) => Boolean(d.legalAgreementUrl)).length;
+      const legalWithoutAgreement = legalForwardedDeals.length - legalWithAgreement;
+      const legalAgreePct =
+        legalForwardedDeals.length > 0
+          ? Math.round((legalWithAgreement / legalForwardedDeals.length) * 100)
+          : 0;
 
       return res.json({
         role,
@@ -1628,8 +1682,22 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           closedDealsCount: closedDeals.length,
           handoverRate: rmDeals.length > 0 ? Math.round((closedDeals.length / rmDeals.length) * 100) : 0,
           totalClosedValue: Math.round(totalClosedValue),
-          todayClosedCount: closedDeals.filter((d) => toIstDate(d.completedAt || d.updatedAt) === todayIst).length,
-          monthClosedCount: closedDeals.filter((d) => toIstMonth(d.completedAt || d.updatedAt) === monthIst).length,
+          todayClosedCount: closedDeals.filter((d) => toIstDate(d.serviceCompletedAt || d.updatedAt) === todayIst).length,
+          monthClosedCount: closedDeals.filter((d) => toIstMonth(d.serviceCompletedAt || d.updatedAt) === monthIst).length,
+        },
+        accountsDesk: {
+          pendingCount: accountsPendingDeals.length,
+          verifiedDealsCount: accountsVerifiedCount,
+          staffCount: accountsStaffCount,
+          pendingDeals: accountsPendingDeals,
+        },
+        legalScrutiny: {
+          pendingCount: legalPendingDeals.length,
+          forwardedCount: legalForwardedDeals.length,
+          withAgreementCount: legalWithAgreement,
+          withoutAgreementCount: legalWithoutAgreement,
+          agreementPct: legalAgreePct,
+          pendingDeals: legalPendingDeals,
         },
       });
     }
