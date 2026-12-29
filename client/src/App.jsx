@@ -356,7 +356,12 @@ export default function App() {
 
   const isBdmRole = currentUser?.role === 'BDM';
   const bdmPersonalDeals = isBdmRole
-    ? deals.filter((d) => d.bdmId === currentUser.id || d.coBdms?.some((b) => b.id === currentUser.id))
+    ? deals.filter(
+        (d) =>
+          d.bdmId === currentUser.id ||
+          d.coBdms?.some((b) => b.id === currentUser.id) ||
+          d.payments?.some((p) => p.coBdmId === currentUser.id)
+      )
     : deals;
 
   const matchesDateFilterValue = (rawDate) => {

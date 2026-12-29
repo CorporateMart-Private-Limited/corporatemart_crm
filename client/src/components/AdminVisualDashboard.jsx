@@ -116,7 +116,7 @@ function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [] }) {
       d.payments
         .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
         .forEach((p) => {
-          const pIdx = toWeekIdx(p.verifiedAt || p.paymentDate || p.createdAt || d.createdAt);
+          const pIdx = toWeekIdx(p.paymentDate || p.createdAt || d.createdAt);
           if (pIdx >= 0) {
             weeks[pIdx].collected += Number(p.amount || 0);
             weeks[pIdx].payments += 1;
@@ -908,7 +908,7 @@ export default function AdminVisualDashboard({
           const bName = d.bdm?.fullName || 'Unknown';
           (d.payments || []).forEach((p) => {
             if (p.trancheNumber === 0) return;
-            const pDate = toIst(p.verifiedAt || p.paymentDate || p.createdAt);
+            const pDate = toIst(p.paymentDate || p.createdAt);
             const cDate = toIst(p.createdAt || p.paymentDate);
             if (p.status === 'VERIFIED' && pDate === todayIstStr) {
               const amt = Number(p.amount || 0);
