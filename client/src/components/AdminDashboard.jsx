@@ -2717,10 +2717,10 @@ export default function AdminDashboard({
                 </p>
               </div>
               <span className="text-[11px] font-semibold text-slate-500">
-                Active: <strong className="text-emerald-700">{receivingAccounts.filter((a) => a.isActive).length}</strong> / {receivingAccounts.length || 3}
+                Active: <strong className="text-emerald-700">{receivingAccounts.filter((a) => a.isActive).length}</strong> / {receivingAccounts.length || 4}
               </span>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
               {receivingAccounts.map((acc) => {
                 const isBusy = togglingAccountName === acc.name;
                 return (

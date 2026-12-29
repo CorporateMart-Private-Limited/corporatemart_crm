@@ -14,6 +14,7 @@ import {
   User,
   Users,
   Edit2,
+  Edit3,
   Save,
   X,
   FileCheck2,
@@ -86,6 +87,7 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
   const [verifyingPan, setVerifyingPan] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [activeDashboardMetric, setActiveDashboardMetric] = useState(null); // null | 'total' | 'received' | 'pending'
+  const [invoiceConfirmModal, setInvoiceConfirmModal] = useState(null);
 
   const isDealPendingInAccounts = (d) => {
     if (!d) return false;
@@ -227,16 +229,45 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
     try {
       setActionLoading(true);
       setFeedback(null);
-      await api.post(`/deals/${selectedDeal.id}/accounts-verify`, {
-        action: 'APPROVE',
-        notes: approvalNotes,
-        transactionRemark: transactionRemark.trim() || undefined,
+      const res = await api.post(`/deals/${selectedDeal.id}/preview-invoice`, {});
+      setInvoiceConfirmModal({
+        mode: 'ACCOUNTS_VERIFY',
+        paymentId: null,
+        invoice: res.data?.invoice,
       });
-      toast.success(`Deal ${selectedDeal.dealCode} approved and forwarded to Legal!`);
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to generate invoice preview.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleConfirmInvoiceAndForward = async () => {
+    if (!selectedDeal || !invoiceConfirmModal) return;
+    try {
+      setActionLoading(true);
+      setFeedback(null);
+      if (invoiceConfirmModal.mode === 'ACCOUNTS_VERIFY') {
+        const res = await api.post(`/deals/${selectedDeal.id}/accounts-verify`, {
+          action: 'APPROVE',
+          notes: approvalNotes,
+          transactionRemark: transactionRemark.trim() || undefined,
+        });
+        toast.success(res.data?.message || `Deal ${selectedDeal.dealCode} approved and forwarded to Legal!`);
+      } else {
+        const res = await api.post(`/deals/${selectedDeal.id}/verify-balance-payment`, {
+          paymentId: invoiceConfirmModal.paymentId,
+          action: 'APPROVE',
+          notes: 'Balance payment verified in bank account.',
+          transactionRemark: transactionRemark.trim() || undefined,
+        });
+        toast.success(res.data?.message || 'Balance payment verified!');
+      }
+      setInvoiceConfirmModal(null);
       await fetchAccountsQueue();
       onRefreshParent();
     } catch (err) {
-      toast.error(err.response?.data?.error || 'Approval failed.');
+      toast.error(err.response?.data?.error || 'Verification failed.');
     } finally {
       setActionLoading(false);
     }
@@ -352,18 +383,22 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
     try {
       setActionLoading(true);
       setFeedback(null);
-      const res = await api.post(`/deals/${selectedDeal.id}/verify-balance-payment`, {
+      if (action === 'APPROVE') {
+        const res = await api.post(`/deals/${selectedDeal.id}/preview-invoice`, { paymentId });
+        setInvoiceConfirmModal({
+          mode: 'BALANCE_VERIFY',
+          paymentId,
+          invoice: res.data?.invoice,
+        });
+        return;
+      }
+      await api.post(`/deals/${selectedDeal.id}/verify-balance-payment`, {
         paymentId,
         action,
-        notes: action === 'APPROVE' ? 'Balance payment verified in bank account.' : discrepancyNote.trim(),
-        transactionRemark: action === 'APPROVE' ? (transactionRemark.trim() || undefined) : undefined,
+        notes: discrepancyNote.trim(),
       });
-      if (action === 'APPROVE') {
-        toast.success(res.data.message || 'Balance payment verified!');
-      } else {
-        toast.warning('Payment rejected.');
-      }
-      if (action === 'REJECT') setDiscrepancyNote('');
+      toast.warning('Payment rejected.');
+      setDiscrepancyNote('');
       await fetchAccountsQueue();
       onRefreshParent();
     } catch (err) {
@@ -1605,6 +1640,112 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
           )}
         </div>
       </div>
+
+      {/* INVOICE CONFIRMATION MODAL */}
+      {invoiceConfirmModal?.invoice && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-indigo-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  {invoiceConfirmModal.invoice.isGst ? 'Tax Invoice Generated' : 'Invoice Generated'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => setInvoiceConfirmModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3.5 rounded-lg bg-indigo-50/70 border border-indigo-200 text-center space-y-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700 block">
+                  Invoice Number
+                </span>
+                <span className="text-xl font-mono font-extrabold text-slate-900 block">
+                  {invoiceConfirmModal.invoice.invoiceNo}
+                </span>
+              </div>
+
+              <div className="space-y-2 bg-slate-50 border border-slate-200 rounded-lg p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Account</span>
+                  <span className="font-semibold text-slate-900 text-right">
+                    {invoiceConfirmModal.invoice.accountName}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Type</span>
+                  <span className="font-semibold text-slate-900">
+                    {invoiceConfirmModal.invoice.isGst ? 'GST Tax Invoice' : 'Non-GST Invoice'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Amount</span>
+                  <span className="font-bold text-slate-900">
+                    ₹{Number(invoiceConfirmModal.invoice.totalAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Client Email</span>
+                  <span className="font-medium text-slate-800 text-right truncate max-w-[230px]">
+                    {invoiceConfirmModal.invoice.clientEmail || 'No email on file'}
+                  </span>
+                </div>
+              </div>
+
+              {invoiceConfirmModal.invoice.pdfBase64 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const byteChars = atob(invoiceConfirmModal.invoice.pdfBase64);
+                    const byteNumbers = new Array(byteChars.length);
+                    for (let i = 0; i < byteChars.length; i++) {
+                      byteNumbers[i] = byteChars.charCodeAt(i);
+                    }
+                    const blob = new Blob([new Uint8Array(byteNumbers)], { type: 'application/pdf' });
+                    const url = URL.createObjectURL(blob);
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                  }}
+                  className="w-full py-2 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Preview Generated Invoice PDF</span>
+                </button>
+              )}
+
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Click <strong>Yes</strong> to {invoiceConfirmModal.mode === 'ACCOUNTS_VERIFY' ? 'move this deal forward to Legal' : 'verify this balance payment'} and email the invoice to the client. Click <strong>Cancel</strong> to abort without forwarding or sending email.
+              </p>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => setInvoiceConfirmModal(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={handleConfirmInvoiceAndForward}
+                className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{actionLoading ? 'Processing...' : 'Yes'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* DOCUMENT PREVIEW MODAL */}
       {previewDoc && (

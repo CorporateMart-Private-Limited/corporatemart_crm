@@ -1663,6 +1663,7 @@ const DEFAULT_RECEIVING_ACCOUNTS = [
   { name: 'Corporatemart private limited', isGst: true, isActive: true, sortOrder: 1 },
   { name: 'CM Services', isGst: false, isActive: true, sortOrder: 2 },
   { name: 'Tendermart private limited', isGst: false, isActive: true, sortOrder: 3 },
+  { name: 'Corporatemart Advisory', isGst: false, isActive: true, sortOrder: 4 },
 ];
 
 let receivingAccountsReady = false;

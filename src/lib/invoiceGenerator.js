@@ -76,6 +76,15 @@ const SELLER_PROFILES = {
     stateName: 'Gujarat',
     stateCode: '24',
   },
+  'corporatemart advisory': {
+    legalName: 'CORPORATEMART ADVISORY',
+    prefix: 'CMA',
+    isGst: false,
+    addressLines: ['Ahmedabad', 'Gujarat'],
+    gstin: '',
+    stateName: 'Gujarat',
+    stateCode: '24',
+  },
 };
 
 function getSellerProfile(accountName) {
@@ -557,121 +566,220 @@ function buildInvoicePdfBuffer({
 }
 
 /**
+ * Prepare invoice context & PDF buffer without persisting or emailing.
+ */
+async function prepareInvoiceContext({ dealId, paymentId }) {
+  await ensureInvoicesTable();
+
+  const existing = await prisma.$queryRawUnsafe(
+    `SELECT * FROM "invoices" WHERE "paymentId" = $1 LIMIT 1`,
+    paymentId
+  );
+  if (existing && existing.length > 0) {
+    return { skipped: true, reason: 'Already exists', existingInvoice: existing[0] };
+  }
+
+  const deal = await prisma.deal.findUnique({
+    where: { id: dealId },
+    include: {
+      client: true,
+      services: true,
+      payments: true,
+    },
+  });
+  if (!deal) return { skipped: true, reason: 'Deal not found' };
+
+  const payment = (deal.payments || []).find((p) => p.id === paymentId);
+  if (!payment || payment.trancheNumber === 0) {
+    return { skipped: true, reason: 'Invalid or Pre-CRM prior tranche' };
+  }
+
+  const accountName = payment.accountName || deal.receivingAccount || 'Corporatemart private limited';
+  const seller = getSellerProfile(accountName);
+  const totalAmount = Math.round((Number(payment.amount) || 0) * 100) / 100;
+  if (totalAmount <= 0) {
+    return { skipped: true, reason: 'Zero payment amount' };
+  }
+
+  // Build Buyer details (check coi_extractions fallback for address if client.address is blank)
+  let clientAddress = deal.client?.address || '';
+  if (!clientAddress) {
+    try {
+      const coiRows = await prisma.$queryRawUnsafe(
+        `SELECT "extracted" FROM "coi_extractions" WHERE "dealId" = $1 ORDER BY "updatedAt" DESC LIMIT 1`,
+        deal.id
+      );
+      const extractedAddr = coiRows?.[0]?.extracted?.address;
+      if (extractedAddr) clientAddress = extractedAddr;
+    } catch {
+      // ignore if table not present yet
+    }
+  }
+
+  const rawCityState = [deal.client?.city, deal.client?.state, deal.client?.pincode].filter(Boolean).join(', ');
+  const addressLines = [
+    clientAddress,
+    rawCityState && !clientAddress.includes(deal.client?.city || '___') ? rawCityState : '',
+  ].filter(Boolean);
+
+  const buyerStateCode = getStateCode(deal.client?.state, deal.client?.gstin);
+  const isInterState = Boolean(seller.isGst && buyerStateCode && buyerStateCode !== '24');
+
+  // Compute GST breakdown (rounded to nearest rupee on taxable value to match Tally style)
+  let taxableAmount = totalAmount;
+  let cgstAmount = 0;
+  let sgstAmount = 0;
+  let igstAmount = 0;
+  let roundOff = 0;
+
+  if (seller.isGst) {
+    taxableAmount = Math.round(totalAmount / 1.18);
+    if (isInterState) {
+      igstAmount = Math.round(taxableAmount * 0.18 * 100) / 100;
+      roundOff = Math.round((totalAmount - (taxableAmount + igstAmount)) * 100) / 100;
+    } else {
+      cgstAmount = Math.round(taxableAmount * 0.09 * 100) / 100;
+      sgstAmount = Math.round(taxableAmount * 0.09 * 100) / 100;
+      roundOff = Math.round((totalAmount - (taxableAmount + cgstAmount + sgstAmount)) * 100) / 100;
+    }
+  }
+
+  const { seqNo, invoiceNo } = await getNextInvoiceNumber(seller.prefix);
+  const invoiceDate = formatInvoiceDate(payment.verifiedAt || new Date());
+  const serviceNames = (deal.services || []).map((s) => s.serviceName).filter(Boolean);
+
+  const pdfBuffer = await buildInvoicePdfBuffer({
+    invoiceNo,
+    invoiceDate,
+    seller,
+    buyer: {
+      companyName: deal.client?.companyName || deal.client?.clientName || 'Valued Client',
+      addressLines,
+      city: deal.client?.city || '',
+      gstin: deal.client?.gstin || '',
+      pan: deal.client?.panNumber || '',
+      stateName: deal.client?.state || '',
+      stateCode: buyerStateCode,
+    },
+    deliveryNote: deal.dealCode,
+    paymentMode: payment.paymentMode || '',
+    referenceNo: payment.transactionReference || '',
+    otherReference: `Tranche #${payment.trancheNumber}`,
+    hsnCode: '998311',
+    particulars: 'Consultancy Charges',
+    serviceNames,
+    totalAmount,
+    taxableAmount,
+    cgstAmount,
+    sgstAmount,
+    igstAmount,
+    roundOff,
+    isInterState,
+  });
+
+  const safeFileName = `Invoice_${invoiceNo.replace(/[^a-zA-Z0-9_-]/g, '_')}_${deal.dealCode}.pdf`;
+
+  return {
+    skipped: false,
+    deal,
+    payment,
+    accountName,
+    seller,
+    totalAmount,
+    taxableAmount,
+    cgstAmount,
+    sgstAmount,
+    igstAmount,
+    roundOff,
+    seqNo,
+    invoiceNo,
+    invoiceDate,
+    pdfBuffer,
+    safeFileName,
+  };
+}
+
+/**
+ * Preview/generate invoice PDF & number WITHOUT saving to DB, uploading, or emailing.
+ */
+async function previewInvoiceForPayment({ dealId, paymentId }) {
+  try {
+    const ctx = await prepareInvoiceContext({ dealId, paymentId });
+    if (ctx.skipped) {
+      if (ctx.existingInvoice) {
+        return {
+          success: true,
+          alreadyExists: true,
+          invoiceNo: ctx.existingInvoice.invoiceNo,
+          prefix: ctx.existingInvoice.prefix,
+          seqNo: ctx.existingInvoice.seqNo,
+          accountName: ctx.existingInvoice.accountName,
+          isGst: ctx.existingInvoice.isGst,
+          totalAmount: Number(ctx.existingInvoice.totalAmount || 0),
+          fileUrl: ctx.existingInvoice.fileUrl,
+          fileName: ctx.existingInvoice.fileName,
+          emailedTo: ctx.existingInvoice.emailedTo,
+        };
+      }
+      return { success: false, skipped: true, reason: ctx.reason };
+    }
+
+    return {
+      success: true,
+      invoiceNo: ctx.invoiceNo,
+      prefix: ctx.seller.prefix,
+      seqNo: ctx.seqNo,
+      accountName: ctx.accountName,
+      isGst: ctx.seller.isGst,
+      totalAmount: ctx.totalAmount,
+      clientEmail: (ctx.deal.client?.email || '').trim(),
+      clientName: ctx.deal.client?.clientName || ctx.deal.client?.companyName || 'Client',
+      companyName: ctx.deal.client?.companyName || ctx.deal.dealCode,
+      dealCode: ctx.deal.dealCode,
+      trancheNumber: ctx.payment.trancheNumber,
+      fileName: ctx.safeFileName,
+      pdfBase64: ctx.pdfBuffer.toString('base64'),
+    };
+  } catch (err) {
+    console.error('[Invoice] Preview error:', err.message);
+    return { success: false, error: err.message };
+  }
+}
+
+/**
  * Generate, store, record, and email the invoice for a newly verified payment.
  * Safe/idempotent: skips if an invoice already exists for this paymentId.
  */
 async function generateAndSendInvoiceForPayment({ dealId, paymentId, actorUserId }) {
   try {
-    await ensureInvoicesTable();
-
-    // Prevent duplicate invoices for the same payment
-    const existing = await prisma.$queryRawUnsafe(
-      `SELECT * FROM "invoices" WHERE "paymentId" = $1 LIMIT 1`,
-      paymentId
-    );
-    if (existing && existing.length > 0) {
-      return { skipped: true, invoice: existing[0] };
+    const ctx = await prepareInvoiceContext({ dealId, paymentId });
+    if (ctx.skipped) {
+      return {
+        skipped: true,
+        reason: ctx.reason,
+        invoice: ctx.existingInvoice,
+        invoiceNo: ctx.existingInvoice?.invoiceNo,
+        emailedTo: ctx.existingInvoice?.emailedTo,
+      };
     }
 
-    const deal = await prisma.deal.findUnique({
-      where: { id: dealId },
-      include: {
-        client: true,
-        services: true,
-        payments: true,
-      },
-    });
-    if (!deal) return { skipped: true, reason: 'Deal not found' };
-
-    const payment = (deal.payments || []).find((p) => p.id === paymentId);
-    if (!payment || payment.trancheNumber === 0) {
-      return { skipped: true, reason: 'Invalid or Pre-CRM prior tranche' };
-    }
-
-    const accountName = payment.accountName || deal.receivingAccount || 'Corporatemart private limited';
-    const seller = getSellerProfile(accountName);
-    const totalAmount = Math.round((Number(payment.amount) || 0) * 100) / 100;
-    if (totalAmount <= 0) {
-      return { skipped: true, reason: 'Zero payment amount' };
-    }
-
-    // Build Buyer details (check coi_extractions fallback for address if client.address is blank)
-    let clientAddress = deal.client?.address || '';
-    if (!clientAddress) {
-      try {
-        const coiRows = await prisma.$queryRawUnsafe(
-          `SELECT "extracted" FROM "coi_extractions" WHERE "dealId" = $1 ORDER BY "updatedAt" DESC LIMIT 1`,
-          deal.id
-        );
-        const extractedAddr = coiRows?.[0]?.extracted?.address;
-        if (extractedAddr) clientAddress = extractedAddr;
-      } catch {
-        // ignore if table not present yet
-      }
-    }
-
-    const rawCityState = [deal.client?.city, deal.client?.state, deal.client?.pincode].filter(Boolean).join(', ');
-    const addressLines = [
-      clientAddress,
-      rawCityState && !clientAddress.includes(deal.client?.city || '___') ? rawCityState : '',
-    ].filter(Boolean);
-
-    const buyerStateCode = getStateCode(deal.client?.state, deal.client?.gstin);
-    const isInterState = Boolean(seller.isGst && buyerStateCode && buyerStateCode !== '24');
-
-    // Compute GST breakdown (rounded to nearest rupee on taxable value to match Tally style)
-    let taxableAmount = totalAmount;
-    let cgstAmount = 0;
-    let sgstAmount = 0;
-    let igstAmount = 0;
-    let roundOff = 0;
-
-    if (seller.isGst) {
-      taxableAmount = Math.round(totalAmount / 1.18);
-      if (isInterState) {
-        igstAmount = Math.round(taxableAmount * 0.18 * 100) / 100;
-        roundOff = Math.round((totalAmount - (taxableAmount + igstAmount)) * 100) / 100;
-      } else {
-        cgstAmount = Math.round(taxableAmount * 0.09 * 100) / 100;
-        sgstAmount = Math.round(taxableAmount * 0.09 * 100) / 100;
-        roundOff = Math.round((totalAmount - (taxableAmount + cgstAmount + sgstAmount)) * 100) / 100;
-      }
-    }
-
-    const { seqNo, invoiceNo } = await getNextInvoiceNumber(seller.prefix);
-    const invoiceDate = formatInvoiceDate(payment.verifiedAt || new Date());
-    const serviceNames = (deal.services || []).map((s) => s.serviceName).filter(Boolean);
-
-    const pdfBuffer = await buildInvoicePdfBuffer({
-      invoiceNo,
-      invoiceDate,
+    const {
+      deal,
+      payment,
+      accountName,
       seller,
-      buyer: {
-        companyName: deal.client?.companyName || deal.client?.clientName || 'Valued Client',
-        addressLines,
-        city: deal.client?.city || '',
-        gstin: deal.client?.gstin || '',
-        pan: deal.client?.panNumber || '',
-        stateName: deal.client?.state || '',
-        stateCode: buyerStateCode,
-      },
-      deliveryNote: deal.dealCode,
-      paymentMode: payment.paymentMode || '',
-      referenceNo: payment.transactionReference || '',
-      otherReference: `Tranche #${payment.trancheNumber}`,
-      hsnCode: '998311',
-      particulars: 'Consultancy Charges',
-      serviceNames,
       totalAmount,
       taxableAmount,
       cgstAmount,
       sgstAmount,
       igstAmount,
       roundOff,
-      isInterState,
-    });
-
-    const safeFileName = `Invoice_${invoiceNo.replace(/[^a-zA-Z0-9_-]/g, '_')}_${deal.dealCode}.pdf`;
+      seqNo,
+      invoiceNo,
+      invoiceDate,
+      pdfBuffer,
+      safeFileName,
+    } = ctx;
     let fileUrl = null;
     try {
       const uploaded = await uploadFile({
@@ -776,6 +884,7 @@ async function generateAndSendInvoiceForPayment({ dealId, paymentId, actorUserId
 
 module.exports = {
   generateAndSendInvoiceForPayment,
+  previewInvoiceForPayment,
   buildInvoicePdfBuffer,
   numberToIndianWords,
   ensureInvoicesTable,

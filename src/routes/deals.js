@@ -8,7 +8,7 @@ const { archiveDeletedRecord } = require('../lib/deletedRecords');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
 const { notifyCustomerStageChange, buildStageEmailHtml } = require('../lib/emailService');
 const { sendEmail } = require('../lib/mailer');
-const { generateAndSendInvoiceForPayment } = require('../lib/invoiceGenerator');
+const { generateAndSendInvoiceForPayment, previewInvoiceForPayment } = require('../lib/invoiceGenerator');
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -1979,6 +1979,48 @@ router.post('/:id/handover', authenticateToken, requireRoles('BDM', 'ADMIN'), ha
 
 // -----------------------------------------------------------------------------
 // -----------------------------------------------------------------------------
+// POST /api/deals/:id/preview-invoice - Generate Invoice Preview (no DB write/email)
+// -----------------------------------------------------------------------------
+router.post('/:id/preview-invoice', authenticateToken, requireRoles('ACCOUNTS', 'ADMIN'), async (req, res) => {
+  try {
+    const deal = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: { payments: true },
+    });
+
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    const requestedPaymentId = req.body?.paymentId;
+    const targetPayment = requestedPaymentId
+      ? (deal.payments || []).find((p) => p.id === requestedPaymentId)
+      : (deal.payments || []).find((p) => p.trancheNumber === 1) ||
+        (deal.payments || []).find((p) => p.trancheNumber > 0);
+
+    if (!targetPayment) {
+      return res.status(400).json({ error: 'No eligible payment tranche found for invoice generation.' });
+    }
+
+    const invoicePreview = await previewInvoiceForPayment({
+      dealId: deal.id,
+      paymentId: targetPayment.id,
+    });
+
+    if (!invoicePreview?.success) {
+      return res.status(400).json({
+        error: invoicePreview?.error || invoicePreview?.reason || 'Failed to generate invoice preview.',
+      });
+    }
+
+    return res.json({ invoice: invoicePreview });
+  } catch (error) {
+    console.error('Preview invoice error:', error);
+    return res.status(500).json({ error: 'Failed to generate invoice preview.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
 // POST /api/deals/:id/accounts-verify - Stage 04: Accounts Verification Gate
 // -----------------------------------------------------------------------------
 router.post('/:id/accounts-verify', authenticateToken, requireRoles('ACCOUNTS', 'ADMIN'), async (req, res) => {
@@ -3841,7 +3883,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
         },
         payments: { orderBy: { trancheNumber: 'asc' } },
         documents: { orderBy: { createdAt: 'desc' } },
-        renewalReminders: true,
+        renewals: true,
         auditLogs: {
           include: { user: { select: { id: true, fullName: true, email: true, role: true } } },
           orderBy: { createdAt: 'desc' },
