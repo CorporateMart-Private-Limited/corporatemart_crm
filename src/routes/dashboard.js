@@ -30,9 +30,9 @@ router.get('/stats', authenticateToken, async (req, res) => {
           SELECT 
             d.id, 
             d.stage, 
-            ((d."totalAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "totalAmount", 
-            ((d."amountReceived" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "amountReceived", 
-            ((d."pendingAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "pendingAmount"
+            ((d."totalAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services', 'corporatemart advisory') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "totalAmount", 
+            ((d."amountReceived" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services', 'corporatemart advisory') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "amountReceived", 
+            ((d."pendingAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services', 'corporatemart advisory') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "pendingAmount"
           FROM "deals" d
           WHERE d."bdmId" = $1
             OR d.id IN (SELECT "A" FROM "_DealCoBdms" WHERE "B" = $1)
@@ -58,7 +58,7 @@ router.get('/stats', authenticateToken, async (req, res) => {
           SELECT
             COUNT(*) FILTER (WHERE p.status = 'PENDING_VERIFICATION' AND p."trancheNumber" > 1)::int as pending_balance_verifications,
             COALESCE(SUM(
-              (p.amount / (CASE WHEN LOWER(TRIM(COALESCE(p."accountName", d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END))
+              (p.amount / (CASE WHEN LOWER(TRIM(COALESCE(p."accountName", d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services', 'corporatemart advisory') THEN 1.0 ELSE 1.18 END))
               * (
                 CASE
                   WHEN p."splitWithCoBdm" = false THEN (CASE WHEN d."bdmId" = $1 THEN 1.0 ELSE 0.0 END)
@@ -472,7 +472,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
 
         // Received amounts only counted after Accounts verification
         const getAccountGstDivisor = (acc) =>
-          ['tendermart private limited', 'cm services'].includes(String(acc || '').trim().toLowerCase()) ? 1 : 1.18;
+          ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(acc || '').trim().toLowerCase()) ? 1 : 1.18;
         const gstDivisor = getAccountGstDivisor(d.receivingAccount);
 
         let baseVerifiedCollected = 0;
@@ -850,17 +850,22 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
       });
       const isLeader = teamMembers.length > 0;
 
+      const [curY, curM] = monthIst.split('-').map(Number);
+      const curFirstDow = new Date(Date.UTC(curY, curM - 1, 1)).getUTCDay();
+      const curDaysInMonth = new Date(Date.UTC(curY, curM, 0)).getUTCDate();
+      const curTotalWeeks = Math.ceil((curFirstDow + curDaysInMonth) / 7);
+
       const calcWeekIndex = (dateVal) => {
         if (!dateVal || toIstMonth(dateVal) !== monthIst) return -1;
         const day = Number(toIstDate(dateVal).slice(8, 10)) || 1;
-        return Math.min(3, Math.floor((day - 1) / 7));
+        return Math.min(curTotalWeeks - 1, Math.floor((curFirstDow + day - 1) / 7));
       };
-      const weeklyTrend = [
-        { label: 'Week 1', achievement: 0, deals: 0, leads: 0 },
-        { label: 'Week 2', achievement: 0, deals: 0, leads: 0 },
-        { label: 'Week 3', achievement: 0, deals: 0, leads: 0 },
-        { label: 'Week 4', achievement: 0, deals: 0, leads: 0 },
-      ];
+      const weeklyTrend = Array.from({ length: curTotalWeeks }, (_, i) => ({
+        label: `Week ${i + 1}`,
+        achievement: 0,
+        deals: 0,
+        leads: 0,
+      }));
       const serviceTotals = new Map();
 
       const target = Math.round(Number(userRecord?.salesTarget || 500000));
@@ -886,7 +891,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         const dealParticipants = Array.from(new Set([primaryId, ...dealCoIds].filter(Boolean)));
         const split = dealParticipants.length || 1;
         const gstDiv =
-          ['tendermart private limited', 'cm services'].includes(String(d.receivingAccount || '').trim().toLowerCase()) ? 1 : 1.18;
+          ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(d.receivingAccount || '').trim().toLowerCase()) ? 1 : 1.18;
         const dealNetTotal = dealParticipants.includes(memberId)
           ? (Number(d.totalAmount || 0) / gstDiv) / split
           : 0;
@@ -896,7 +901,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
             .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
             .forEach((p) => {
               const pDiv =
-                ['tendermart private limited', 'cm services'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
+                ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
                   ? 1
                   : 1.18;
               const exGst = Number(p.amount || 0) / pDiv;
@@ -924,7 +929,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         const dealParticipants = Array.from(new Set([primaryId, ...dealCoIds].filter(Boolean)));
         const split = dealParticipants.length || 1;
         const gstDiv =
-          ['tendermart private limited', 'cm services'].includes(String(d.receivingAccount || '').trim().toLowerCase()) ? 1 : 1.18;
+          ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(d.receivingAccount || '').trim().toLowerCase()) ? 1 : 1.18;
         const dealNetTotal = dealParticipants.includes(userId)
           ? (Number(d.totalAmount || 0) / gstDiv) / split
           : 0;
@@ -950,7 +955,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
             .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
             .forEach((p) => {
               const pDiv =
-                ['tendermart private limited', 'cm services'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
+                ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
                   ? 1
                   : 1.18;
               const exGst = Number(p.amount || 0) / pDiv;
@@ -1017,6 +1022,9 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         totalFunnelValue: 0,
         hotFunnelValue: 0,
         warmFunnelValue: 0,
+        pendingFollowupsFunnelValue: 0,
+        lostFunnelValue: 0,
+        convertedFunnelValue: 0,
         meetingsScheduled: 0,
         pendingFollowups: 0,
         convertedLeads: 0,
@@ -1084,7 +1092,10 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           const ls = (l.leadStatus || 'OPEN').toUpperCase();
           const cs = (l.clientStatus || 'warm').toLowerCase().trim();
           const isClosed = ls === 'CLOSED_WON' || ls === 'CLOSED_LOST' || cs === 'lost' || cs === 'closed';
-          if (ls === 'CLOSED_WON') lms.convertedLeads++;
+          if (ls === 'CLOSED_WON') {
+            lms.convertedLeads++;
+            lms.convertedFunnelValue += val;
+          }
           if (!isClosed) {
             lms.activeLeads++;
             lms.totalFunnelValue += val;
@@ -1097,12 +1108,14 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
             }
           } else if (cs === 'lost' || ls === 'CLOSED_LOST') {
             lms.lostCount++;
+            lms.lostFunnelValue += val;
           }
           if (['Google/Team Meet', 'Conference Call', 'Physical Meeting'].includes(l.meetingStatus)) {
             lms.meetingsScheduled++;
           }
           if (isLeadOverdue(l)) {
             lms.pendingFollowups++;
+            lms.pendingFollowupsFunnelValue += val;
           }
         });
         lms.conversionRate = lms.totalLeads > 0 ? Math.round((lms.convertedLeads / lms.totalLeads) * 100) : 0;
@@ -1158,15 +1171,33 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           let mAchieved = 0;
           let mTotalDeals = 0;
           let mClosedDeals = 0;
+          let mRemainingDealsCount = 0;
+          let mRemainingDealsAmount = 0;
+          let mTotalDealsAmount = 0;
           teamDeals.forEach((d) => {
             const share = computeMemberDealShare(d, m.id);
             if (share.participated) {
+              const dealParticipants = Array.from(
+                new Set([
+                  d.bdm?.id || d.bdmId,
+                  ...(d.coBdms || []).map((c) => (typeof c === 'string' ? c : c.id)),
+                ].filter(Boolean))
+              );
+              const splitDivisor = dealParticipants.length || 1;
               mTotalDeals += 1;
               if (d.stage === 'CLOSED') mClosedDeals += 1;
+              const pend = Number(d.pendingAmount || 0);
+              if (pend > 0) {
+                mRemainingDealsCount += 1;
+                mRemainingDealsAmount += pend / splitDivisor;
+              }
+              mTotalDealsAmount += Number(d.totalAmount || 0) / splitDivisor;
             }
             mAchieved += share.verified;
           });
           mAchieved = Math.round(mAchieved);
+          mRemainingDealsAmount = Math.round(mRemainingDealsAmount);
+          mTotalDealsAmount = Math.round(mTotalDealsAmount);
           const mPercent = mTarget > 0 ? Math.round((mAchieved / mTarget) * 100) : 0;
           const mStatus = mPercent >= 100 ? 'Target Hit' : mPercent >= 70 ? 'On Track' : 'Need Focus';
 
@@ -1183,12 +1214,16 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           let mHot = 0;
           let mConverted = 0;
           let mPendingFollowups = 0;
+          let mTotalFunnelValue = 0;
           mLeads.forEach((l) => {
             const ls = (l.leadStatus || 'OPEN').toUpperCase();
             const cs = (l.clientStatus || 'warm').toLowerCase().trim();
             const isClosed = ls === 'CLOSED_WON' || ls === 'CLOSED_LOST' || cs === 'lost' || cs === 'closed';
             if (ls === 'CLOSED_WON') mConverted++;
-            if (!isClosed && cs === 'hot') mHot++;
+            if (!isClosed) {
+              mTotalFunnelValue += Number(l.dealValue || 0) || 0;
+              if (cs === 'hot') mHot++;
+            }
             if (isLeadOverdue(l)) mPendingFollowups++;
           });
 
@@ -1203,10 +1238,14 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
             totalDeals: mTotalDeals,
             closedDeals: mClosedDeals,
             activeDeals: mTotalDeals - mClosedDeals,
+            remainingDealsCount: mRemainingDealsCount,
+            remainingDealsAmount: mRemainingDealsAmount,
+            totalDealsAmount: mTotalDealsAmount,
             totalLeads: mLeads.length,
             hotLeads: mHot,
             convertedLeads: mConverted,
             pendingFollowups: mPendingFollowups,
+            totalFunnelValue: Math.round(mTotalFunnelValue),
           };
         });
 
@@ -1385,19 +1424,22 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         const completionRate = countableTotal > 0 ? Math.round((completed.length / countableTotal) * 100) : 0;
         const uniqueDealsCount = new Set(opsActiveServices.map((s) => s.deal?.id || s.dealId).filter(Boolean)).size;
 
-        // Week 1–4 of current IST month throughput
+        // Real calendar weeks (Sun-Sat) of current IST month throughput
+        const [opsY, opsM] = monthIst.split('-').map(Number);
+        const opsFirstDow = new Date(Date.UTC(opsY, opsM - 1, 1)).getUTCDay();
+        const opsDaysInMonth = new Date(Date.UTC(opsY, opsM, 0)).getUTCDate();
+        const opsTotalWeeks = Math.ceil((opsFirstDow + opsDaysInMonth) / 7);
         const toWeekIdx = (d) => {
           const s = toIstDate(d);
           if (!s || s.slice(0, 7) !== monthIst) return -1;
           const day = Number(s.slice(8, 10)) || 1;
-          return Math.min(3, Math.floor((day - 1) / 7));
+          return Math.min(opsTotalWeeks - 1, Math.floor((opsFirstDow + day - 1) / 7));
         };
-        const weeklyTrend = [
-          { label: 'Week 1', assigned: 0, completed: 0 },
-          { label: 'Week 2', assigned: 0, completed: 0 },
-          { label: 'Week 3', assigned: 0, completed: 0 },
-          { label: 'Week 4', assigned: 0, completed: 0 },
-        ];
+        const weeklyTrend = Array.from({ length: opsTotalWeeks }, (_, i) => ({
+          label: `Week ${i + 1}`,
+          assigned: 0,
+          completed: 0,
+        }));
         opsActiveServices.forEach((s) => {
           const aIdx = toWeekIdx(s.createdAt);
           if (aIdx >= 0) weeklyTrend[aIdx].assigned += 1;

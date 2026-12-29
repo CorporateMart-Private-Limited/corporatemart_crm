@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   X,
+  RotateCcw,
   CreditCard,
   FileText,
   Clock,
@@ -32,7 +33,7 @@ import { uploadDealDocument } from '../lib/upload';
 import { toast } from '../context/ToastContext';
 import { STAGE_CONFIG } from './DealsTable';
 import CollectBalanceModal from './CollectBalanceModal';
-import DealFinancialMetrics from './DealFinancialMetrics';
+import DealFinancialMetrics, { RECEIVING_ACCOUNTS } from './DealFinancialMetrics';
 
 const STAGES_LIST = [
   { key: 'STAGE_01_PAYMENT_RECEIVED', label: '01. Payment' },
@@ -62,6 +63,9 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
   const [editingServiceFee, setEditingServiceFee] = useState('');
   const [isEditingTotalDeal, setIsEditingTotalDeal] = useState(false);
   const [editingTotalAmount, setEditingTotalAmount] = useState('');
+  const [isEditingReceivingAccount, setIsEditingReceivingAccount] = useState(false);
+  const [selectedReceivingAccount, setSelectedReceivingAccount] = useState('');
+  const [savingReceivingAccount, setSavingReceivingAccount] = useState(false);
   const [renewalForm, setRenewalForm] = useState({
     serviceName: 'Annual ROC Compliance & Filing',
     dueDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
@@ -69,6 +73,9 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
   });
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deletingDeal, setDeletingDeal] = useState(false);
+  const [returnToBdmOpen, setReturnToBdmOpen] = useState(false);
+  const [returnToBdmReason, setReturnToBdmReason] = useState('');
+  const [returningToBdm, setReturningToBdm] = useState(false);
 
   // Manual Customer Email Update State
   const [emailModalOpen, setEmailModalOpen] = useState(false);
@@ -473,9 +480,40 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
           </div>
 
           <div className="flex items-center space-x-2.5">
-            <span className={`text-xs px-3 py-1 rounded-full border font-semibold ${STAGE_CONFIG[deal.stage]?.color}`}>
-              {STAGE_CONFIG[deal.stage]?.label}
-            </span>
+            {(() => {
+              const isAdminRejected =
+                deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
+                deal.isAccountsVerified &&
+                deal.isLegalVerified;
+              const badgeColor = isAdminRejected
+                ? 'bg-amber-50 text-amber-800 border-amber-300'
+                : STAGE_CONFIG[deal.stage]?.color;
+              const badgeLabel = isAdminRejected
+                ? 'Admin Rejected'
+                : STAGE_CONFIG[deal.stage]?.label;
+              return (
+                <span className={`text-xs px-3 py-1 rounded-full border font-semibold ${badgeColor}`}>
+                  {badgeLabel}
+                </span>
+              );
+            })()}
+
+            {/* Return to BDM Button (Admin only — works from any stage including delivered/completed) */}
+            {currentUser?.role === 'ADMIN' && deal.stage !== 'STAGE_04_ACCOUNTS_REJECTED' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReturnToBdmReason('');
+                  setReturnToBdmOpen(true);
+                }}
+                disabled={actionLoading || deletingDeal || returningToBdm}
+                className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition shadow-2xs cursor-pointer"
+                title="Admin override: return this deal back to BDM for correction from any stage"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-700" />
+                <span>Return to BDM</span>
+              </button>
+            )}
 
             {/* Count in Last Month Button (Admin only) */}
             {currentUser?.role === 'ADMIN' && (
@@ -788,6 +826,84 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                     setEditingTotalAmount(deal.totalAmount || 0);
                   }}
                 />
+
+                {(currentUser?.role === 'ADMIN' || currentUser?.role === 'BDM') && (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Building className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <span className="font-semibold text-slate-600">Receiving Account:</span>
+                      {isEditingReceivingAccount ? (
+                        <select
+                          value={selectedReceivingAccount}
+                          onChange={(e) => setSelectedReceivingAccount(e.target.value)}
+                          className="bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-800"
+                        >
+                          {RECEIVING_ACCOUNTS.map((acc) => (
+                            <option key={acc} value={acc}>
+                              {acc}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="font-bold text-slate-900 truncate">
+                          {deal.receivingAccount || RECEIVING_ACCOUNTS[0]}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isEditingReceivingAccount ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={savingReceivingAccount}
+                            onClick={async () => {
+                              try {
+                                setSavingReceivingAccount(true);
+                                const res = await api.patch(`/deals/${deal.id}/receiving-account`, {
+                                  receivingAccount: selectedReceivingAccount,
+                                });
+                                toast.success(res.data?.message || 'Receiving account updated.');
+                                setIsEditingReceivingAccount(false);
+                                await fetchDeal();
+                                if (onRefreshParent) onRefreshParent();
+                              } catch (err) {
+                                toast.error(err.response?.data?.error || 'Failed to update receiving account.');
+                              } finally {
+                                setSavingReceivingAccount(false);
+                              }
+                            }}
+                            className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold transition disabled:opacity-50 cursor-pointer"
+                          >
+                            {savingReceivingAccount ? 'Saving...' : 'Save'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingReceivingAccount}
+                            onClick={() => setIsEditingReceivingAccount(false)}
+                            className="px-2.5 py-1 bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-lg font-medium transition cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const matched = RECEIVING_ACCOUNTS.find(
+                              (acc) => acc.toLowerCase() === String(deal.receivingAccount || '').trim().toLowerCase()
+                            );
+                            setSelectedReceivingAccount(matched || deal.receivingAccount || RECEIVING_ACCOUNTS[0]);
+                            setIsEditingReceivingAccount(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-lg font-semibold transition cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Change Account</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {isEditingTotalDeal && (
                   <div className="p-3 bg-indigo-50/80 border border-indigo-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-xs">
@@ -1625,6 +1741,76 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
             onRefreshParent();
           }}
         />
+
+      {/* ADMIN RETURN TO BDM MODAL */}
+      {returnToBdmOpen && (
+        <div className="fixed inset-0 z-[110] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Return Deal to BDM</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Send <strong className="font-mono">{deal.dealCode}</strong> back to BDM&apos;s editable Discrepancy queue
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReturnToBdmOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700 block">
+                Reason for Return <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                autoFocus
+                value={returnToBdmReason}
+                onChange={(e) => setReturnToBdmReason(e.target.value)}
+                placeholder="Explain what the BDM needs to fix (e.g. wrong service selected)..."
+                className="w-full rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-amber-500 focus:outline-none p-2.5 text-xs text-slate-900 resize-none"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReturnToBdmOpen(false)}
+                disabled={returningToBdm}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={returningToBdm || !returnToBdmReason.trim()}
+                onClick={async () => {
+                  const notes = returnToBdmReason.trim();
+                  if (!notes) return;
+                  try {
+                    setReturningToBdm(true);
+                    const res = await api.post(`/deals/${deal.id}/admin-return-bdm`, { notes });
+                    toast.success(res.data?.message || `Deal ${deal.dealCode} returned to BDM.`);
+                    setReturnToBdmOpen(false);
+                    setReturnToBdmReason('');
+                    await fetchDeal();
+                    onRefreshParent?.();
+                  } catch (err) {
+                    toast.error(err.response?.data?.error || 'Failed to return deal to BDM.');
+                  } finally {
+                    setReturningToBdm(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {returningToBdm ? 'Returning...' : 'Confirm Return to BDM'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* DELETE DEAL CONFIRMATION MODAL */}
       {deleteConfirmOpen && (

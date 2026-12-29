@@ -70,10 +70,16 @@ export default function DealsTable({
           </thead>
           <tbody className="divide-y divide-slate-100 text-sm">
             {deals.map((deal) => {
-              const stageConf = STAGE_CONFIG[deal.stage] || {
-                label: deal.stage,
-                color: 'bg-slate-100 text-slate-700 border-slate-200',
-              };
+              const isAdminRejected =
+                deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
+                deal.isAccountsVerified &&
+                deal.isLegalVerified;
+              const stageConf = isAdminRejected
+                ? { label: 'Admin Rejected', color: 'bg-amber-50 text-amber-800 border-amber-300' }
+                : STAGE_CONFIG[deal.stage] || {
+                    label: deal.stage,
+                    color: 'bg-slate-100 text-slate-700 border-slate-200',
+                  };
 
               const pending = Math.round(Number(deal.pendingAmount || 0));
               const isRejected = deal.stage.includes('REJECTED');

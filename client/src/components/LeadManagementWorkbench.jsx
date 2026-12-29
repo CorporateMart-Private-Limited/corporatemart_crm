@@ -3300,12 +3300,14 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                 >
                   <option value="">-- None (Single BDM) --</option>
                   {dynamicBdmOptions
-                    .filter(
-                      (b) =>
-                        b.toLowerCase() !== 'management' &&
-                        b.toLowerCase() !== (loggedInBdmName || '').toLowerCase() &&
-                        (isLeader || !LMS_LEADERS.some((l) => l.toLowerCase() === b.toLowerCase()))
-                    )
+                    .filter((b) => {
+                      const bLower = b.toLowerCase();
+                      const ownLeaderLower = (fetchedLeaderName || form.leaderName || '').trim().toLowerCase();
+                      if (bLower === 'management') return false;
+                      if (bLower === (loggedInBdmName || '').trim().toLowerCase()) return false;
+                      if (!isManagementMember && ownLeaderLower && bLower === ownLeaderLower) return false;
+                      return true;
+                    })
                     .map((bdm) => (
                       <option key={bdm} value={bdm}>{bdm}</option>
                     ))}

@@ -88,7 +88,7 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
   const [errorMsg, setErrorMsg] = useState(null);
 
   const isNonGstAcc = (acc) =>
-    ['tendermart private limited', 'cm services'].includes(String(acc || '').trim().toLowerCase());
+    ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(acc || '').trim().toLowerCase());
   const isDealGstAccount = !isNonGstAcc(deal.receivingAccount);
   const isSelectedNonGst = isNonGstAcc(accountName);
   const canWaiveGst = isDealGstAccount && isSelectedNonGst && currentPending > 0;

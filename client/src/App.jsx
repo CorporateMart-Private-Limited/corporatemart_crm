@@ -356,7 +356,12 @@ export default function App() {
 
   const isBdmRole = currentUser?.role === 'BDM';
   const bdmPersonalDeals = isBdmRole
-    ? deals.filter((d) => d.bdmId === currentUser.id || d.coBdms?.some((b) => b.id === currentUser.id))
+    ? deals.filter(
+        (d) =>
+          d.bdmId === currentUser.id ||
+          d.coBdms?.some((b) => b.id === currentUser.id) ||
+          d.payments?.some((p) => p.coBdmId === currentUser.id)
+      )
     : deals;
 
   const matchesDateFilterValue = (rawDate) => {
@@ -808,7 +813,7 @@ export default function App() {
                     const splitFactor = 1 / splitCount;
 
                     const getAccountGstDivisor = (acc) =>
-                      ['tendermart private limited', 'cm services'].includes(String(acc || '').trim().toLowerCase()) ? 1 : 1.18;
+                      ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(acc || '').trim().toLowerCase()) ? 1 : 1.18;
                     const gstDivisor = getAccountGstDivisor(d.receivingAccount);
                     const primaryId = d.bdm?.id || d.bdmId;
                     const dealCoIds = (Array.isArray(d.coBdms) ? d.coBdms : [])

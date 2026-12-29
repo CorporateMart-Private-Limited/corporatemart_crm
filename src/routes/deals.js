@@ -1124,6 +1124,8 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       paymentRemarks,
       hasDisbursement,
       disbursementPercentage,
+      isExtraTrancheEdit,
+      extraTrancheAmount,
       accountName, // Account in which payment is received
       receivingAccount,
       cashCollectorName, // Name of person who collected cash (if CASH)
@@ -1330,7 +1332,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
           serviceName: s.serviceName ? s.serviceName.trim().toUpperCase() : s.serviceName,
           standardAmount: s.standardAmount ? parseFloat(s.standardAmount) : null,
           serviceFee: parseFloat(s.serviceFee || s.dealAmount) || 0,
-          govtFee: ['tendermart private limited', 'cm services'].includes(selectedAccount.trim().toLowerCase())
+          govtFee: ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.trim().toLowerCase())
             ? 0
             : (s.gstAmount !== undefined ? parseFloat(s.gstAmount) : (s.govtFee ? parseFloat(s.govtFee) : null)),
           status: 'PENDING',
@@ -1404,8 +1406,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
               mimeType: doc.mimeType,
               uploadedByUserId: req.user.id,
               isVerified: Boolean(doc.isVerified),
-              verifiedAt: doc.verifiedAt || null,
-              verifiedByUserId: doc.verifiedByUserId || null,
+              verifiedByRole: doc.verifiedByRole || null,
             })),
           });
         }
@@ -1555,6 +1556,8 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
       paymentRemarks,
       hasDisbursement,
       disbursementPercentage,
+      isExtraTrancheEdit,
+      extraTrancheAmount,
       accountName,
       receivingAccount,
       cashCollectorName,
@@ -1683,7 +1686,7 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
             serviceName: s.serviceName ? s.serviceName.trim().toUpperCase() : s.serviceName,
             standardAmount: s.standardAmount ? parseFloat(s.standardAmount) : null,
             serviceFee: parseFloat(s.serviceFee || s.dealAmount) || 0,
-            govtFee: ['tendermart private limited', 'cm services'].includes(selectedAccount.trim().toLowerCase())
+            govtFee: ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.trim().toLowerCase())
               ? 0
               : (s.gstAmount !== undefined ? parseFloat(s.gstAmount) : (s.govtFee ? parseFloat(s.govtFee) : null)),
             status: prevSvc ? prevSvc.status : 'PENDING',
@@ -1704,88 +1707,140 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
       const tranche1 = deal.payments.find((p) => p.trancheNumber === 1);
       const prevTranche1Amount = tranche1 ? parseFloat(tranche1.amount) || 0 : parseFloat(deal.amountReceived) || 0;
       const prevTotalAmount = parseFloat(deal.totalAmount) || 0;
-      const tranche1AmountChanged = Math.abs(receivedVal - prevTranche1Amount) > 0.01;
-      const totalAmountChanged = Math.abs(totalVal - prevTotalAmount) > 0.01;
-      const accountChanged = selectedAccount.toUpperCase() !== (deal.receivingAccount || '').toUpperCase();
-      const needsAccountsReverification =
-        (resubmit && newStage === 'STAGE_04_ACCOUNTS_VERIFICATION') ||
-        tranche1AmountChanged ||
-        accountChanged;
+      const extraAmtVal = Math.max(0, parseFloat(extraTrancheAmount) || 0);
+      const isVerifiedEditFlow = Boolean(
+        isExtraTrancheEdit && (deal.isAccountsVerified || (tranche1 && tranche1.status === 'VERIFIED'))
+      );
 
-      if (tranche1) {
-        await tx.payment.update({
-          where: { id: tranche1.id },
-          data: {
-            amount: receivedVal,
-            paymentDate: paymentDate ? new Date(paymentDate) : tranche1.paymentDate,
-            paymentMode: paymentMode || tranche1.paymentMode,
-            transactionReference: finalTxRef,
-            accountName: selectedAccount.toUpperCase(),
-            cashCollectorName: isCashPayment ? cashCollectorName.trim().toUpperCase() : null,
-            status: needsAccountsReverification ? 'PENDING_VERIFICATION' : tranche1.status,
-            ...(needsAccountsReverification
-              ? { verifiedById: null, verifiedAt: null, verificationNotes: null }
-              : {}),
-            remarks: (paymentRemarks || remarks || '').trim().toUpperCase() || null,
-          },
-        });
-      }
+      let totalReceivedAll = 0;
+      let finalPendingVal = 0;
+      let needsAccountsReverification = false;
 
-      const tranche0 = (deal.payments || []).find((p) => p.trancheNumber === 0);
-      let effectivePriorVal = tranche0 ? parseFloat(tranche0.amount) || 0 : 0;
-      if (priorAmountReceived !== undefined) {
-        const requestedPriorVal = Math.max(0, parseFloat(priorAmountReceived) || 0);
-        effectivePriorVal = requestedPriorVal;
-        if (requestedPriorVal > 0) {
-          if (tranche0) {
-            await tx.payment.update({
-              where: { id: tranche0.id },
-              data: {
-                amount: requestedPriorVal,
-                accountName: selectedAccount.toUpperCase(),
-                status: 'VERIFIED',
-              },
-            });
-          } else {
-            await tx.payment.create({
-              data: {
-                dealId: deal.id,
-                trancheNumber: 0,
-                amount: requestedPriorVal,
-                paymentDate: new Date(),
-                paymentMode: paymentMode || 'UPI',
-                transactionReference: 'PRE-CRM PRIOR COLLECTION (EXCLUDED FROM CURRENT ACHIEVEMENT)',
-                paymentProofUrl: null,
-                accountName: selectedAccount.toUpperCase(),
-                cashCollectorName: null,
-                status: 'VERIFIED',
-                verifiedById: req.user.id,
-                verifiedAt: new Date(),
-                verificationNotes: 'Pre-CRM prior payment recorded for settlement balance.',
-                remarks: 'PRE-CRM PRIOR COLLECTION',
-              },
-            });
-          }
-        } else if (tranche0) {
-          await tx.payment.delete({ where: { id: tranche0.id } });
+      if (isVerifiedEditFlow) {
+        // Preserve existing verified tranches untouched and auto-create next tranche for any extra amount added
+        const verifiedSum = (deal.payments || [])
+          .filter((p) => p.status === 'VERIFIED' || (p.trancheNumber === 1 && deal.isAccountsVerified && p.status !== 'REJECTED'))
+          .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+
+        if (extraAmtVal > 0) {
+          const maxTrancheNum = Math.max(1, ...(deal.payments || []).map((p) => p.trancheNumber || 1));
+          const nextTrancheNum = maxTrancheNum + 1;
+          const balanceTxRef = finalTxRef.startsWith('BALANCE:') ? finalTxRef : `BALANCE: ${finalTxRef}`;
+          await tx.payment.create({
+            data: {
+              dealId: deal.id,
+              trancheNumber: nextTrancheNum,
+              amount: extraAmtVal,
+              paymentDate: paymentDate ? new Date(paymentDate) : new Date(),
+              paymentMode: paymentMode || 'UPI',
+              transactionReference: balanceTxRef,
+              accountName: selectedAccount.toUpperCase(),
+              cashCollectorName: isCashPayment ? cashCollectorName.trim().toUpperCase() : null,
+              status: 'PENDING_VERIFICATION',
+              remarks: (paymentRemarks || remarks || '').trim().toUpperCase() || null,
+            },
+          });
         }
-      }
 
-      const otherVerifiedTranchesTotal = (deal.payments || [])
-        .filter((p) => p.trancheNumber > 1 && p.status === 'VERIFIED')
-        .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
-      const totalReceivedAll = effectivePriorVal + receivedVal + otherVerifiedTranchesTotal;
-      const finalPendingVal = Math.max(0, totalVal - totalReceivedAll);
+        totalReceivedAll = verifiedSum;
+        finalPendingVal = Math.max(0, totalVal - totalReceivedAll);
+        // Keep current deal stage (do not send whole deal back to STAGE_04_ACCOUNTS_VERIFICATION)
+        newStage = deal.stage;
+      } else {
+        const tranche1AmountChanged = Math.abs(receivedVal - prevTranche1Amount) > 0.01;
+        const totalAmountChanged = Math.abs(totalVal - prevTotalAmount) > 0.01;
+        const accountChanged = selectedAccount.toUpperCase() !== (deal.receivingAccount || '').toUpperCase();
+        const returnDirectlyToOps = Boolean(
+          resubmit &&
+          deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
+          deal.isAccountsVerified &&
+          deal.isLegalVerified &&
+          !tranche1AmountChanged &&
+          !accountChanged
+        );
+        if (returnDirectlyToOps) {
+          newStage = 'STAGE_06_OPERATIONS_PROCESSING';
+        }
+        needsAccountsReverification =
+          (resubmit && !returnDirectlyToOps && newStage === 'STAGE_04_ACCOUNTS_VERIFICATION') ||
+          tranche1AmountChanged ||
+          accountChanged;
 
-      // If BDM changed Tranche 1 amount, total deal amount, or settled the full deal, clear stale unverified Tranche 2+ entries
-      if (tranche1AmountChanged || totalAmountChanged || finalPendingVal <= 0) {
-        await tx.payment.deleteMany({
-          where: {
-            dealId: deal.id,
-            trancheNumber: { gt: 1 },
-            status: 'PENDING_VERIFICATION',
-          },
-        });
+        if (tranche1) {
+          await tx.payment.update({
+            where: { id: tranche1.id },
+            data: {
+              amount: receivedVal,
+              paymentDate: paymentDate ? new Date(paymentDate) : tranche1.paymentDate,
+              paymentMode: paymentMode || tranche1.paymentMode,
+              transactionReference: finalTxRef,
+              accountName: selectedAccount.toUpperCase(),
+              cashCollectorName: isCashPayment ? cashCollectorName.trim().toUpperCase() : null,
+              status: needsAccountsReverification ? 'PENDING_VERIFICATION' : tranche1.status,
+              ...(needsAccountsReverification
+                ? { verifiedById: null, verifiedAt: null, verificationNotes: null }
+                : {}),
+              remarks: (paymentRemarks || remarks || '').trim().toUpperCase() || null,
+            },
+          });
+        }
+
+        const tranche0 = (deal.payments || []).find((p) => p.trancheNumber === 0);
+        let effectivePriorVal = tranche0 ? parseFloat(tranche0.amount) || 0 : 0;
+        if (priorAmountReceived !== undefined) {
+          const requestedPriorVal = Math.max(0, parseFloat(priorAmountReceived) || 0);
+          effectivePriorVal = requestedPriorVal;
+          if (requestedPriorVal > 0) {
+            if (tranche0) {
+              await tx.payment.update({
+                where: { id: tranche0.id },
+                data: {
+                  amount: requestedPriorVal,
+                  accountName: selectedAccount.toUpperCase(),
+                  status: 'VERIFIED',
+                },
+              });
+            } else {
+              await tx.payment.create({
+                data: {
+                  dealId: deal.id,
+                  trancheNumber: 0,
+                  amount: requestedPriorVal,
+                  paymentDate: new Date(),
+                  paymentMode: paymentMode || 'UPI',
+                  transactionReference: 'PRE-CRM PRIOR COLLECTION (EXCLUDED FROM CURRENT ACHIEVEMENT)',
+                  paymentProofUrl: null,
+                  accountName: selectedAccount.toUpperCase(),
+                  cashCollectorName: null,
+                  status: 'VERIFIED',
+                  verifiedById: req.user.id,
+                  verifiedAt: new Date(),
+                  verificationNotes: 'Pre-CRM prior payment recorded for settlement balance.',
+                  remarks: 'PRE-CRM PRIOR COLLECTION',
+                },
+              });
+            }
+          } else if (tranche0) {
+            await tx.payment.delete({ where: { id: tranche0.id } });
+          }
+        }
+
+        const otherVerifiedTranchesTotal = (deal.payments || [])
+          .filter((p) => p.trancheNumber > 1 && p.status === 'VERIFIED')
+          .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+        totalReceivedAll = effectivePriorVal + receivedVal + otherVerifiedTranchesTotal;
+        finalPendingVal = Math.max(0, totalVal - totalReceivedAll);
+
+        // If BDM changed Tranche 1 amount, total deal amount, or settled the full deal, clear stale unverified Tranche 2+ entries
+        if (tranche1AmountChanged || totalAmountChanged || finalPendingVal <= 0) {
+          await tx.payment.deleteMany({
+            where: {
+              dealId: deal.id,
+              trancheNumber: { gt: 1 },
+              status: 'PENDING_VERIFICATION',
+            },
+          });
+        }
       }
 
       // 5. Update Deal Record
@@ -1827,7 +1882,12 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
     }, { maxWait: 15000, timeout: 30000 });
 
     const auditAction = resubmit ? 'DEAL_RESUBMITTED_BY_BDM' : 'DEAL_UPDATED_BY_BDM';
-    const targetDeptName = newStage === 'STAGE_05_LEGAL_VERIFICATION' ? 'Legal' : 'Accounts';
+    const targetDeptName =
+      newStage === 'STAGE_06_OPERATIONS_PROCESSING'
+        ? 'Operations'
+        : newStage === 'STAGE_05_LEGAL_VERIFICATION'
+        ? 'Legal'
+        : 'Accounts';
     const auditRemarks = resubmit
       ? `BDM ${req.user.fullName} updated deal details, re-entered information, and re-submitted application to ${targetDeptName} for verification.`
       : `BDM ${req.user.fullName} updated deal details.`;
@@ -2252,7 +2312,7 @@ router.post(
       const selectedAccount = (accountName || 'Corporatemart private limited').trim();
       const isNonGstWaiver =
         (waiveRemainingGst === true || waiveRemainingGst === 'true') &&
-        ['tendermart private limited', 'cm services'].includes(selectedAccount.toLowerCase());
+        ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.toLowerCase());
 
       if (!file && !filePath) {
         return res.status(400).json({ error: 'Payment screenshot / proof is mandatory. Please attach the payment screenshot.' });
@@ -2536,7 +2596,7 @@ router.post(
         }, 0);
         const hasNonGstWaiver =
           String(paymentToVerify.remarks || '').includes('[NON_GST_SETTLEMENT_WAIVER]') &&
-          ['tendermart private limited', 'cm services'].includes(String(paymentToVerify.accountName || '').trim().toLowerCase());
+          ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(paymentToVerify.accountName || '').trim().toLowerCase());
         const effectiveTotalAmount = hasNonGstWaiver
           ? Math.min(totalDealAmount, newAmountReceived)
           : totalDealAmount;
@@ -2877,6 +2937,53 @@ router.post('/:id/ops-reject', authenticateToken, requireRoles('OPERATIONS', 'AD
   } catch (error) {
     console.error('Ops reject error:', error);
     return res.status(500).json({ error: 'Failed to return file to Legal.' });
+  }
+});
+
+// POST /api/deals/:id/admin-return-bdm - Admin can return ANY deal (even completed/delivered) back to BDM
+router.post('/:id/admin-return-bdm', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
+  try {
+    const cleanNotes = String(req.body?.notes || '').trim();
+    if (!cleanNotes) {
+      return res.status(400).json({ error: 'Discrepancy reason is mandatory when returning a deal to BDM.' });
+    }
+
+    const deal = await prisma.deal.findUnique({ where: { id: req.params.id } });
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    const fromStage = deal.stage;
+    const updatedDeal = await prisma.deal.update({
+      where: { id: deal.id },
+      data: {
+        stage: 'STAGE_04_ACCOUNTS_REJECTED',
+        currentDiscrepancy: cleanNotes,
+      },
+      include: {
+        client: { include: { directors: true } },
+        services: true,
+        payments: true,
+        documents: true,
+      },
+    });
+
+    await recordAuditLog({
+      dealId: deal.id,
+      userId: req.user.id,
+      action: 'ADMIN_RETURNED_TO_BDM',
+      fromStage,
+      toStage: 'STAGE_04_ACCOUNTS_REJECTED',
+      remarks: `Admin ${req.user.fullName} returned deal ${deal.dealCode} from ${fromStage} to BDM with reason: ${cleanNotes}`,
+    });
+
+    return res.json({
+      message: `Deal ${deal.dealCode} returned to BDM for correction.`,
+      deal: updatedDeal,
+    });
+  } catch (error) {
+    console.error('Admin return to BDM error:', error);
+    return res.status(500).json({ error: 'Failed to return deal to BDM.' });
   }
 });
 
@@ -3921,6 +4028,81 @@ router.post('/test-email', authenticateToken, async (req, res) => {
   } catch (err) {
     console.error('Test email failed:', err);
     return res.status(500).json({ error: err.message || 'Failed to send test email.' });
+  }
+});
+
+/**
+ * PATCH /api/deals/:id/receiving-account
+ * Admin & BDM: Change the payment receiving account on a deal (and sync payment accountName & service GST).
+ */
+router.patch('/:id/receiving-account', authenticateToken, requireRoles('ADMIN', 'BDM'), async (req, res) => {
+  try {
+    const { receivingAccount } = req.body;
+    const cleanAccount = String(receivingAccount || '').trim();
+    if (!cleanAccount) {
+      return res.status(400).json({ error: 'Receiving account name is required.' });
+    }
+
+    const existing = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: { services: true, payments: true, coBdms: { select: { id: true } } },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    if (
+      req.user.role === 'BDM' &&
+      existing.bdmId !== req.user.id &&
+      !(existing.coBdms || []).some((cb) => cb.id === req.user.id)
+    ) {
+      return res.status(403).json({ error: 'You are only authorized to update receiving account on your own deals.' });
+    }
+
+    const previousAccount = existing.receivingAccount || 'Not Set';
+    const isNonGst = ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(
+      cleanAccount.toLowerCase()
+    );
+
+    await prisma.$transaction(async (tx) => {
+      await tx.deal.update({
+        where: { id: existing.id },
+        data: { receivingAccount: cleanAccount },
+      });
+
+      await tx.payment.updateMany({
+        where: { dealId: existing.id },
+        data: { accountName: cleanAccount },
+      });
+
+      for (const svc of existing.services || []) {
+        const nextGovtFee = isNonGst ? 0 : Math.round((Number(svc.serviceFee) || 0) * 0.18);
+        await tx.dealService.update({
+          where: { id: svc.id },
+          data: { govtFee: nextGovtFee },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          dealId: existing.id,
+          userId: req.user.id,
+          action: 'RECEIVING_ACCOUNT_UPDATED',
+          fromStage: existing.stage,
+          toStage: existing.stage,
+          remarks: `${req.user.role === 'ADMIN' ? 'Admin' : 'BDM'} ${req.user.fullName} changed receiving account from "${previousAccount}" to "${cleanAccount}".`,
+        },
+      });
+    });
+
+    return res.json({
+      success: true,
+      receivingAccount: cleanAccount,
+      message: `Receiving account updated to "${cleanAccount}".`,
+    });
+  } catch (err) {
+    console.error('Update receiving account failed:', err);
+    return res.status(500).json({ error: err.message || 'Failed to update receiving account.' });
   }
 });
 

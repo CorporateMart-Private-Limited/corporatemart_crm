@@ -22,14 +22,27 @@ import {
 import api from '../lib/api';
 import OpsManagerVisualDashboard from './OpsManagerVisualDashboard';
 
-function LeadDonutChart({ hot = 0, warm = 0, lost = 0, converted = 0, pendingFollowups = 0 }) {
+function LeadDonutChart({
+  hot = 0,
+  warm = 0,
+  lost = 0,
+  converted = 0,
+  pendingFollowups = 0,
+  totalFunnelValue = 0,
+  hotFunnelValue = 0,
+  warmFunnelValue = 0,
+  lostFunnelValue = 0,
+  convertedFunnelValue = 0,
+  pendingFollowupsFunnelValue = 0,
+  fmtInr = (n) => `₹${Math.round(Number(n || 0)).toLocaleString('en-IN')}`,
+}) {
   const [hoveredLabel, setHoveredLabel] = useState(null);
   const segments = [
-    { label: 'Hot', count: hot, color: '#10b981' },
-    { label: 'Warm', count: warm, color: '#f59e0b' },
-    { label: 'Pending F/U', count: pendingFollowups, color: '#ef4444' },
-    { label: 'Lost', count: lost, color: '#8b5cf6' },
-    { label: 'Won', count: converted, color: '#3b82f6' },
+    { label: 'Hot', count: hot, color: '#10b981', funnelValue: hotFunnelValue },
+    { label: 'Warm', count: warm, color: '#f59e0b', funnelValue: warmFunnelValue },
+    { label: 'Pending F/U', count: pendingFollowups, color: '#ef4444', funnelValue: pendingFollowupsFunnelValue },
+    { label: 'Lost', count: lost, color: '#8b5cf6', funnelValue: lostFunnelValue },
+    { label: 'Won', count: converted, color: '#3b82f6', funnelValue: convertedFunnelValue },
   ];
   const chartTotal = segments.reduce((sum, s) => sum + (s.count || 0), 0);
   const totalLeads = hot + warm + lost + converted;
@@ -40,8 +53,13 @@ function LeadDonutChart({ hot = 0, warm = 0, lost = 0, converted = 0, pendingFol
   const activeSeg = hoveredLabel ? segments.find((s) => s.label === hoveredLabel) : null;
   const activePct = activeSeg && chartTotal > 0 ? Math.round((activeSeg.count / chartTotal) * 100) : 0;
 
+  const displayFunnelLabel = activeSeg ? `${activeSeg.label} Funnel Value` : 'Total Funnel Value';
+  const displayFunnelValue = activeSeg ? activeSeg.funnelValue : totalFunnelValue;
+  const displayFunnelColor = activeSeg ? activeSeg.color : '#0f172a';
+
   return (
-    <div className="flex-1 flex flex-col sm:flex-row items-center gap-6 py-2">
+    <div className="flex-1 flex flex-col justify-between gap-3">
+      <div className="flex flex-col sm:flex-row items-center gap-6 py-2">
       <div className="relative w-36 h-36 shrink-0">
         <svg
           viewBox="0 0 120 120"
@@ -134,18 +152,47 @@ function LeadDonutChart({ hot = 0, warm = 0, lost = 0, converted = 0, pendingFol
           );
         })}
       </div>
+      </div>
+
+      {/* Dynamic Funnel Value Strip (Total when idle, hovered segment value on hover) */}
+      <div
+        className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border transition-colors"
+        style={{
+          backgroundColor: activeSeg ? `${activeSeg.color}12` : '#f8fafc',
+          borderColor: activeSeg ? `${activeSeg.color}40` : '#e2e8f0',
+        }}
+      >
+        <span className="text-xs font-bold flex items-center gap-2" style={{ color: activeSeg ? activeSeg.color : '#475569' }}>
+          <span
+            className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
+            style={{ backgroundColor: activeSeg ? activeSeg.color : '#0f172a' }}
+          />
+          {displayFunnelLabel}
+        </span>
+        <span
+          className="text-sm font-extrabold font-mono tabular-nums"
+          style={{ color: displayFunnelColor }}
+        >
+          {fmtInr(displayFunnelValue)}
+        </span>
+      </div>
     </div>
   );
 }
 
 function WeeklyTrendChart({ weeks = [], fmtInr }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
-  const safeWeeks = weeks.length === 4 ? weeks : [
-    { label: 'Week 1', achievement: 0, deals: 0, leads: 0 },
-    { label: 'Week 2', achievement: 0, deals: 0, leads: 0 },
-    { label: 'Week 3', achievement: 0, deals: 0, leads: 0 },
-    { label: 'Week 4', achievement: 0, deals: 0, leads: 0 },
-  ];
+  const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
+  const [curY, curM] = istNow.split('-').map(Number);
+  const fallbackWeeksCount = Math.ceil(
+    (new Date(Date.UTC(curY, curM - 1, 1)).getUTCDay() + new Date(Date.UTC(curY, curM, 0)).getUTCDate()) / 7
+  );
+  const safeWeeks = weeks.length >= 4 ? weeks : Array.from({ length: fallbackWeeksCount }, (_, i) => ({
+    label: `Week ${i + 1}`,
+    achievement: 0,
+    deals: 0,
+    leads: 0,
+  }));
   const maxAch = Math.max(1000, ...safeWeeks.map((w) => w.achievement || 0));
   const maxCount = Math.max(4, ...safeWeeks.map((w) => Math.max(w.deals || 0, w.leads || 0)));
   const fmtShort = (v) => {
@@ -153,7 +200,8 @@ function WeeklyTrendChart({ weeks = [], fmtInr }) {
     if (v >= 1000) return `${Math.round(v / 1000)}k`;
     return `${v}`;
   };
-  const xPositions = [58, 126, 194, 262];
+  const xPositions = safeWeeks.map((_, i) => Math.round(54 + (i * (268 - 54)) / Math.max(1, safeWeeks.length - 1)));
+  const colHitW = Math.min(56, Math.floor(214 / safeWeeks.length));
   const chartBottom = 114;
   const chartTop = 26;
   const chartH = chartBottom - chartTop;
@@ -186,8 +234,8 @@ function WeeklyTrendChart({ weeks = [], fmtInr }) {
         <div
           className="absolute z-20 top-7 pointer-events-none bg-slate-900 text-white rounded-xl px-3 py-2 shadow-lg border border-slate-700 text-[11px] min-w-[148px] transition-all duration-100"
           style={{
-            left: hoveredIdx <= 1 ? `${Math.min(58, hoveredIdx * 24 + 14)}%` : undefined,
-            right: hoveredIdx >= 2 ? `${Math.max(2, (3 - hoveredIdx) * 20 + 4)}%` : undefined,
+            left: hoveredIdx < safeWeeks.length / 2 ? `${Math.min(58, hoveredIdx * 20 + 14)}%` : undefined,
+            right: hoveredIdx >= safeWeeks.length / 2 ? `${Math.max(2, (safeWeeks.length - 1 - hoveredIdx) * 18 + 4)}%` : undefined,
           }}
         >
           <div className="font-bold text-slate-100 border-b border-slate-700 pb-1 mb-1">
@@ -239,9 +287,9 @@ function WeeklyTrendChart({ weeks = [], fmtInr }) {
         {/* Hovered column backdrop */}
         {hoveredIdx !== null && (
           <rect
-            x={xPositions[hoveredIdx] - 28}
+            x={xPositions[hoveredIdx] - colHitW / 2}
             y={chartTop - 16}
-            width="56"
+            width={colHitW}
             height={chartBottom - chartTop + 18}
             rx="8"
             fill="#eff6ff"
@@ -310,7 +358,7 @@ function WeeklyTrendChart({ weeks = [], fmtInr }) {
         {safeWeeks.map((w, i) => (
           <rect
             key={`hit-${w.label}`}
-            x={xPositions[i] - 32}
+            x={xPositions[i] - colHitW / 2}
             y="0"
             width="64"
             height="138"
@@ -538,46 +586,72 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
         <>
           {/* Row 1: 4 Soft-Tinted KPI Cards with Progress Bars */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            {/* Target */}
+            {/* Target (shows Team Target for Leaders, Personal Target for Members) */}
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-2.5" style={{ background: 'linear-gradient(135deg, #eff6ff 0%, #ffffff 70%)', borderColor: '#bfdbfe' }}>
               <div className="flex items-center justify-between gap-2">
                 <div className="w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-xs shrink-0" style={{ backgroundColor: '#2563eb' }}>
                   <Target className="w-5 h-5" />
                 </div>
                 <div className="text-right min-w-0">
-                  <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#1d4ed8' }}>Sales Target</div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#1d4ed8' }}>
+                    {data.isLeader && data.teamSummary ? 'Total Team Target' : 'Sales Target'}
+                  </div>
                   <div className="text-xl font-extrabold text-slate-900 font-mono tabular-nums truncate">
-                    {fmtInr(data.sales.target)}
+                    {fmtInr(data.isLeader && data.teamSummary ? data.teamSummary.teamTarget : data.sales.target)}
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ backgroundColor: '#dbeafe' }}>
-                  <div
-                    className="h-full rounded-full transition-all duration-500"
-                    style={{ width: `${Math.min(100, data.sales.progressPercent || 0)}%`, backgroundColor: '#2563eb' }}
-                  />
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ backgroundColor: '#dbeafe' }}>
+                    <div
+                      className="h-full rounded-full transition-all duration-500"
+                      style={{
+                        width: `${Math.min(100, (data.isLeader && data.teamSummary ? data.teamSummary.teamPercent : data.sales.progressPercent) || 0)}%`,
+                        backgroundColor: '#2563eb',
+                      }}
+                    />
+                  </div>
+                  <span className="text-[11px] font-bold font-mono" style={{ color: '#1d4ed8' }}>
+                    {data.isLeader && data.teamSummary ? data.teamSummary.teamPercent : data.sales.progressPercent}%
+                  </span>
                 </div>
-                <span className="text-[11px] font-bold font-mono" style={{ color: '#1d4ed8' }}>{data.sales.progressPercent}%</span>
+                {data.isLeader && data.teamSummary && (
+                  <div className="text-[10px] font-medium text-blue-700/80 flex items-center justify-between">
+                    <span>My Target: <strong className="font-mono">{fmtInr(data.sales.target)}</strong></span>
+                    <span>{data.teamSummary.memberCount} members</span>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Achieved */}
+            {/* Achieved (shows Team Achieved for Leaders, Personal Achieved for Members) */}
             <div className="rounded-2xl border bg-white p-4 shadow-2xs space-y-2.5" style={{ background: 'linear-gradient(135deg, #ecfdf5 0%, #ffffff 70%)', borderColor: '#a7f3d0' }}>
               <div className="flex items-center justify-between gap-2">
                 <div className="w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-xs shrink-0" style={{ backgroundColor: '#059669' }}>
                   <CheckCircle2 className="w-5 h-5" />
                 </div>
                 <div className="text-right min-w-0">
-                  <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#047857' }}>Achieved</div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#047857' }}>
+                    {data.isLeader && data.teamSummary ? 'Total Team Achieved' : 'Achieved'}
+                  </div>
                   <div className="text-xl font-extrabold font-mono tabular-nums truncate" style={{ color: '#064e3b' }}>
-                    {fmtInr(data.sales.achievement)}
+                    {fmtInr(data.isLeader && data.teamSummary ? data.teamSummary.teamAchieved : data.sales.achievement)}
                   </div>
                 </div>
               </div>
               <div className="flex items-center justify-between text-[11px] font-medium" style={{ color: '#047857' }}>
-                <span>This month: <strong className="font-mono">{fmtInr(data.sales.monthAchievement)}</strong></span>
-                <span className="font-mono font-bold">{data.sales.progressPercent}%</span>
+                {data.isLeader && data.teamSummary ? (
+                  <>
+                    <span>My Achieved: <strong className="font-mono">{fmtInr(data.sales.achievement)}</strong></span>
+                    <span className="font-mono font-bold">{data.teamSummary.teamPercent}%</span>
+                  </>
+                ) : (
+                  <>
+                    <span>This month: <strong className="font-mono">{fmtInr(data.sales.monthAchievement)}</strong></span>
+                    <span className="font-mono font-bold">{data.sales.progressPercent}%</span>
+                  </>
+                )}
               </div>
             </div>
 
@@ -648,6 +722,13 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
                 lost={data.lms?.lostCount || 0}
                 converted={data.lms?.convertedLeads || 0}
                 pendingFollowups={data.lms?.pendingFollowups || 0}
+                totalFunnelValue={data.lms?.totalFunnelValue || 0}
+                hotFunnelValue={data.lms?.hotFunnelValue || 0}
+                warmFunnelValue={data.lms?.warmFunnelValue || 0}
+                lostFunnelValue={data.lms?.lostFunnelValue || 0}
+                convertedFunnelValue={data.lms?.convertedFunnelValue || 0}
+                pendingFollowupsFunnelValue={data.lms?.pendingFollowupsFunnelValue || 0}
+                fmtInr={fmtInr}
               />
             </div>
 
@@ -736,7 +817,7 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
                   <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200 self-start sm:self-auto">
                     {[
                       { id: 'sales', label: 'Sales' },
-                      { id: 'pipeline', label: 'Pipeline' },
+                      { id: 'pipeline', label: 'Deals' },
                       { id: 'leads', label: 'Leads' },
                     ].map((t) => (
                       <button
@@ -771,8 +852,9 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
                         {teamViewTab === 'pipeline' && (
                           <>
                             <th className="py-2 px-2 text-center">Total Deals</th>
-                            <th className="py-2 px-2 text-center">Active</th>
-                            <th className="py-2 pl-2 text-center">Closed</th>
+                            <th className="py-2 px-2 text-center">Remaining Deals</th>
+                            <th className="py-2 px-2 text-right">Remaining Amount</th>
+                            <th className="py-2 pl-2 text-right">Total Deals Amount</th>
                           </>
                         )}
                         {teamViewTab === 'leads' && (
@@ -780,7 +862,8 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
                             <th className="py-2 px-2 text-center">Total Leads</th>
                             <th className="py-2 px-2 text-center">Hot</th>
                             <th className="py-2 px-2 text-center">Won</th>
-                            <th className="py-2 pl-2 text-center">Overdue F/U</th>
+                            <th className="py-2 px-2 text-center">Overdue F/U</th>
+                            <th className="py-2 pl-2 text-right">Total Funnel Value</th>
                           </>
                         )}
                       </tr>
@@ -831,8 +914,9 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
                           {teamViewTab === 'pipeline' && (
                             <>
                               <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-900">{m.totalDeals}</td>
-                              <td className="py-2.5 px-2 text-center font-mono text-blue-700 font-semibold">{m.activeDeals}</td>
-                              <td className="py-2.5 pl-2 text-center font-mono text-emerald-700 font-bold">{m.closedDeals}</td>
+                              <td className="py-2.5 px-2 text-center font-mono text-amber-700 font-bold">{m.remainingDealsCount ?? 0}</td>
+                              <td className="py-2.5 px-2 text-right font-mono text-amber-700 font-bold">{fmtInr(m.remainingDealsAmount || 0)}</td>
+                              <td className="py-2.5 pl-2 text-right font-mono text-emerald-700 font-bold">{fmtInr(m.totalDealsAmount || 0)}</td>
                             </>
                           )}
                           {teamViewTab === 'leads' && (
@@ -840,10 +924,13 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
                               <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-900">{m.totalLeads}</td>
                               <td className="py-2.5 px-2 text-center font-mono text-emerald-700 font-bold">{m.hotLeads}</td>
                               <td className="py-2.5 px-2 text-center font-mono text-blue-700 font-bold">{m.convertedLeads}</td>
-                              <td className="py-2.5 pl-2 text-center font-mono font-bold">
+                              <td className="py-2.5 px-2 text-center font-mono font-bold">
                                 <span className={m.pendingFollowups > 0 ? 'text-rose-600' : 'text-slate-400'}>
                                   {m.pendingFollowups}
                                 </span>
+                              </td>
+                              <td className="py-2.5 pl-2 text-right font-mono font-bold text-slate-900">
+                                {fmtInr(m.totalFunnelValue || 0)}
                               </td>
                             </>
                           )}
