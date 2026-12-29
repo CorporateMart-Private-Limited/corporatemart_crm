@@ -1123,6 +1123,8 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       paymentRemarks,
       hasDisbursement,
       disbursementPercentage,
+      isExtraTrancheEdit,
+      extraTrancheAmount,
       accountName, // Account in which payment is received
       receivingAccount,
       cashCollectorName, // Name of person who collected cash (if CASH)
@@ -1553,6 +1555,8 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
       paymentRemarks,
       hasDisbursement,
       disbursementPercentage,
+      isExtraTrancheEdit,
+      extraTrancheAmount,
       accountName,
       receivingAccount,
       cashCollectorName,
@@ -1702,99 +1706,140 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
       const tranche1 = deal.payments.find((p) => p.trancheNumber === 1);
       const prevTranche1Amount = tranche1 ? parseFloat(tranche1.amount) || 0 : parseFloat(deal.amountReceived) || 0;
       const prevTotalAmount = parseFloat(deal.totalAmount) || 0;
-      const tranche1AmountChanged = Math.abs(receivedVal - prevTranche1Amount) > 0.01;
-      const totalAmountChanged = Math.abs(totalVal - prevTotalAmount) > 0.01;
-      const accountChanged = selectedAccount.toUpperCase() !== (deal.receivingAccount || '').toUpperCase();
-      const returnDirectlyToOps = Boolean(
-        resubmit &&
-        deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
-        deal.isAccountsVerified &&
-        deal.isLegalVerified &&
-        !tranche1AmountChanged &&
-        !accountChanged
+      const extraAmtVal = Math.max(0, parseFloat(extraTrancheAmount) || 0);
+      const isVerifiedEditFlow = Boolean(
+        isExtraTrancheEdit && (deal.isAccountsVerified || (tranche1 && tranche1.status === 'VERIFIED'))
       );
-      if (returnDirectlyToOps) {
-        newStage = 'STAGE_06_OPERATIONS_PROCESSING';
-      }
-      const needsAccountsReverification =
-        (resubmit && !returnDirectlyToOps && newStage === 'STAGE_04_ACCOUNTS_VERIFICATION') ||
-        tranche1AmountChanged ||
-        accountChanged;
 
-      if (tranche1) {
-        await tx.payment.update({
-          where: { id: tranche1.id },
-          data: {
-            amount: receivedVal,
-            paymentDate: paymentDate ? new Date(paymentDate) : tranche1.paymentDate,
-            paymentMode: paymentMode || tranche1.paymentMode,
-            transactionReference: finalTxRef,
-            accountName: selectedAccount.toUpperCase(),
-            cashCollectorName: isCashPayment ? cashCollectorName.trim().toUpperCase() : null,
-            status: needsAccountsReverification ? 'PENDING_VERIFICATION' : tranche1.status,
-            ...(needsAccountsReverification
-              ? { verifiedById: null, verifiedAt: null, verificationNotes: null }
-              : {}),
-            remarks: (paymentRemarks || remarks || '').trim().toUpperCase() || null,
-          },
-        });
-      }
+      let totalReceivedAll = 0;
+      let finalPendingVal = 0;
+      let needsAccountsReverification = false;
 
-      const tranche0 = (deal.payments || []).find((p) => p.trancheNumber === 0);
-      let effectivePriorVal = tranche0 ? parseFloat(tranche0.amount) || 0 : 0;
-      if (priorAmountReceived !== undefined) {
-        const requestedPriorVal = Math.max(0, parseFloat(priorAmountReceived) || 0);
-        effectivePriorVal = requestedPriorVal;
-        if (requestedPriorVal > 0) {
-          if (tranche0) {
-            await tx.payment.update({
-              where: { id: tranche0.id },
-              data: {
-                amount: requestedPriorVal,
-                accountName: selectedAccount.toUpperCase(),
-                status: 'VERIFIED',
-              },
-            });
-          } else {
-            await tx.payment.create({
-              data: {
-                dealId: deal.id,
-                trancheNumber: 0,
-                amount: requestedPriorVal,
-                paymentDate: new Date(),
-                paymentMode: paymentMode || 'UPI',
-                transactionReference: 'PRE-CRM PRIOR COLLECTION (EXCLUDED FROM CURRENT ACHIEVEMENT)',
-                paymentProofUrl: null,
-                accountName: selectedAccount.toUpperCase(),
-                cashCollectorName: null,
-                status: 'VERIFIED',
-                verifiedById: req.user.id,
-                verifiedAt: new Date(),
-                verificationNotes: 'Pre-CRM prior payment recorded for settlement balance.',
-                remarks: 'PRE-CRM PRIOR COLLECTION',
-              },
-            });
-          }
-        } else if (tranche0) {
-          await tx.payment.delete({ where: { id: tranche0.id } });
+      if (isVerifiedEditFlow) {
+        // Preserve existing verified tranches untouched and auto-create next tranche for any extra amount added
+        const verifiedSum = (deal.payments || [])
+          .filter((p) => p.status === 'VERIFIED' || (p.trancheNumber === 1 && deal.isAccountsVerified && p.status !== 'REJECTED'))
+          .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+
+        if (extraAmtVal > 0) {
+          const maxTrancheNum = Math.max(1, ...(deal.payments || []).map((p) => p.trancheNumber || 1));
+          const nextTrancheNum = maxTrancheNum + 1;
+          const balanceTxRef = finalTxRef.startsWith('BALANCE:') ? finalTxRef : `BALANCE: ${finalTxRef}`;
+          await tx.payment.create({
+            data: {
+              dealId: deal.id,
+              trancheNumber: nextTrancheNum,
+              amount: extraAmtVal,
+              paymentDate: paymentDate ? new Date(paymentDate) : new Date(),
+              paymentMode: paymentMode || 'UPI',
+              transactionReference: balanceTxRef,
+              accountName: selectedAccount.toUpperCase(),
+              cashCollectorName: isCashPayment ? cashCollectorName.trim().toUpperCase() : null,
+              status: 'PENDING_VERIFICATION',
+              remarks: (paymentRemarks || remarks || '').trim().toUpperCase() || null,
+            },
+          });
         }
-      }
 
-      const otherVerifiedTranchesTotal = (deal.payments || [])
-        .filter((p) => p.trancheNumber > 1 && p.status === 'VERIFIED')
-        .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
-      const totalReceivedAll = effectivePriorVal + receivedVal + otherVerifiedTranchesTotal;
-      const finalPendingVal = Math.max(0, totalVal - totalReceivedAll);
+        totalReceivedAll = verifiedSum;
+        finalPendingVal = Math.max(0, totalVal - totalReceivedAll);
+        // Keep current deal stage (do not send whole deal back to STAGE_04_ACCOUNTS_VERIFICATION)
+        newStage = deal.stage;
+      } else {
+        const tranche1AmountChanged = Math.abs(receivedVal - prevTranche1Amount) > 0.01;
+        const totalAmountChanged = Math.abs(totalVal - prevTotalAmount) > 0.01;
+        const accountChanged = selectedAccount.toUpperCase() !== (deal.receivingAccount || '').toUpperCase();
+        const returnDirectlyToOps = Boolean(
+          resubmit &&
+          deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
+          deal.isAccountsVerified &&
+          deal.isLegalVerified &&
+          !tranche1AmountChanged &&
+          !accountChanged
+        );
+        if (returnDirectlyToOps) {
+          newStage = 'STAGE_06_OPERATIONS_PROCESSING';
+        }
+        needsAccountsReverification =
+          (resubmit && !returnDirectlyToOps && newStage === 'STAGE_04_ACCOUNTS_VERIFICATION') ||
+          tranche1AmountChanged ||
+          accountChanged;
 
-      // If BDM changed Tranche 1 amount, total deal amount, or settled the full deal, clear stale unverified Tranche 2+ entries
-      if (tranche1AmountChanged || totalAmountChanged || finalPendingVal <= 0) {
-        await tx.payment.deleteMany({
-          where: {
-            dealId: deal.id,
-            trancheNumber: { gt: 1 },
-            status: 'PENDING_VERIFICATION',
-          },
-        });
+        if (tranche1) {
+          await tx.payment.update({
+            where: { id: tranche1.id },
+            data: {
+              amount: receivedVal,
+              paymentDate: paymentDate ? new Date(paymentDate) : tranche1.paymentDate,
+              paymentMode: paymentMode || tranche1.paymentMode,
+              transactionReference: finalTxRef,
+              accountName: selectedAccount.toUpperCase(),
+              cashCollectorName: isCashPayment ? cashCollectorName.trim().toUpperCase() : null,
+              status: needsAccountsReverification ? 'PENDING_VERIFICATION' : tranche1.status,
+              ...(needsAccountsReverification
+                ? { verifiedById: null, verifiedAt: null, verificationNotes: null }
+                : {}),
+              remarks: (paymentRemarks || remarks || '').trim().toUpperCase() || null,
+            },
+          });
+        }
+
+        const tranche0 = (deal.payments || []).find((p) => p.trancheNumber === 0);
+        let effectivePriorVal = tranche0 ? parseFloat(tranche0.amount) || 0 : 0;
+        if (priorAmountReceived !== undefined) {
+          const requestedPriorVal = Math.max(0, parseFloat(priorAmountReceived) || 0);
+          effectivePriorVal = requestedPriorVal;
+          if (requestedPriorVal > 0) {
+            if (tranche0) {
+              await tx.payment.update({
+                where: { id: tranche0.id },
+                data: {
+                  amount: requestedPriorVal,
+                  accountName: selectedAccount.toUpperCase(),
+                  status: 'VERIFIED',
+                },
+              });
+            } else {
+              await tx.payment.create({
+                data: {
+                  dealId: deal.id,
+                  trancheNumber: 0,
+                  amount: requestedPriorVal,
+                  paymentDate: new Date(),
+                  paymentMode: paymentMode || 'UPI',
+                  transactionReference: 'PRE-CRM PRIOR COLLECTION (EXCLUDED FROM CURRENT ACHIEVEMENT)',
+                  paymentProofUrl: null,
+                  accountName: selectedAccount.toUpperCase(),
+                  cashCollectorName: null,
+                  status: 'VERIFIED',
+                  verifiedById: req.user.id,
+                  verifiedAt: new Date(),
+                  verificationNotes: 'Pre-CRM prior payment recorded for settlement balance.',
+                  remarks: 'PRE-CRM PRIOR COLLECTION',
+                },
+              });
+            }
+          } else if (tranche0) {
+            await tx.payment.delete({ where: { id: tranche0.id } });
+          }
+        }
+
+        const otherVerifiedTranchesTotal = (deal.payments || [])
+          .filter((p) => p.trancheNumber > 1 && p.status === 'VERIFIED')
+          .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+        totalReceivedAll = effectivePriorVal + receivedVal + otherVerifiedTranchesTotal;
+        finalPendingVal = Math.max(0, totalVal - totalReceivedAll);
+
+        // If BDM changed Tranche 1 amount, total deal amount, or settled the full deal, clear stale unverified Tranche 2+ entries
+        if (tranche1AmountChanged || totalAmountChanged || finalPendingVal <= 0) {
+          await tx.payment.deleteMany({
+            where: {
+              dealId: deal.id,
+              trancheNumber: { gt: 1 },
+              status: 'PENDING_VERIFICATION',
+            },
+          });
+        }
       }
 
       // 5. Update Deal Record

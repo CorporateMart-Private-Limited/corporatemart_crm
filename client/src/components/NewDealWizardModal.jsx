@@ -126,6 +126,9 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
           paymentMode: (dealToEdit.payments?.find((p) => p.trancheNumber === 1) || dealToEdit.payments?.[0])?.paymentMode || 'UPI',
           transactionReference: (dealToEdit.payments?.find((p) => p.trancheNumber === 1) || dealToEdit.payments?.[0])?.transactionReference || '',
           paymentDate: (() => {
+            if (dealToEdit.isAccountsVerified) {
+              return new Date().toISOString().split('T')[0];
+            }
             const t1 = dealToEdit.payments?.find((p) => p.trancheNumber === 1) || dealToEdit.payments?.[0];
             return t1?.paymentDate ? t1.paymentDate.split('T')[0] : new Date().toISOString().split('T')[0];
           })(),
@@ -466,7 +469,24 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
   const totalVal = parseFloat(form.totalAmount) || 0;
   const priorVal = form.hasPriorPayment ? Math.max(0, parseFloat(form.priorAmountReceived) || 0) : 0;
   const receivedVal = parseFloat(form.amountReceived) || 0;
-  const pendingVal = Math.max(0, totalVal - priorVal - receivedVal);
+
+  const verifiedPaymentsTotal = useMemo(() => {
+    if (!dealToEdit) return 0;
+    const payments = dealToEdit.payments || [];
+    if (payments.length > 0) {
+      return payments
+        .filter((p) => p.status === 'VERIFIED' || (p.trancheNumber === 1 && dealToEdit.isAccountsVerified && p.status !== 'REJECTED'))
+        .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+    }
+    return dealToEdit.isAccountsVerified ? (parseFloat(dealToEdit.amountReceived) || 0) : 0;
+  }, [dealToEdit]);
+
+  const isVerifiedDealEdit = Boolean(dealToEdit && verifiedPaymentsTotal > 0);
+  const extraAmountAdded = isVerifiedDealEdit ? Math.max(0, totalVal - verifiedPaymentsTotal) : 0;
+  const effectiveDisplayReceived = isVerifiedDealEdit ? verifiedPaymentsTotal + extraAmountAdded : receivedVal;
+  const pendingVal = isVerifiedDealEdit
+    ? Math.max(0, totalVal - effectiveDisplayReceived)
+    : Math.max(0, totalVal - priorVal - receivedVal);
 
   const totalServiceFee = form.services.reduce(
     (sum, s) => sum + (parseFloat(s.dealAmount !== undefined ? s.dealAmount : s.serviceFee) || 0),
@@ -908,6 +928,8 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
         await api.put(`/deals/${targetDealId}`, {
           ...payload,
           resubmit: isRejectedEdit,
+          isExtraTrancheEdit: isVerifiedDealEdit,
+          extraTrancheAmount: extraAmountAdded,
         });
 
         // Delete any documents marked for removal
@@ -1865,7 +1887,7 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
                 <DealFinancialMetrics
                   standardAmount={standardVal}
                   dealAmount={totalVal}
-                  receivedAmount={receivedVal}
+                  receivedAmount={effectiveDisplayReceived}
                   pendingAmount={pendingVal}
                   receivingAccount={form.accountName}
                   gstAmount={totalGst}
@@ -1932,18 +1954,34 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
                   <div>
                     <label className="text-xs text-slate-700 font-semibold block mb-1">
-                      Amount Received (₹) * <span className="text-[10px] text-slate-400 font-normal">(Max: ₹{totalVal.toLocaleString('en-IN')})</span>
+                      {isVerifiedDealEdit ? 'Extra Amount / Next Tranche (₹)' : 'Amount Received (₹) *'}{' '}
+                      <span className="text-[10px] text-slate-400 font-normal">(Max: ₹{totalVal.toLocaleString('en-IN')})</span>
                     </label>
                     <input
                       type="number"
                       min={0}
                       max={totalVal}
-                      value={form.amountReceived}
+                      value={isVerifiedDealEdit ? extraAmountAdded : form.amountReceived}
+                      readOnly={isVerifiedDealEdit}
                       placeholder={`Max ₹${totalVal.toLocaleString('en-IN')}`}
-                      onChange={(e) => handleAmountReceivedChange(e.target.value)}
+                      onChange={(e) => {
+                        if (!isVerifiedDealEdit) handleAmountReceivedChange(e.target.value);
+                      }}
                       onWheel={(e) => e.target.blur()}
-                      className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs text-emerald-700 font-bold font-mono focus:outline-none focus:border-slate-800"
+                      className={`w-full border rounded-lg px-3 py-2 text-xs font-bold font-mono focus:outline-none ${
+                        isVerifiedDealEdit
+                          ? 'bg-slate-100 border-slate-200 text-indigo-700 cursor-not-allowed'
+                          : 'bg-white border-slate-300 text-emerald-700 focus:border-slate-800'
+                      }`}
                     />
+                    {isVerifiedDealEdit && (
+                      <p className="text-[10px] font-semibold text-indigo-700 mt-1">
+                        Already Verified: ₹{verifiedPaymentsTotal.toLocaleString('en-IN')}
+                        {extraAmountAdded > 0
+                          ? ` • Extra ₹${extraAmountAdded.toLocaleString('en-IN')} will be sent as next tranche`
+                          : ' • Increase Deal Amount to log extra tranche'}
+                      </p>
+                    )}
                   </div>
 
                   <div>
