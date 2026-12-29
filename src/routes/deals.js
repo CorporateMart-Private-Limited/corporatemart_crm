@@ -3771,7 +3771,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
         },
         payments: { orderBy: { trancheNumber: 'asc' } },
         documents: { orderBy: { createdAt: 'desc' } },
-        renewalReminders: true,
+        renewals: true,
         auditLogs: {
           include: { user: { select: { id: true, fullName: true, email: true, role: true } } },
           orderBy: { createdAt: 'desc' },
