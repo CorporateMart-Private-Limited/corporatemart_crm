@@ -1403,8 +1403,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
               mimeType: doc.mimeType,
               uploadedByUserId: req.user.id,
               isVerified: Boolean(doc.isVerified),
-              verifiedAt: doc.verifiedAt || null,
-              verifiedByUserId: doc.verifiedByUserId || null,
+              verifiedByRole: doc.verifiedByRole || null,
             })),
           });
         }
@@ -3914,6 +3913,81 @@ router.post('/test-email', authenticateToken, async (req, res) => {
   } catch (err) {
     console.error('Test email failed:', err);
     return res.status(500).json({ error: err.message || 'Failed to send test email.' });
+  }
+});
+
+/**
+ * PATCH /api/deals/:id/receiving-account
+ * Admin & BDM: Change the payment receiving account on a deal (and sync payment accountName & service GST).
+ */
+router.patch('/:id/receiving-account', authenticateToken, requireRoles('ADMIN', 'BDM'), async (req, res) => {
+  try {
+    const { receivingAccount } = req.body;
+    const cleanAccount = String(receivingAccount || '').trim();
+    if (!cleanAccount) {
+      return res.status(400).json({ error: 'Receiving account name is required.' });
+    }
+
+    const existing = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: { services: true, payments: true, coBdms: { select: { id: true } } },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    if (
+      req.user.role === 'BDM' &&
+      existing.bdmId !== req.user.id &&
+      !(existing.coBdms || []).some((cb) => cb.id === req.user.id)
+    ) {
+      return res.status(403).json({ error: 'You are only authorized to update receiving account on your own deals.' });
+    }
+
+    const previousAccount = existing.receivingAccount || 'Not Set';
+    const isNonGst = ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(
+      cleanAccount.toLowerCase()
+    );
+
+    await prisma.$transaction(async (tx) => {
+      await tx.deal.update({
+        where: { id: existing.id },
+        data: { receivingAccount: cleanAccount },
+      });
+
+      await tx.payment.updateMany({
+        where: { dealId: existing.id },
+        data: { accountName: cleanAccount },
+      });
+
+      for (const svc of existing.services || []) {
+        const nextGovtFee = isNonGst ? 0 : Math.round((Number(svc.serviceFee) || 0) * 0.18);
+        await tx.dealService.update({
+          where: { id: svc.id },
+          data: { govtFee: nextGovtFee },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          dealId: existing.id,
+          userId: req.user.id,
+          action: 'RECEIVING_ACCOUNT_UPDATED',
+          fromStage: existing.stage,
+          toStage: existing.stage,
+          remarks: `${req.user.role === 'ADMIN' ? 'Admin' : 'BDM'} ${req.user.fullName} changed receiving account from "${previousAccount}" to "${cleanAccount}".`,
+        },
+      });
+    });
+
+    return res.json({
+      success: true,
+      receivingAccount: cleanAccount,
+      message: `Receiving account updated to "${cleanAccount}".`,
+    });
+  } catch (err) {
+    console.error('Update receiving account failed:', err);
+    return res.status(500).json({ error: err.message || 'Failed to update receiving account.' });
   }
 });
 

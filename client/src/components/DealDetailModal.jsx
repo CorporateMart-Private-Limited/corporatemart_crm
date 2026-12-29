@@ -33,7 +33,7 @@ import { uploadDealDocument } from '../lib/upload';
 import { toast } from '../context/ToastContext';
 import { STAGE_CONFIG } from './DealsTable';
 import CollectBalanceModal from './CollectBalanceModal';
-import DealFinancialMetrics from './DealFinancialMetrics';
+import DealFinancialMetrics, { RECEIVING_ACCOUNTS } from './DealFinancialMetrics';
 
 const STAGES_LIST = [
   { key: 'STAGE_01_PAYMENT_RECEIVED', label: '01. Payment' },
@@ -63,6 +63,9 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
   const [editingServiceFee, setEditingServiceFee] = useState('');
   const [isEditingTotalDeal, setIsEditingTotalDeal] = useState(false);
   const [editingTotalAmount, setEditingTotalAmount] = useState('');
+  const [isEditingReceivingAccount, setIsEditingReceivingAccount] = useState(false);
+  const [selectedReceivingAccount, setSelectedReceivingAccount] = useState('');
+  const [savingReceivingAccount, setSavingReceivingAccount] = useState(false);
   const [renewalForm, setRenewalForm] = useState({
     serviceName: 'Annual ROC Compliance & Filing',
     dueDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
@@ -823,6 +826,84 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                     setEditingTotalAmount(deal.totalAmount || 0);
                   }}
                 />
+
+                {(currentUser?.role === 'ADMIN' || currentUser?.role === 'BDM') && (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Building className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <span className="font-semibold text-slate-600">Receiving Account:</span>
+                      {isEditingReceivingAccount ? (
+                        <select
+                          value={selectedReceivingAccount}
+                          onChange={(e) => setSelectedReceivingAccount(e.target.value)}
+                          className="bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-800"
+                        >
+                          {RECEIVING_ACCOUNTS.map((acc) => (
+                            <option key={acc} value={acc}>
+                              {acc}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="font-bold text-slate-900 truncate">
+                          {deal.receivingAccount || RECEIVING_ACCOUNTS[0]}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isEditingReceivingAccount ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={savingReceivingAccount}
+                            onClick={async () => {
+                              try {
+                                setSavingReceivingAccount(true);
+                                const res = await api.patch(`/deals/${deal.id}/receiving-account`, {
+                                  receivingAccount: selectedReceivingAccount,
+                                });
+                                toast.success(res.data?.message || 'Receiving account updated.');
+                                setIsEditingReceivingAccount(false);
+                                await fetchDeal();
+                                if (onRefreshParent) onRefreshParent();
+                              } catch (err) {
+                                toast.error(err.response?.data?.error || 'Failed to update receiving account.');
+                              } finally {
+                                setSavingReceivingAccount(false);
+                              }
+                            }}
+                            className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold transition disabled:opacity-50 cursor-pointer"
+                          >
+                            {savingReceivingAccount ? 'Saving...' : 'Save'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingReceivingAccount}
+                            onClick={() => setIsEditingReceivingAccount(false)}
+                            className="px-2.5 py-1 bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-lg font-medium transition cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const matched = RECEIVING_ACCOUNTS.find(
+                              (acc) => acc.toLowerCase() === String(deal.receivingAccount || '').trim().toLowerCase()
+                            );
+                            setSelectedReceivingAccount(matched || deal.receivingAccount || RECEIVING_ACCOUNTS[0]);
+                            setIsEditingReceivingAccount(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-lg font-semibold transition cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Change Account</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {isEditingTotalDeal && (
                   <div className="p-3 bg-indigo-50/80 border border-indigo-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-xs">
