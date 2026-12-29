@@ -30,9 +30,9 @@ router.get('/stats', authenticateToken, async (req, res) => {
           SELECT 
             d.id, 
             d.stage, 
-            ((d."totalAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "totalAmount", 
-            ((d."amountReceived" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "amountReceived", 
-            ((d."pendingAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "pendingAmount"
+            ((d."totalAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services', 'corporatemart advisory') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "totalAmount", 
+            ((d."amountReceived" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services', 'corporatemart advisory') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "amountReceived", 
+            ((d."pendingAmount" / (CASE WHEN LOWER(TRIM(COALESCE(d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services', 'corporatemart advisory') THEN 1.0 ELSE 1.18 END)) / ((SELECT COUNT(*) FROM "_DealCoBdms" WHERE "A" = d.id) + 1.0)) as "pendingAmount"
           FROM "deals" d
           WHERE d."bdmId" = $1
             OR d.id IN (SELECT "A" FROM "_DealCoBdms" WHERE "B" = $1)
@@ -58,7 +58,7 @@ router.get('/stats', authenticateToken, async (req, res) => {
           SELECT
             COUNT(*) FILTER (WHERE p.status = 'PENDING_VERIFICATION' AND p."trancheNumber" > 1)::int as pending_balance_verifications,
             COALESCE(SUM(
-              (p.amount / (CASE WHEN LOWER(TRIM(COALESCE(p."accountName", d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services') THEN 1.0 ELSE 1.18 END))
+              (p.amount / (CASE WHEN LOWER(TRIM(COALESCE(p."accountName", d."receivingAccount", ''))) IN ('tendermart private limited', 'cm services', 'corporatemart advisory') THEN 1.0 ELSE 1.18 END))
               * (
                 CASE
                   WHEN p."splitWithCoBdm" = false THEN (CASE WHEN d."bdmId" = $1 THEN 1.0 ELSE 0.0 END)
@@ -472,7 +472,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
 
         // Received amounts only counted after Accounts verification
         const getAccountGstDivisor = (acc) =>
-          ['tendermart private limited', 'cm services'].includes(String(acc || '').trim().toLowerCase()) ? 1 : 1.18;
+          ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(acc || '').trim().toLowerCase()) ? 1 : 1.18;
         const gstDivisor = getAccountGstDivisor(d.receivingAccount);
 
         let baseVerifiedCollected = 0;
@@ -886,7 +886,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         const dealParticipants = Array.from(new Set([primaryId, ...dealCoIds].filter(Boolean)));
         const split = dealParticipants.length || 1;
         const gstDiv =
-          ['tendermart private limited', 'cm services'].includes(String(d.receivingAccount || '').trim().toLowerCase()) ? 1 : 1.18;
+          ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(d.receivingAccount || '').trim().toLowerCase()) ? 1 : 1.18;
         const dealNetTotal = dealParticipants.includes(memberId)
           ? (Number(d.totalAmount || 0) / gstDiv) / split
           : 0;
@@ -896,7 +896,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
             .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
             .forEach((p) => {
               const pDiv =
-                ['tendermart private limited', 'cm services'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
+                ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
                   ? 1
                   : 1.18;
               const exGst = Number(p.amount || 0) / pDiv;
@@ -924,7 +924,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         const dealParticipants = Array.from(new Set([primaryId, ...dealCoIds].filter(Boolean)));
         const split = dealParticipants.length || 1;
         const gstDiv =
-          ['tendermart private limited', 'cm services'].includes(String(d.receivingAccount || '').trim().toLowerCase()) ? 1 : 1.18;
+          ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(d.receivingAccount || '').trim().toLowerCase()) ? 1 : 1.18;
         const dealNetTotal = dealParticipants.includes(userId)
           ? (Number(d.totalAmount || 0) / gstDiv) / split
           : 0;
@@ -950,7 +950,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
             .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
             .forEach((p) => {
               const pDiv =
-                ['tendermart private limited', 'cm services'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
+                ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
                   ? 1
                   : 1.18;
               const exGst = Number(p.amount || 0) / pDiv;

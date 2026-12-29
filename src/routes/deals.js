@@ -1329,7 +1329,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
           serviceName: s.serviceName ? s.serviceName.trim().toUpperCase() : s.serviceName,
           standardAmount: s.standardAmount ? parseFloat(s.standardAmount) : null,
           serviceFee: parseFloat(s.serviceFee || s.dealAmount) || 0,
-          govtFee: ['tendermart private limited', 'cm services'].includes(selectedAccount.trim().toLowerCase())
+          govtFee: ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.trim().toLowerCase())
             ? 0
             : (s.gstAmount !== undefined ? parseFloat(s.gstAmount) : (s.govtFee ? parseFloat(s.govtFee) : null)),
           status: 'PENDING',
@@ -1682,7 +1682,7 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
             serviceName: s.serviceName ? s.serviceName.trim().toUpperCase() : s.serviceName,
             standardAmount: s.standardAmount ? parseFloat(s.standardAmount) : null,
             serviceFee: parseFloat(s.serviceFee || s.dealAmount) || 0,
-            govtFee: ['tendermart private limited', 'cm services'].includes(selectedAccount.trim().toLowerCase())
+            govtFee: ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.trim().toLowerCase())
               ? 0
               : (s.gstAmount !== undefined ? parseFloat(s.gstAmount) : (s.govtFee ? parseFloat(s.govtFee) : null)),
             status: prevSvc ? prevSvc.status : 'PENDING',
@@ -2208,7 +2208,7 @@ router.post(
       const selectedAccount = (accountName || 'Corporatemart private limited').trim();
       const isNonGstWaiver =
         (waiveRemainingGst === true || waiveRemainingGst === 'true') &&
-        ['tendermart private limited', 'cm services'].includes(selectedAccount.toLowerCase());
+        ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.toLowerCase());
 
       if (!file && !filePath) {
         return res.status(400).json({ error: 'Payment screenshot / proof is mandatory. Please attach the payment screenshot.' });
@@ -2492,7 +2492,7 @@ router.post(
         }, 0);
         const hasNonGstWaiver =
           String(paymentToVerify.remarks || '').includes('[NON_GST_SETTLEMENT_WAIVER]') &&
-          ['tendermart private limited', 'cm services'].includes(String(paymentToVerify.accountName || '').trim().toLowerCase());
+          ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(paymentToVerify.accountName || '').trim().toLowerCase());
         const effectiveTotalAmount = hasNonGstWaiver
           ? Math.min(totalDealAmount, newAmountReceived)
           : totalDealAmount;

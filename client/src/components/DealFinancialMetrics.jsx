@@ -5,11 +5,13 @@ export const RECEIVING_ACCOUNTS = [
   'Corporatemart private limited',
   'CM Services',
   'Tendermart private limited',
+  'Corporatemart Advisory',
 ];
 
 export const NON_GST_ACCOUNTS = [
   'tendermart private limited',
   'cm services',
+  'corporatemart advisory',
 ];
 
 export const isNonGstAccount = (accountName) =>
