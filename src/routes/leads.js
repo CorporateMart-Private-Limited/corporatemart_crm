@@ -704,7 +704,13 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       lostFunnelValue: 0,
       pendingFollowupsFunnelValue: 0,
       convertedFunnelValue: 0,
-      weeklyLeadCounts: [0, 0, 0, 0],
+      weeklyLeadCounts: (() => {
+        const curYm = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
+        const [y, m] = curYm.split('-').map(Number);
+        const firstDow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
+        const daysInM = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        return Array(Math.ceil((firstDow + daysInM) / 7)).fill(0);
+      })(),
       bdmFunnel: {},
       monthMeta: {
         thisMonthLabel: startOfThisMonth.toLocaleString('en-US', { month: 'short', year: 'numeric' }),
@@ -953,12 +959,15 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
         }
       }
 
-      // Count weekly leads created in the current IST month (incl. closed/won)
+      // Count weekly leads created in the current IST month (real calendar weeks Sun-Sat, incl. closed/won)
       if (l.createdAt) {
         const createdIst = toIstDateStr(l.createdAt);
-        if (createdIst && createdIst.slice(0, 7) === toIstDateStr(new Date()).slice(0, 7)) {
+        const curYm = toIstDateStr(new Date()).slice(0, 7);
+        if (createdIst && createdIst.slice(0, 7) === curYm) {
+          const [y, m] = curYm.split('-').map(Number);
+          const firstDow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
           const day = Number(createdIst.slice(8, 10)) || 1;
-          const wIdx = Math.min(3, Math.floor((day - 1) / 7));
+          const wIdx = Math.min(analytics.weeklyLeadCounts.length - 1, Math.floor((firstDow + day - 1) / 7));
           analytics.weeklyLeadCounts[wIdx] += 1;
         }
       }

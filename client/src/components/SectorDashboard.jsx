@@ -182,12 +182,17 @@ function LeadDonutChart({
 
 function WeeklyTrendChart({ weeks = [], fmtInr }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
-  const safeWeeks = weeks.length === 4 ? weeks : [
-    { label: 'Week 1', achievement: 0, deals: 0, leads: 0 },
-    { label: 'Week 2', achievement: 0, deals: 0, leads: 0 },
-    { label: 'Week 3', achievement: 0, deals: 0, leads: 0 },
-    { label: 'Week 4', achievement: 0, deals: 0, leads: 0 },
-  ];
+  const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
+  const [curY, curM] = istNow.split('-').map(Number);
+  const fallbackWeeksCount = Math.ceil(
+    (new Date(Date.UTC(curY, curM - 1, 1)).getUTCDay() + new Date(Date.UTC(curY, curM, 0)).getUTCDate()) / 7
+  );
+  const safeWeeks = weeks.length >= 4 ? weeks : Array.from({ length: fallbackWeeksCount }, (_, i) => ({
+    label: `Week ${i + 1}`,
+    achievement: 0,
+    deals: 0,
+    leads: 0,
+  }));
   const maxAch = Math.max(1000, ...safeWeeks.map((w) => w.achievement || 0));
   const maxCount = Math.max(4, ...safeWeeks.map((w) => Math.max(w.deals || 0, w.leads || 0)));
   const fmtShort = (v) => {
@@ -195,7 +200,8 @@ function WeeklyTrendChart({ weeks = [], fmtInr }) {
     if (v >= 1000) return `${Math.round(v / 1000)}k`;
     return `${v}`;
   };
-  const xPositions = [58, 126, 194, 262];
+  const xPositions = safeWeeks.map((_, i) => Math.round(54 + (i * (268 - 54)) / Math.max(1, safeWeeks.length - 1)));
+  const colHitW = Math.min(56, Math.floor(214 / safeWeeks.length));
   const chartBottom = 114;
   const chartTop = 26;
   const chartH = chartBottom - chartTop;
@@ -228,8 +234,8 @@ function WeeklyTrendChart({ weeks = [], fmtInr }) {
         <div
           className="absolute z-20 top-7 pointer-events-none bg-slate-900 text-white rounded-xl px-3 py-2 shadow-lg border border-slate-700 text-[11px] min-w-[148px] transition-all duration-100"
           style={{
-            left: hoveredIdx <= 1 ? `${Math.min(58, hoveredIdx * 24 + 14)}%` : undefined,
-            right: hoveredIdx >= 2 ? `${Math.max(2, (3 - hoveredIdx) * 20 + 4)}%` : undefined,
+            left: hoveredIdx < safeWeeks.length / 2 ? `${Math.min(58, hoveredIdx * 20 + 14)}%` : undefined,
+            right: hoveredIdx >= safeWeeks.length / 2 ? `${Math.max(2, (safeWeeks.length - 1 - hoveredIdx) * 18 + 4)}%` : undefined,
           }}
         >
           <div className="font-bold text-slate-100 border-b border-slate-700 pb-1 mb-1">
@@ -281,9 +287,9 @@ function WeeklyTrendChart({ weeks = [], fmtInr }) {
         {/* Hovered column backdrop */}
         {hoveredIdx !== null && (
           <rect
-            x={xPositions[hoveredIdx] - 28}
+            x={xPositions[hoveredIdx] - colHitW / 2}
             y={chartTop - 16}
-            width="56"
+            width={colHitW}
             height={chartBottom - chartTop + 18}
             rx="8"
             fill="#eff6ff"
@@ -352,7 +358,7 @@ function WeeklyTrendChart({ weeks = [], fmtInr }) {
         {safeWeeks.map((w, i) => (
           <rect
             key={`hit-${w.label}`}
-            x={xPositions[i] - 32}
+            x={xPositions[i] - colHitW / 2}
             y="0"
             width="64"
             height="138"

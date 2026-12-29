@@ -80,27 +80,33 @@ function RadialGauge({ percent = 0, topText = '', subText = '', statusLabel = ''
   );
 }
 
-function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [0, 0, 0, 0] }) {
+function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [] }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
 
-  // Compute Week 1–4 of the current IST month from verified non-Pre-CRM payments
+  // Compute real calendar weeks (Sun–Sat) of the current IST month from verified non-Pre-CRM payments
   const istOffsetMs = 5.5 * 60 * 60 * 1000;
   const nowIst = new Date(Date.now() + istOffsetMs).toISOString();
   const currentMonth = nowIst.slice(0, 7);
+  const [curY, curM] = currentMonth.split('-').map(Number);
+  const firstDow = new Date(Date.UTC(curY, curM - 1, 1)).getUTCDay();
+  const daysInMonth = new Date(Date.UTC(curY, curM, 0)).getUTCDate();
+  const totalWeeks = Math.ceil((firstDow + daysInMonth) / 7);
+
   const toIstDate = (d) => (d ? new Date(new Date(d).getTime() + istOffsetMs).toISOString().slice(0, 10) : '');
   const toWeekIdx = (d) => {
     const s = toIstDate(d);
     if (!s || s.slice(0, 7) !== currentMonth) return -1;
     const day = Number(s.slice(8, 10)) || 1;
-    return Math.min(3, Math.floor((day - 1) / 7));
+    return Math.min(totalWeeks - 1, Math.floor((firstDow + day - 1) / 7));
   };
 
-  const weeks = [
-    { label: 'Week 1', collected: 0, payments: 0, deals: 0, leads: Number(weeklyLeadCounts?.[0] || 0) },
-    { label: 'Week 2', collected: 0, payments: 0, deals: 0, leads: Number(weeklyLeadCounts?.[1] || 0) },
-    { label: 'Week 3', collected: 0, payments: 0, deals: 0, leads: Number(weeklyLeadCounts?.[2] || 0) },
-    { label: 'Week 4', collected: 0, payments: 0, deals: 0, leads: Number(weeklyLeadCounts?.[3] || 0) },
-  ];
+  const weeks = Array.from({ length: totalWeeks }, (_, i) => ({
+    label: `Week ${i + 1}`,
+    collected: 0,
+    payments: 0,
+    deals: 0,
+    leads: Number(weeklyLeadCounts?.[i] || 0),
+  }));
 
   allDeals.forEach((d) => {
     const dIdx = toWeekIdx(d.createdAt);
@@ -125,7 +131,8 @@ function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [0, 0, 0, 0] 
   const maxCol = Math.max(1000, ...weeks.map((w) => w.collected));
   const maxDeals = Math.max(4, ...weeks.map((w) => w.deals));
   const maxLeads = Math.max(4, ...weeks.map((w) => w.leads));
-  const xPositions = [58, 128, 198, 268];
+  const xPositions = weeks.map((_, i) => Math.round(54 + (i * (274 - 54)) / Math.max(1, weeks.length - 1)));
+  const colHitW = Math.min(56, Math.floor(220 / weeks.length));
   const chartBottom = 114;
   const chartTop = 26;
   const chartH = chartBottom - chartTop;
@@ -161,8 +168,8 @@ function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [0, 0, 0, 0] 
         <div
           className="absolute z-20 top-7 pointer-events-none bg-slate-900 text-white rounded-xl px-3 py-2 shadow-lg border border-slate-700 text-[11px] min-w-[160px]"
           style={{
-            left: hoveredIdx <= 1 ? `${Math.min(55, hoveredIdx * 24 + 14)}%` : undefined,
-            right: hoveredIdx >= 2 ? `${Math.max(2, (3 - hoveredIdx) * 20 + 4)}%` : undefined,
+            left: hoveredIdx < weeks.length / 2 ? `${Math.min(55, hoveredIdx * 20 + 14)}%` : undefined,
+            right: hoveredIdx >= weeks.length / 2 ? `${Math.max(2, (weeks.length - 1 - hoveredIdx) * 18 + 4)}%` : undefined,
           }}
         >
           <div className="font-bold text-slate-100 border-b border-slate-700 pb-1 mb-1">{hoveredWeek.label}</div>
@@ -205,7 +212,7 @@ function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [0, 0, 0, 0] 
         })}
 
         {hoveredIdx !== null && (
-          <rect x={xPositions[hoveredIdx] - 28} y={chartTop - 16} width="56" height={chartBottom - chartTop + 18} rx="8" fill="#eff6ff" />
+          <rect x={xPositions[hoveredIdx] - colHitW / 2} y={chartTop - 16} width={colHitW} height={chartBottom - chartTop + 18} rx="8" fill="#eff6ff" />
         )}
 
         {weeks.map((w, i) => {
@@ -280,9 +287,9 @@ function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [0, 0, 0, 0] 
         {weeks.map((w, i) => (
           <rect
             key={`hit-${w.label}`}
-            x={xPositions[i] - 32}
+            x={xPositions[i] - colHitW / 2}
             y="0"
-            width="64"
+            width={colHitW}
             height="138"
             fill="transparent"
             className="cursor-pointer"

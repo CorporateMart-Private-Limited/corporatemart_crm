@@ -74,17 +74,22 @@ function RadialGauge({ percent = 0, topText = '', subText = '', statusLabel = ''
 
 function WeeklyThroughputChart({ weeklyTrend = [] }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
-  const weeks = weeklyTrend.length === 4
+  const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
+  const [curY, curM] = istNow.split('-').map(Number);
+  const fallbackWeeksCount = Math.ceil(
+    (new Date(Date.UTC(curY, curM - 1, 1)).getUTCDay() + new Date(Date.UTC(curY, curM, 0)).getUTCDate()) / 7
+  );
+  const weeks = weeklyTrend.length >= 4
     ? weeklyTrend
-    : [
-        { label: 'Week 1', assigned: 0, completed: 0 },
-        { label: 'Week 2', assigned: 0, completed: 0 },
-        { label: 'Week 3', assigned: 0, completed: 0 },
-        { label: 'Week 4', assigned: 0, completed: 0 },
-      ];
+    : Array.from({ length: fallbackWeeksCount }, (_, i) => ({
+        label: `Week ${i + 1}`,
+        assigned: 0,
+        completed: 0,
+      }));
 
   const maxVal = Math.max(4, ...weeks.map((w) => Math.max(w.assigned, w.completed)));
-  const xPositions = [58, 128, 198, 268];
+  const xPositions = weeks.map((_, i) => Math.round(54 + (i * (274 - 54)) / Math.max(1, weeks.length - 1)));
+  const colHitW = Math.min(56, Math.floor(220 / weeks.length));
   const chartBottom = 114;
   const chartTop = 26;
   const chartH = chartBottom - chartTop;
@@ -115,8 +120,8 @@ function WeeklyThroughputChart({ weeklyTrend = [] }) {
         <div
           className="absolute z-20 top-7 pointer-events-none bg-slate-900 text-white rounded-xl px-3 py-2 shadow-lg border border-slate-700 text-[11px] min-w-[155px]"
           style={{
-            left: hoveredIdx <= 1 ? `${Math.min(55, hoveredIdx * 24 + 14)}%` : undefined,
-            right: hoveredIdx >= 2 ? `${Math.max(2, (3 - hoveredIdx) * 20 + 4)}%` : undefined,
+            left: hoveredIdx < weeks.length / 2 ? `${Math.min(55, hoveredIdx * 20 + 14)}%` : undefined,
+            right: hoveredIdx >= weeks.length / 2 ? `${Math.max(2, (weeks.length - 1 - hoveredIdx) * 18 + 4)}%` : undefined,
           }}
         >
           <div className="font-bold text-slate-100 border-b border-slate-700 pb-1 mb-1">{hoveredWeek.label}</div>
@@ -151,7 +156,7 @@ function WeeklyThroughputChart({ weeklyTrend = [] }) {
         })}
 
         {hoveredIdx !== null && (
-          <rect x={xPositions[hoveredIdx] - 28} y={chartTop - 16} width="56" height={chartBottom - chartTop + 18} rx="8" fill="#eff6ff" />
+          <rect x={xPositions[hoveredIdx] - colHitW / 2} y={chartTop - 16} width={colHitW} height={chartBottom - chartTop + 18} rx="8" fill="#eff6ff" />
         )}
 
         {weeks.map((w, i) => {
@@ -209,9 +214,9 @@ function WeeklyThroughputChart({ weeklyTrend = [] }) {
         {weeks.map((w, i) => (
           <rect
             key={`hit-${w.label}`}
-            x={xPositions[i] - 32}
+            x={xPositions[i] - colHitW / 2}
             y="0"
-            width="64"
+            width={colHitW}
             height="138"
             fill="transparent"
             className="cursor-pointer"

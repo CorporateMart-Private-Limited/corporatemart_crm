@@ -850,17 +850,22 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
       });
       const isLeader = teamMembers.length > 0;
 
+      const [curY, curM] = monthIst.split('-').map(Number);
+      const curFirstDow = new Date(Date.UTC(curY, curM - 1, 1)).getUTCDay();
+      const curDaysInMonth = new Date(Date.UTC(curY, curM, 0)).getUTCDate();
+      const curTotalWeeks = Math.ceil((curFirstDow + curDaysInMonth) / 7);
+
       const calcWeekIndex = (dateVal) => {
         if (!dateVal || toIstMonth(dateVal) !== monthIst) return -1;
         const day = Number(toIstDate(dateVal).slice(8, 10)) || 1;
-        return Math.min(3, Math.floor((day - 1) / 7));
+        return Math.min(curTotalWeeks - 1, Math.floor((curFirstDow + day - 1) / 7));
       };
-      const weeklyTrend = [
-        { label: 'Week 1', achievement: 0, deals: 0, leads: 0 },
-        { label: 'Week 2', achievement: 0, deals: 0, leads: 0 },
-        { label: 'Week 3', achievement: 0, deals: 0, leads: 0 },
-        { label: 'Week 4', achievement: 0, deals: 0, leads: 0 },
-      ];
+      const weeklyTrend = Array.from({ length: curTotalWeeks }, (_, i) => ({
+        label: `Week ${i + 1}`,
+        achievement: 0,
+        deals: 0,
+        leads: 0,
+      }));
       const serviceTotals = new Map();
 
       const target = Math.round(Number(userRecord?.salesTarget || 500000));
@@ -1419,19 +1424,22 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         const completionRate = countableTotal > 0 ? Math.round((completed.length / countableTotal) * 100) : 0;
         const uniqueDealsCount = new Set(opsActiveServices.map((s) => s.deal?.id || s.dealId).filter(Boolean)).size;
 
-        // Week 1–4 of current IST month throughput
+        // Real calendar weeks (Sun-Sat) of current IST month throughput
+        const [opsY, opsM] = monthIst.split('-').map(Number);
+        const opsFirstDow = new Date(Date.UTC(opsY, opsM - 1, 1)).getUTCDay();
+        const opsDaysInMonth = new Date(Date.UTC(opsY, opsM, 0)).getUTCDate();
+        const opsTotalWeeks = Math.ceil((opsFirstDow + opsDaysInMonth) / 7);
         const toWeekIdx = (d) => {
           const s = toIstDate(d);
           if (!s || s.slice(0, 7) !== monthIst) return -1;
           const day = Number(s.slice(8, 10)) || 1;
-          return Math.min(3, Math.floor((day - 1) / 7));
+          return Math.min(opsTotalWeeks - 1, Math.floor((opsFirstDow + day - 1) / 7));
         };
-        const weeklyTrend = [
-          { label: 'Week 1', assigned: 0, completed: 0 },
-          { label: 'Week 2', assigned: 0, completed: 0 },
-          { label: 'Week 3', assigned: 0, completed: 0 },
-          { label: 'Week 4', assigned: 0, completed: 0 },
-        ];
+        const weeklyTrend = Array.from({ length: opsTotalWeeks }, (_, i) => ({
+          label: `Week ${i + 1}`,
+          assigned: 0,
+          completed: 0,
+        }));
         opsActiveServices.forEach((s) => {
           const aIdx = toWeekIdx(s.createdAt);
           if (aIdx >= 0) weeklyTrend[aIdx].assigned += 1;
