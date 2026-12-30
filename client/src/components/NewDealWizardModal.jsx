@@ -1037,7 +1037,7 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       console.error('Submit deal error:', err);
       if (createdNewDealId) {
         try {
-          await api.delete(`/deals/${createdNewDealId}`);
+          await api.delete(`/deals/${createdNewDealId}?rollback=true`);
         } catch (rollbackErr) {
           console.warn('Failed to rollback incomplete deal:', createdNewDealId, rollbackErr);
         }

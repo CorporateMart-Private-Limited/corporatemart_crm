@@ -3812,14 +3812,16 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ error: 'Permission denied. Only Admins or BDMs can delete deals.' });
     }
 
-    await archiveDeletedRecord({
-      recordType: 'DEAL',
-      originalId: deal.id,
-      recordCode: deal.dealCode,
-      title: deal.client?.companyName || deal.client?.clientName || deal.dealCode,
-      deletedByUser: req.user,
-      snapshot: deal,
-    });
+    if (req.query.rollback !== 'true') {
+      await archiveDeletedRecord({
+        recordType: 'DEAL',
+        originalId: deal.id,
+        recordCode: deal.dealCode,
+        title: deal.client?.companyName || deal.client?.clientName || deal.dealCode,
+        deletedByUser: req.user,
+        snapshot: deal,
+      });
+    }
 
     await prisma.$transaction(async (tx) => {
       // 1. Delete associated payments
