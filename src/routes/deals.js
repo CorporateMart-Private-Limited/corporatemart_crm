@@ -1450,7 +1450,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
     }, { maxWait: 15000, timeout: 30000 });
 
     const isPreCrmDeal = priorVal > 0;
-    if (!isPreCrmDeal) {
+    if (!isPreCrmDeal && !req.body?.deferNotification) {
       try {
         let portalCredentials = null;
         if (!isRepeatClient && typeof provisionClientPortalAccount === 'function') {
@@ -4159,6 +4159,56 @@ router.patch('/:id/count-in-last-month', authenticateToken, requireRoles('ADMIN'
   } catch (err) {
     console.error('Count in last month failed:', err);
     return res.status(500).json({ error: err.message || 'Failed to move deal to last month.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// POST /api/deals/:id/notify-created - Send deferred DEAL_CREATED client email
+// -----------------------------------------------------------------------------
+router.post('/:id/notify-created', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res) => {
+  try {
+    const deal = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: {
+        client: true,
+        payments: { where: { trancheNumber: 0 }, select: { id: true } },
+      },
+    });
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+    const isPreCrmDeal = (deal.payments || []).length > 0;
+    if (isPreCrmDeal) {
+      return res.json({ skipped: true, reason: 'Pre-CRM deal' });
+    }
+
+    const priorDealsCount = await prisma.deal.count({
+      where: { clientId: deal.clientId, id: { not: deal.id } },
+    });
+    const isRepeatClient = priorDealsCount > 0;
+
+    let portalCredentials = null;
+    if (!isRepeatClient && typeof provisionClientPortalAccount === 'function') {
+      portalCredentials = await provisionClientPortalAccount({
+        name: deal.client?.clientName,
+        companyName: deal.client?.companyName,
+        email: deal.client?.email,
+        phone: deal.client?.phone,
+      });
+    }
+
+    await notifyCustomerStageChange({
+      dealId: deal.id,
+      event: 'DEAL_CREATED',
+      notes: `Deal ${deal.dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue.`,
+      isRepeatClient,
+      portalCredentials,
+    });
+
+    return res.json({ success: true });
+  } catch (err) {
+    console.warn('[Deals] Deferred notification warning:', err.message);
+    return res.json({ success: false, warning: err.message });
   }
 });
 

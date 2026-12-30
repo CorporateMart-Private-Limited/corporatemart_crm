@@ -941,7 +941,10 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
           }
         }
       } else {
-        const dealRes = await api.post('/deals', payload);
+        const dealRes = await api.post('/deals', {
+          ...payload,
+          deferNotification: true,
+        });
         targetDealId = dealRes.data.dealId;
         createdNewDealId = targetDealId;
       }
@@ -1022,6 +1025,7 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       } else if (isEditMode) {
         toast.success(`Deal #${dealToEdit.dealCode} details updated successfully!`);
       } else {
+        await api.post(`/deals/${dealId}/notify-created`).catch(() => {});
         toast.success('New deal created successfully! Dispatched to Accounts Desk.');
         if (initialData?.lmsLeadId) {
           window.dispatchEvent(new CustomEvent('app_refresh_all'));
