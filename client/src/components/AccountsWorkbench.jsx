@@ -356,14 +356,32 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
   };
 
   const handleExportAccountsExcel = async () => {
-    if (!deals || deals.length === 0) {
-      toast.warning('No accounts deals available to export.');
+    const baseFilteredDeals = activeDashboardMetric
+      ? dashboardMetricDeals.filter(matchesQueueSearch)
+      : visibleQueueDeals;
+
+    if (!baseFilteredDeals || baseFilteredDeals.length === 0) {
+      toast.warning('No accounts deals match the current filter to export.');
       return;
     }
+
+    const filterLabel =
+      activeDashboardMetric === 'pending'
+        ? 'Pending_Amount'
+        : activeDashboardMetric === 'received'
+          ? 'Received_Amount'
+          : activeDashboardMetric === 'total'
+            ? 'Total_Deals'
+            : activeQueueTab === 'forwarded'
+              ? 'Forwarded_Deals'
+              : 'Pending_Queue';
+    const dateSuffix = selectedDate ? `_${selectedDate}` : '';
+    const fileName = `Accounts_${filterLabel}${dateSuffix}_Report.xlsx`;
+
     try {
       setExportingExcel(true);
       const filePaths = [];
-      deals.forEach((d) => {
+      baseFilteredDeals.forEach((d) => {
         (d.payments || []).forEach((p) => {
           if (p.paymentProofUrl) filePaths.push(p.paymentProofUrl);
         });
@@ -383,8 +401,8 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
         signedUrlMap = res.data?.urls || {};
       }
 
-      exportAccountsPaymentsToCsv(deals, signedUrlMap, 'Accounts_Payments_Report.xlsx');
-      toast.success('Accounts payment report exported with screenshot links!');
+      exportAccountsPaymentsToCsv(baseFilteredDeals, signedUrlMap, fileName);
+      toast.success(`Exported ${baseFilteredDeals.length} filtered deal(s) to ${fileName}!`);
     } catch (err) {
       console.error('Export accounts Excel error:', err);
       toast.error('Failed to export Accounts Excel report.');

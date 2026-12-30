@@ -1473,47 +1473,13 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       }
     }
 
-    // If converted from an LMS lead OR matching an existing active LMS lead (by phone, email, or company name),
-    // automatically mark the lead(s) as CLOSED_WON in LMS
-    try {
-      if (lmsLeadId && typeof lmsLeadId === 'string') {
-        await prisma.$executeRawUnsafe(
-          `UPDATE "leads" SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW() WHERE "id" = $1`,
-          lmsLeadId
-        );
-      }
-
-      const cleanPhoneDigits = String(clientPhone || '').replace(/\D/g, '');
-      const phone10 = cleanPhoneDigits.length >= 10 ? cleanPhoneDigits.slice(-10) : '';
-      const cleanEmail = String(clientEmail || '').trim().toLowerCase();
-      const cleanCompany = String(companyName || '').trim().toLowerCase();
-
-      const matchConditions = [];
-      const matchParams = [];
-      if (phone10.length === 10) {
-        matchParams.push(phone10);
-        matchConditions.push(`RIGHT(REGEXP_REPLACE(COALESCE("mobileNo", ''), '\\D', '', 'g'), 10) = $${matchParams.length}`);
-      }
-      if (cleanEmail) {
-        matchParams.push(cleanEmail);
-        matchConditions.push(`LOWER(TRIM(COALESCE("emailId", ''))) = $${matchParams.length}`);
-      }
-      if (cleanCompany) {
-        matchParams.push(cleanCompany);
-        matchConditions.push(`LOWER(TRIM(COALESCE("companyName", ''))) = $${matchParams.length}`);
-      }
-
-      if (matchConditions.length > 0) {
-        await prisma.$executeRawUnsafe(
-          `UPDATE "leads"
-           SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW()
-           WHERE "leadStatus" NOT IN ('CLOSED_WON', 'CLOSED_LOST')
-             AND (${matchConditions.join(' OR ')})`,
-          ...matchParams
-        );
-      }
-    } catch (leadErr) {
-      console.warn('[Deals] Failed to mark matching LMS lead as CLOSED_WON:', leadErr.message);
+    if (!req.body?.deferNotification) {
+      await markMatchingLeadsClosedWon({
+        lmsLeadId,
+        clientPhone,
+        clientEmail,
+        companyName,
+      });
     }
 
     return res.status(201).json({
@@ -4164,8 +4130,51 @@ router.patch('/:id/count-in-last-month', authenticateToken, requireRoles('ADMIN'
   }
 });
 
+async function markMatchingLeadsClosedWon({ lmsLeadId, clientPhone, clientEmail, companyName }) {
+  try {
+    if (lmsLeadId && typeof lmsLeadId === 'string') {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "leads" SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW() WHERE "id" = $1`,
+        lmsLeadId
+      );
+    }
+
+    const cleanPhoneDigits = String(clientPhone || '').replace(/\D/g, '');
+    const phone10 = cleanPhoneDigits.length >= 10 ? cleanPhoneDigits.slice(-10) : '';
+    const cleanEmail = String(clientEmail || '').trim().toLowerCase();
+    const cleanCompany = String(companyName || '').trim().toLowerCase();
+
+    const matchConditions = [];
+    const matchParams = [];
+    if (phone10.length === 10) {
+      matchParams.push(phone10);
+      matchConditions.push(`RIGHT(REGEXP_REPLACE(COALESCE("mobileNo", ''), '\\D', '', 'g'), 10) = $${matchParams.length}`);
+    }
+    if (cleanEmail) {
+      matchParams.push(cleanEmail);
+      matchConditions.push(`LOWER(TRIM(COALESCE("emailId", ''))) = $${matchParams.length}`);
+    }
+    if (cleanCompany) {
+      matchParams.push(cleanCompany);
+      matchConditions.push(`LOWER(TRIM(COALESCE("companyName", ''))) = $${matchParams.length}`);
+    }
+
+    if (matchConditions.length > 0) {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "leads"
+         SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW()
+         WHERE "leadStatus" NOT IN ('CLOSED_WON', 'CLOSED_LOST')
+           AND (${matchConditions.join(' OR ')})`,
+        ...matchParams
+      );
+    }
+  } catch (leadErr) {
+    console.warn('[Deals] Failed to mark matching LMS lead as CLOSED_WON:', leadErr.message);
+  }
+}
+
 // -----------------------------------------------------------------------------
-// POST /api/deals/:id/notify-created - Send deferred DEAL_CREATED client email
+// POST /api/deals/:id/notify-created - Send deferred DEAL_CREATED client email & mark LMS lead won
 // -----------------------------------------------------------------------------
 router.post('/:id/notify-created', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res) => {
   try {
@@ -4205,6 +4214,13 @@ router.post('/:id/notify-created', authenticateToken, requireRoles('BDM', 'ADMIN
       notes: `Deal ${deal.dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue.`,
       isRepeatClient,
       portalCredentials,
+    });
+
+    await markMatchingLeadsClosedWon({
+      lmsLeadId: req.body?.lmsLeadId,
+      clientPhone: deal.client?.phone,
+      clientEmail: deal.client?.email,
+      companyName: deal.client?.companyName,
     });
 
     return res.json({ success: true });
