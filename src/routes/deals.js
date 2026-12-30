@@ -1632,6 +1632,25 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
       discrepancyCleared = null;
     }
 
+    // Prevent overwriting totalAmount below already verified payments or pending balance tranches
+    const existingVerifiedSum = (deal.payments || [])
+      .filter((p) => p.status === 'VERIFIED')
+      .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+    const existingPendingBalanceSum = (deal.payments || [])
+      .filter((p) => p.trancheNumber > 1 && p.status === 'PENDING_VERIFICATION')
+      .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+
+    if (totalVal + 0.01 < existingVerifiedSum) {
+      return res.status(400).json({
+        error: `Total deal amount (₹${totalVal.toLocaleString('en-IN')}) cannot be less than already verified payments (₹${existingVerifiedSum.toLocaleString('en-IN')}).`,
+      });
+    }
+    if (existingPendingBalanceSum > 0 && totalVal + 0.01 < existingVerifiedSum + existingPendingBalanceSum) {
+      return res.status(400).json({
+        error: `Total deal amount (₹${totalVal.toLocaleString('en-IN')}) cannot be less than verified + pending balance tranches (₹${(existingVerifiedSum + existingPendingBalanceSum).toLocaleString('en-IN')}).`,
+      });
+    }
+
     const updatedDeal = await prisma.$transaction(async (tx) => {
       // 1. Update Client
       await tx.client.update({
@@ -3444,13 +3463,29 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
 
     let newDealTotal = null;
     if (updateData.serviceFee !== undefined) {
-      const allServices = await prisma.dealService.findMany({
-        where: { dealId: req.params.id },
-      });
-      newDealTotal = allServices.reduce((sum, s) => sum + (parseFloat(s.serviceFee) || 0), 0);
+      const [dealMeta, allServices] = await Promise.all([
+        prisma.deal.findUnique({
+          where: { id: req.params.id },
+          select: { receivingAccount: true, amountReceived: true },
+        }),
+        prisma.dealService.findMany({
+          where: { dealId: req.params.id },
+        }),
+      ]);
+      const isNonGstAcc = ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(
+        String(dealMeta?.receivingAccount || '').trim().toLowerCase()
+      );
+      const sumServiceFee = allServices.reduce((sum, s) => sum + (parseFloat(s.serviceFee) || 0), 0);
+      newDealTotal = isNonGstAcc ? Math.round(sumServiceFee) : Math.round(sumServiceFee * 1.18);
+      const verifiedReceived = parseFloat(dealMeta?.amountReceived) || 0;
+      const newPending = Math.max(0, newDealTotal - verifiedReceived);
       await prisma.deal.update({
         where: { id: req.params.id },
-        data: { totalAmount: newDealTotal },
+        data: {
+          totalAmount: newDealTotal,
+          pendingAmount: newPending,
+          paymentType: newPending > 0 ? 'PART_PAYMENT' : 'FULL_PAYMENT',
+        },
       });
     }
 
