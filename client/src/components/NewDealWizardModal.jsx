@@ -45,7 +45,53 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
   const isRejectedEdit = isEditMode && Boolean(dealToEdit?.stage?.includes('REJECTED'));
   const [existingDocs, setExistingDocs] = useState([]);
   const [deletedDocIds, setDeletedDocIds] = useState([]);
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(false);
   const modalBodyRef = useRef(null);
+  const draftStorageKey = `cm_new_deal_draft_${loggedInUser?.id || 'anon'}`;
+
+  const createEmptyForm = () => ({
+    companyName: '',
+    clientName: '',
+    clientEmail: '',
+    clientPhone: '',
+    coBdmIds: [],
+    panNumber: '',
+    gstStatus: false,
+    gstin: '',
+    consultantName: '',
+    industry: '',
+    sector: '',
+    billingAddress: '',
+    city: '',
+    state: '',
+    pincode: '',
+    remarks: '',
+    accountName: RECEIVING_ACCOUNTS[0],
+    cashCollectorName: '',
+    directors: [{ name: '', din: '', pan: '', email: '', phone: '' }],
+    services: [{ serviceName: '', standardAmount: '', dealAmount: '', gstAmount: 0 }],
+    standardAmount: '0',
+    totalAmount: '0',
+    amountReceived: '',
+    paymentType: 'PART_PAYMENT',
+    paymentMode: 'UPI',
+    transactionReference: '',
+    paymentDate: new Date().toISOString().split('T')[0],
+    hasDisbursement: '',
+    disbursementPercentage: '',
+  });
+
+  const handleDiscardDraft = () => {
+    try {
+      localStorage.removeItem(draftStorageKey);
+    } catch {
+      // ignore storage errors
+    }
+    setHasRestoredDraft(false);
+    setForm(createEmptyForm());
+    setStep(1);
+    setError(null);
+  };
 
   useEffect(() => {
     if (isOpen && modalBodyRef.current) {
@@ -176,46 +222,30 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
         setPaymentProofFiles([]);
         setKycFiles([]);
       } else {
-        setForm({
-          companyName: '',
-          clientName: '',
-          clientEmail: '',
-          clientPhone: '',
-          coBdmIds: [],
-          panNumber: '',
-          gstStatus: false,
-          gstin: '',
-          consultantName: '',
-          industry: '',
-          sector: '',
-          billingAddress: '',
-          city: '',
-          state: '',
-          pincode: '',
-          remarks: '',
-          accountName: RECEIVING_ACCOUNTS[0],
-          cashCollectorName: '',
-          directors: [
-            { name: '', din: '', pan: '', email: '', phone: '' },
-          ],
-          services: [
-            {
-              serviceName: '',
-              standardAmount: '',
-              dealAmount: '',
-              gstAmount: 0,
-            },
-          ],
-          standardAmount: '0',
-          totalAmount: '0',
-          amountReceived: '',
-          paymentType: 'PART_PAYMENT',
-          paymentMode: 'UPI',
-          transactionReference: '',
-          paymentDate: new Date().toISOString().split('T')[0],
-          hasDisbursement: '',
-          disbursementPercentage: '',
-        });
+        let restored = false;
+        try {
+          const rawDraft = localStorage.getItem(draftStorageKey);
+          if (rawDraft) {
+            const parsed = JSON.parse(rawDraft);
+            if (parsed?.form && typeof parsed.form === 'object') {
+              setForm({ ...createEmptyForm(), ...parsed.form });
+              if ([1, 2, 3].includes(Number(parsed.step))) {
+                setStep(Number(parsed.step));
+              } else {
+                setStep(1);
+              }
+              setHasRestoredDraft(true);
+              restored = true;
+            }
+          }
+        } catch {
+          // ignore malformed draft
+        }
+        if (!restored) {
+          setForm(createEmptyForm());
+          setStep(1);
+          setHasRestoredDraft(false);
+        }
         setExistingDocs([]);
         setDeletedDocIds([]);
         setCompanyPanFile(null);
@@ -224,7 +254,10 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
         setDirectorPanFiles({});
         setPaymentProofFiles([]);
         setKycFiles([]);
+        setError(null);
+        return;
       }
+      setHasRestoredDraft(false);
       setStep(1);
       setError(null);
     }
@@ -278,6 +311,38 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
     transactionReference: '',
     paymentDate: new Date().toISOString().split('T')[0],
   });
+
+  // Auto-save New Deal draft to localStorage so filled details are never lost on error/refresh
+  useEffect(() => {
+    if (!isOpen || isEditMode || initialData) return;
+    const hasMeaningfulData = Boolean(
+      form.companyName?.trim() ||
+      form.clientName?.trim() ||
+      form.clientEmail?.trim() ||
+      form.clientPhone?.trim() ||
+      form.panNumber?.trim() ||
+      form.gstin?.trim() ||
+      form.transactionReference?.trim() ||
+      Number(form.totalAmount) > 0 ||
+      Number(form.amountReceived) > 0 ||
+      (form.services || []).some((s) => s.serviceName?.trim()) ||
+      (form.directors || []).some((d) => d.name?.trim() || d.pan?.trim())
+    );
+    if (!hasMeaningfulData) return;
+
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(
+          draftStorageKey,
+          JSON.stringify({ form, step, savedAt: Date.now() })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [form, step, isOpen, isEditMode, initialData, draftStorageKey]);
 
   const [companyPanFile, setCompanyPanFile] = useState(null);
   const [coiFile, setCoiFile] = useState(null);
@@ -1025,6 +1090,12 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       } else if (isEditMode) {
         toast.success(`Deal #${dealToEdit.dealCode} details updated successfully!`);
       } else {
+        try {
+          localStorage.removeItem(draftStorageKey);
+        } catch {
+          // ignore storage errors
+        }
+        setHasRestoredDraft(false);
         await api.post(`/deals/${dealId}/notify-created`).catch(() => {});
         toast.success('New deal created successfully! Dispatched to Accounts Desk.');
         if (initialData?.lmsLeadId) {
@@ -1084,6 +1155,22 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Restored Draft Banner */}
+        {!isEditMode && hasRestoredDraft && (
+          <div className="bg-amber-50 border-b border-amber-200 px-6 py-2 flex items-center justify-between gap-3 text-xs text-amber-900">
+            <span>
+              <strong>Draft restored:</strong> Your previously filled details were preserved. (Please re-attach files if the page was refreshed.)
+            </span>
+            <button
+              type="button"
+              onClick={handleDiscardDraft}
+              className="px-2.5 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 font-semibold text-[11px] shrink-0 cursor-pointer"
+            >
+              Discard Draft
+            </button>
+          </div>
+        )}
 
         {/* Rejection Discrepancy Banner if editing rejected deal */}
         {isEditMode && dealToEdit.currentDiscrepancy && (
