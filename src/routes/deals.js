@@ -179,6 +179,16 @@ async function recordAuditLog({ dealId, userId, action, fromStage, toStage, rema
 // -----------------------------------------------------------------------------
 // Helpers: Deliverable check & automatic stage sync on service completion
 // -----------------------------------------------------------------------------
+function isDscOnlyService(serviceName) {
+  const normalized = String(serviceName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return (
+    normalized === 'dsc' ||
+    normalized === 'dsc registration' ||
+    normalized === 'digital signature certificate' ||
+    normalized === 'digital signature certificate (dsc)'
+  );
+}
+
 function hasDeliverableDocument(documents = []) {
   return (documents || []).some(
     (d) =>
@@ -194,7 +204,8 @@ async function syncCompletedDealStage(deal, userId = null) {
   if (!deal.services || deal.services.length === 0) return deal;
 
   const allServicesCompleted = deal.services.every((s) => s.status === 'COMPLETED');
-  if (!allServicesCompleted || !hasDeliverableDocument(deal.documents)) return deal;
+  const allDscOnly = deal.services.every((s) => isDscOnlyService(s.serviceName));
+  if (!allServicesCompleted || (!allDscOnly && !hasDeliverableDocument(deal.documents))) return deal;
 
   const hasPendingBalance = parseFloat(deal.pendingAmount || 0) > 0;
   const targetStage = hasPendingBalance ? 'STAGE_07_SERVICE_COMPLETED' : 'STAGE_08_FINAL_DOCS_DELIVERED';
@@ -2214,12 +2225,20 @@ router.patch('/:id/pan', authenticateToken, requireRoles('ACCOUNTS', 'ADMIN', 'B
 // -----------------------------------------------------------------------------
 // POST /api/deals/:id/balance-payment - BDM Logs Part-Payment Balance Tranche
 // -----------------------------------------------------------------------------
+const balancePaymentInFlight = new Set();
+
 router.post(
   '/:id/balance-payment',
   authenticateToken,
   requireRoles('BDM', 'ADMIN'),
   upload.single('file'),
   async (req, res) => {
+    if (balancePaymentInFlight.has(req.params.id)) {
+      return res.status(409).json({
+        error: 'A balance payment submission for this deal is already being processed. Please wait.',
+      });
+    }
+    balancePaymentInFlight.add(req.params.id);
     try {
       const {
         amount,
@@ -2390,6 +2409,8 @@ router.post(
     } catch (error) {
       console.error('Balance payment error:', error);
       return res.status(500).json({ error: `Failed to record balance payment: ${error.message}` });
+    } finally {
+      balancePaymentInFlight.delete(req.params.id);
     }
   }
 );
@@ -3358,9 +3379,9 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
         });
       }
 
-      // Requirement: Deliverable must be submitted before service can be marked as COMPLETED
+      // Requirement: Deliverable must be submitted before service can be marked as COMPLETED (except DSC-only services)
       const dealDocuments = parentDeal?.documents || [];
-      if (!hasDeliverableDocument(dealDocuments)) {
+      if (!isDscOnlyService(currentService.serviceName) && !hasDeliverableDocument(dealDocuments)) {
         return res.status(400).json({
           error: `Service cannot be marked as COMPLETED because no filing deliverable or certificate has been submitted yet. Please upload and submit the filing deliverable certificate before completing this service.`,
         });
@@ -3541,8 +3562,11 @@ router.post('/:id/service-complete', authenticateToken, requireRoles('OPERATIONS
       });
     }
 
-    // Check if deliverable certificate is uploaded
-    const hasDeliverable = deal.documents.some((d) => d.documentType === 'FINAL_DELIVERABLE_CERTIFICATE');
+    // Check if deliverable certificate is uploaded (not required if all services are DSC-only)
+    const allDscOnly =
+      (deal.services || []).length > 0 && deal.services.every((s) => isDscOnlyService(s.serviceName));
+    const hasDeliverable =
+      allDscOnly || deal.documents.some((d) => d.documentType === 'FINAL_DELIVERABLE_CERTIFICATE');
     if (!hasDeliverable) {
       return res.status(400).json({ error: 'Please upload the final deliverable/certificate before completing the service.' });
     }

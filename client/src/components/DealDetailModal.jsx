@@ -1243,15 +1243,31 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
                     Payment History & Proofs ({deal.payments?.length || 0})
                   </h3>
-                  {(currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && pendingAmount > 0 && (
-                    <button
-                      onClick={() => setIsCollectBalanceOpen(true)}
-                      className="px-3.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg border border-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 transition shadow-xs"
-                    >
-                      <IndianRupee className="w-3.5 h-3.5 text-amber-700" />
-                      <span>Collect & Log Balance Payment</span>
-                    </button>
-                  )}
+                  {(() => {
+                    const pendingTranchesSum = (deal.payments || [])
+                      .filter((p) => p.trancheNumber > 1 && p.status === 'PENDING_VERIFICATION')
+                      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+                    const unsubmittedPending = Math.max(0, pendingAmount - pendingTranchesSum);
+                    if ((currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && unsubmittedPending > 0) {
+                      return (
+                        <button
+                          onClick={() => setIsCollectBalanceOpen(true)}
+                          className="px-3.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg border border-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 transition shadow-xs"
+                        >
+                          <IndianRupee className="w-3.5 h-3.5 text-amber-700" />
+                          <span>Collect & Log Balance Payment</span>
+                        </button>
+                      );
+                    }
+                    if ((currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && pendingAmount > 0 && unsubmittedPending <= 0) {
+                      return (
+                        <span className="px-3 py-1 bg-amber-50 text-amber-800 rounded-lg border border-amber-200 text-xs font-semibold">
+                          Balance Pending Accounts Verification
+                        </span>
+                      );
+                    }
+                    return null;
+                  })()}
                 </div>
                 <div className="space-y-3">
                   {deal.payments?.map((p) => {

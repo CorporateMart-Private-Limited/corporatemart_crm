@@ -82,6 +82,12 @@ export default function DealsTable({
                   };
 
               const pending = Math.round(Number(deal.pendingAmount || 0));
+              const pendingBalanceTranchesSum = Array.isArray(deal.payments)
+                ? deal.payments
+                    .filter((p) => p.trancheNumber > 1 && p.status === 'PENDING_VERIFICATION')
+                    .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+                : 0;
+              const unsubmittedPending = Math.max(0, pending - Math.round(pendingBalanceTranchesSum));
               const isRejected = deal.stage.includes('REJECTED');
               const preCrmPayment = Array.isArray(deal.payments)
                 ? deal.payments.find((p) => p.trancheNumber === 0)
@@ -254,7 +260,7 @@ export default function DealsTable({
                         </button>
                       )}
 
-                      {(currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && pending > 0 && onCollectBalance && (
+                      {(currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && unsubmittedPending > 0 && onCollectBalance && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -266,6 +272,14 @@ export default function DealsTable({
                           <IndianRupee className="w-3.5 h-3.5 text-amber-700" />
                           <span>Collect Balance</span>
                         </button>
+                      )}
+                      {(currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && pending > 0 && unsubmittedPending <= 0 && (
+                        <span
+                          className="h-8 px-2.5 bg-amber-50/70 text-amber-800 rounded-lg border border-amber-200 text-[11px] font-semibold inline-flex items-center"
+                          title="Full balance has been submitted and is awaiting Accounts verification"
+                        >
+                          Balance Pending Verification
+                        </span>
                       )}
 
                       <button

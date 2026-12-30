@@ -73,6 +73,16 @@ export const OPS_DOCUMENT_TYPES = [
   { value: 'DSC_TOKEN', label: 'DSC / Token Document' },
 ];
 
+const isDscOnlyService = (serviceName) => {
+  const normalized = String(serviceName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return (
+    normalized === 'dsc' ||
+    normalized === 'dsc registration' ||
+    normalized === 'digital signature certificate' ||
+    normalized === 'digital signature certificate (dsc)'
+  );
+};
+
 // -----------------------------------------------------------------------------
 // EXPERTISE SECTORS CONFIGURATION (Mock Data - Swappable with Real List Later)
 // -----------------------------------------------------------------------------
@@ -1233,7 +1243,7 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
           return;
         }
 
-        // Requirement: If deliverable not submitted, service cannot complete
+        // Requirement: If deliverable not submitted, service cannot complete (except DSC-only services)
         const docs = deal?.documents || [];
         const hasDeliverable = docs.some(
           (d) =>
@@ -1243,7 +1253,7 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
             d.title?.toLowerCase().includes('certificate')
         );
 
-        if (!hasDeliverable) {
+        if (!isDscOnlyService(svc?.serviceName) && !hasDeliverable) {
           toast.error(
             'Service cannot be completed because no deliverable certificate has been submitted yet. Please upload and submit the deliverable certificate first.',
             'Deliverable Required'
@@ -1505,6 +1515,110 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
     setDeliverableSlots((prev) =>
       prev.map((slot) => (slot.id === id ? { ...slot, [field]: value } : slot))
     );
+  };
+
+  const handleCompleteDscService = async (dealId, serviceId) => {
+    if (!dealId || !serviceId) return;
+
+    const svc = allServices.find((s) => s.id === serviceId);
+    if (svc?.status === 'COMPLETED') {
+      toast.warning(
+        'This service has already been completed and is locked.',
+        'Service Locked'
+      );
+      return;
+    }
+
+    const currentMilestone = milestoneStatusMap[serviceId] || svc?.status;
+    if (currentMilestone !== 'COMPLETED') {
+      toast.error(
+        'Milestone status must be set to COMPLETED before marking DSC as completed & sent.',
+        'Milestone Incomplete'
+      );
+      return;
+    }
+
+    const targetDeal = (deals || []).find((d) => d.id === dealId) || activeDeal;
+    const totalAmt = Math.round(Number(targetDeal?.totalAmount || 0));
+    const receivedAmt = Math.round(Number(targetDeal?.amountReceived || 0));
+    const pendingAmt = Math.max(0, Math.round(Number(targetDeal?.pendingAmount ?? (totalAmt - receivedAmt))));
+    const hasUnverified = (targetDeal?.payments || []).some((p) => p.status !== 'VERIFIED');
+    if (pendingAmt > 0 || hasUnverified || !targetDeal?.isAccountsVerified) {
+      toast.error(
+        `Service cannot be marked as COMPLETED until full payment is received and verified by Accounts (Pending: ₹${pendingAmt.toLocaleString('en-IN')}).`,
+        'Full Payment Required'
+      );
+      return;
+    }
+
+    try {
+      setIsUploadingDoc(true);
+      setFeedback(null);
+
+      await api.patch(`/deals/${dealId}/services/${serviceId}`, {
+        status: 'COMPLETED',
+        completedAt: new Date().toISOString(),
+      });
+
+      setMilestoneStatusMap((prev) => {
+        const next = { ...prev };
+        delete next[serviceId];
+        return next;
+      });
+
+      // Automatically sync deal stage when all services are completed
+      let dealAutoDelivered = false;
+      try {
+        const remainingIncomplete = (targetDeal?.services || []).filter(
+          (s) => s.id !== serviceId && s.status !== 'COMPLETED'
+        );
+        if (remainingIncomplete.length === 0) {
+          if (!targetDeal?.stage || targetDeal.stage === 'STAGE_06_OPERATIONS_PROCESSING') {
+            await api.post(`/deals/${dealId}/service-complete`, {
+              outcomeNotes: 'DSC completed and sent to client.',
+              skipEmail: true,
+            });
+          }
+          if (pendingAmt <= 0) {
+            await api.post(`/deals/${dealId}/final-delivery`, {
+              deliveryProof: 'DSC completed and sent to client.',
+              skipEmail: true,
+            });
+            dealAutoDelivered = true;
+          }
+        }
+      } catch (stageErr) {
+        console.warn('Auto stage transition notice:', stageErr.response?.data?.error || stageErr.message);
+      }
+
+      toast.success(
+        dealAutoDelivered
+          ? 'DSC marked as Completed & Sent, and deal moved to Completed & Delivered!'
+          : 'DSC marked as Completed & Sent!',
+        'Completed & Sent'
+      );
+      setFeedback({
+        type: 'success',
+        message: dealAutoDelivered
+          ? 'DSC marked as Completed & Sent, and deal moved to Completed & Delivered!'
+          : 'DSC marked as Completed & Sent!',
+      });
+
+      await fetchOpsData({ silent: true });
+      if (onRefreshParent) onRefreshParent();
+
+      setSelectedStatusFilter('COMPLETED');
+      setSelectedTaskId(serviceId);
+    } catch (err) {
+      console.error('Complete DSC service error:', err);
+      toast.error(err.response?.data?.error || 'Failed to mark DSC as completed & sent.', 'Completion Error');
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.error || 'Failed to mark DSC as completed & sent.',
+      });
+    } finally {
+      setIsUploadingDoc(false);
+    }
   };
 
   const handleSubmitAllDeliverables = async (dealId, serviceId) => {
@@ -2512,6 +2626,61 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
 
                     {/* 4. FILING DELIVERABLE(S) SUBMISSION GATE */}
                     <div className="bg-white border border-slate-200 rounded-xl p-4.5 space-y-3.5 shadow-xs">
+                      {isDscOnlyService(activeTask?.serviceName) ? (
+                        <>
+                          <div>
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                              <FileCheck className="w-4 h-4 text-emerald-600" /> DSC Completion
+                            </h4>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              No deliverable upload is required for DSC. Mark it as completed and sent once done.
+                            </p>
+                          </div>
+
+                          {isServiceLocked ? (
+                            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900 flex items-start gap-2.5">
+                              <Lock className="w-4 h-4 text-emerald-700 mt-0.5 flex-shrink-0" />
+                              <div className="leading-relaxed">
+                                <strong>Service Completed & Locked:</strong> This DSC service has been completed and sent.
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="pt-2 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                              <span className="text-xs text-slate-500 font-medium">
+                                {!isMilestoneSetToComplete
+                                  ? 'Set Milestone Status to COMPLETED above to enable the Completed & Sent button.'
+                                  : 'Click the button below to mark this DSC service as completed and sent.'}
+                              </span>
+
+                              <button
+                                type="button"
+                                onClick={() => handleCompleteDscService(activeDeal.id, activeTask.id)}
+                                disabled={!isMilestoneSetToComplete || isUploadingDoc}
+                                className={`w-full sm:w-auto px-5 py-2.5 rounded-lg text-xs font-bold shadow-xs flex items-center justify-center gap-2 transition ${
+                                  !isMilestoneSetToComplete || isUploadingDoc
+                                    ? 'bg-slate-200 text-slate-400 border border-slate-300 cursor-not-allowed opacity-60'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                                }`}
+                                title={
+                                  !isMilestoneSetToComplete
+                                    ? 'Blocked: Set Milestone Status to COMPLETED above to unlock'
+                                    : 'Mark DSC service as completed and sent'
+                                }
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                                <span>
+                                  {isUploadingDoc
+                                    ? 'Completing...'
+                                    : !isMilestoneSetToComplete
+                                      ? 'Blocked (Set Milestone to COMPLETED)'
+                                      : 'Completed & Sent'}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
                       <div className="flex items-center justify-between">
                         <div>
                           <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
@@ -2661,6 +2830,8 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                             </span>
                           </button>
                         </div>
+                      )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -4047,6 +4218,23 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                                     </div>
 
                                     {milestoneStatusMap[svc.id] === 'COMPLETED' && !isModalSvcLocked && (
+                                      isDscOnlyService(svc.serviceName) ? (
+                                        <div className="col-span-1 sm:col-span-3 mt-2 p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                          <span className="text-xs font-semibold text-emerald-900 flex items-center gap-1.5">
+                                            <FileCheck className="w-4 h-4 text-emerald-600" />
+                                            No deliverable upload required for {svc.serviceName}.
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleCompleteDscService(activeDossierDeal.id, svc.id)}
+                                            disabled={isUploadingDoc}
+                                            className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold flex items-center gap-1.5 transition shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                                          >
+                                            <CheckCircle2 className="w-3.5 h-3.5" />
+                                            <span>{isUploadingDoc ? 'Completing...' : 'Completed & Sent'}</span>
+                                          </button>
+                                        </div>
+                                      ) : (
                                       <div className="col-span-1 sm:col-span-3 mt-2 p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg space-y-2.5">
                                         <div className="flex items-center justify-between">
                                           <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
@@ -4102,6 +4290,7 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                                           </button>
                                         </div>
                                       </div>
+                                      )
                                     )}
                                   </div>
                                 );

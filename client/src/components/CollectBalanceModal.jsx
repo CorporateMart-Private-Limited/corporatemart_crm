@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CreditCard,
   Upload,
@@ -86,6 +86,7 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
   const [file, setFile] = useState(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
+  const submittingRef = useRef(false);
 
   const isNonGstAcc = (acc) =>
     ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(acc || '').trim().toLowerCase());
@@ -103,7 +104,15 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current || loading) return;
     setErrorMsg(null);
+
+    if (currentPending <= 0) {
+      const msg = 'Full pending balance has already been submitted and is awaiting Accounts verification.';
+      setErrorMsg(msg);
+      toast.warning(msg);
+      return;
+    }
 
     const val = parseFloat(amount);
     if (isNaN(val) || val <= 0) {
@@ -137,6 +146,7 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
     }
 
     try {
+      submittingRef.current = true;
       setLoading(true);
 
       let uploadedMeta = {};
@@ -173,6 +183,7 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
       setErrorMsg(msg);
       toast.error(msg);
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
