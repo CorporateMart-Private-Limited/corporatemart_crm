@@ -11,6 +11,7 @@ const documentRoutes = require('./routes/documents');
 const dashboardRoutes = require('./routes/dashboard');
 const userRoutes = require('./routes/users');
 const leadRoutes = require('./routes/leads');
+const ticketRoutes = require('./routes/tickets');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -61,6 +62,7 @@ app.use('/api/documents', documentRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/leads', leadRoutes);
+app.use('/api/tickets', ticketRoutes);
 
 // Error Handling Middleware
 app.use((err, req, res, next) => {

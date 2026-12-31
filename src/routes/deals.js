@@ -180,6 +180,16 @@ async function recordAuditLog({ dealId, userId, action, fromStage, toStage, rema
 // -----------------------------------------------------------------------------
 // Helpers: Deliverable check & automatic stage sync on service completion
 // -----------------------------------------------------------------------------
+function isDscOnlyService(serviceName) {
+  const normalized = String(serviceName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return (
+    normalized === 'dsc' ||
+    normalized === 'dsc registration' ||
+    normalized === 'digital signature certificate' ||
+    normalized === 'digital signature certificate (dsc)'
+  );
+}
+
 function hasDeliverableDocument(documents = []) {
   return (documents || []).some(
     (d) =>
@@ -195,7 +205,8 @@ async function syncCompletedDealStage(deal, userId = null) {
   if (!deal.services || deal.services.length === 0) return deal;
 
   const allServicesCompleted = deal.services.every((s) => s.status === 'COMPLETED');
-  if (!allServicesCompleted || !hasDeliverableDocument(deal.documents)) return deal;
+  const allDscOnly = deal.services.every((s) => isDscOnlyService(s.serviceName));
+  if (!allServicesCompleted || (!allDscOnly && !hasDeliverableDocument(deal.documents))) return deal;
 
   const hasPendingBalance = parseFloat(deal.pendingAmount || 0) > 0;
   const targetStage = hasPendingBalance ? 'STAGE_07_SERVICE_COMPLETED' : 'STAGE_08_FINAL_DOCS_DELIVERED';
@@ -651,7 +662,7 @@ router.get('/clients/search', authenticateToken, async (req, res) => {
 
 router.get('/', authenticateToken, async (req, res) => {
   try {
-    const { stage, roleFilter, search, queueTab } = req.query;
+    const { stage, roleFilter, search, queueTab, createdDate, minAgeDays } = req.query;
     const cacheKey = `${req.user.id}:${req.user.role}:${req.originalUrl}`;
     const cached = dealsCache.get(cacheKey);
     if (!req.query.refresh && cached && Date.now() - cached.timestamp < DEALS_CACHE_TTL_MS) {
@@ -810,6 +821,30 @@ router.get('/', authenticateToken, async (req, res) => {
           { bdm: { fullName: { contains: search.trim(), mode: 'insensitive' } } },
           { coBdms: { some: { fullName: { contains: search.trim(), mode: 'insensitive' } } } },
         ],
+      });
+    }
+
+    // Filter by exact creation date (YYYY-MM-DD in IST +05:30)
+    if (createdDate && /^\d{4}-\d{2}-\d{2}$/.test(String(createdDate).trim())) {
+      const cleanDate = String(createdDate).trim();
+      const startOfDay = new Date(`${cleanDate}T00:00:00.000+05:30`);
+      const endOfDay = new Date(`${cleanDate}T23:59:59.999+05:30`);
+      conditions.push({
+        createdAt: {
+          gte: startOfDay,
+          lte: endOfDay,
+        },
+      });
+    }
+
+    // Filter by minimum age in days since creation (e.g. 25, 50)
+    const parsedMinAgeDays = Number(minAgeDays);
+    if (Number.isFinite(parsedMinAgeDays) && parsedMinAgeDays > 0) {
+      const cutoffDate = new Date(Date.now() - parsedMinAgeDays * 24 * 60 * 60 * 1000);
+      conditions.push({
+        createdAt: {
+          lte: cutoffDate,
+        },
       });
     }
 
@@ -1427,7 +1462,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
     }, { maxWait: 15000, timeout: 30000 });
 
     const isPreCrmDeal = priorVal > 0;
-    if (!isPreCrmDeal) {
+    if (!isPreCrmDeal && !req.body?.deferNotification) {
       try {
         let portalCredentials = null;
         if (!isRepeatClient && typeof provisionClientPortalAccount === 'function') {
@@ -1450,47 +1485,13 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       }
     }
 
-    // If converted from an LMS lead OR matching an existing active LMS lead (by phone, email, or company name),
-    // automatically mark the lead(s) as CLOSED_WON in LMS
-    try {
-      if (lmsLeadId && typeof lmsLeadId === 'string') {
-        await prisma.$executeRawUnsafe(
-          `UPDATE "leads" SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW() WHERE "id" = $1`,
-          lmsLeadId
-        );
-      }
-
-      const cleanPhoneDigits = String(clientPhone || '').replace(/\D/g, '');
-      const phone10 = cleanPhoneDigits.length >= 10 ? cleanPhoneDigits.slice(-10) : '';
-      const cleanEmail = String(clientEmail || '').trim().toLowerCase();
-      const cleanCompany = String(companyName || '').trim().toLowerCase();
-
-      const matchConditions = [];
-      const matchParams = [];
-      if (phone10.length === 10) {
-        matchParams.push(phone10);
-        matchConditions.push(`RIGHT(REGEXP_REPLACE(COALESCE("mobileNo", ''), '\\D', '', 'g'), 10) = $${matchParams.length}`);
-      }
-      if (cleanEmail) {
-        matchParams.push(cleanEmail);
-        matchConditions.push(`LOWER(TRIM(COALESCE("emailId", ''))) = $${matchParams.length}`);
-      }
-      if (cleanCompany) {
-        matchParams.push(cleanCompany);
-        matchConditions.push(`LOWER(TRIM(COALESCE("companyName", ''))) = $${matchParams.length}`);
-      }
-
-      if (matchConditions.length > 0) {
-        await prisma.$executeRawUnsafe(
-          `UPDATE "leads"
-           SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW()
-           WHERE "leadStatus" NOT IN ('CLOSED_WON', 'CLOSED_LOST')
-             AND (${matchConditions.join(' OR ')})`,
-          ...matchParams
-        );
-      }
-    } catch (leadErr) {
-      console.warn('[Deals] Failed to mark matching LMS lead as CLOSED_WON:', leadErr.message);
+    if (!req.body?.deferNotification) {
+      await markMatchingLeadsClosedWon({
+        lmsLeadId,
+        clientPhone,
+        clientEmail,
+        companyName,
+      });
     }
 
     return res.status(201).json({
@@ -1630,6 +1631,25 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
         newStage = 'STAGE_04_ACCOUNTS_VERIFICATION';
       }
       discrepancyCleared = null;
+    }
+
+    // Prevent overwriting totalAmount below already verified payments or pending balance tranches
+    const existingVerifiedSum = (deal.payments || [])
+      .filter((p) => p.status === 'VERIFIED')
+      .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+    const existingPendingBalanceSum = (deal.payments || [])
+      .filter((p) => p.trancheNumber > 1 && p.status === 'PENDING_VERIFICATION')
+      .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+
+    if (totalVal + 0.01 < existingVerifiedSum) {
+      return res.status(400).json({
+        error: `Total deal amount (₹${totalVal.toLocaleString('en-IN')}) cannot be less than already verified payments (₹${existingVerifiedSum.toLocaleString('en-IN')}).`,
+      });
+    }
+    if (existingPendingBalanceSum > 0 && totalVal + 0.01 < existingVerifiedSum + existingPendingBalanceSum) {
+      return res.status(400).json({
+        error: `Total deal amount (₹${totalVal.toLocaleString('en-IN')}) cannot be less than verified + pending balance tranches (₹${(existingVerifiedSum + existingPendingBalanceSum).toLocaleString('en-IN')}).`,
+      });
     }
 
     const updatedDeal = await prisma.$transaction(async (tx) => {
@@ -2326,12 +2346,20 @@ router.patch('/:id/gstin', authenticateToken, requireRoles('ACCOUNTS', 'ADMIN', 
 // -----------------------------------------------------------------------------
 // POST /api/deals/:id/balance-payment - BDM Logs Part-Payment Balance Tranche
 // -----------------------------------------------------------------------------
+const balancePaymentInFlight = new Set();
+
 router.post(
   '/:id/balance-payment',
   authenticateToken,
   requireRoles('BDM', 'ADMIN'),
   upload.single('file'),
   async (req, res) => {
+    if (balancePaymentInFlight.has(req.params.id)) {
+      return res.status(409).json({
+        error: 'A balance payment submission for this deal is already being processed. Please wait.',
+      });
+    }
+    balancePaymentInFlight.add(req.params.id);
     try {
       const {
         amount,
@@ -2502,6 +2530,8 @@ router.post(
     } catch (error) {
       console.error('Balance payment error:', error);
       return res.status(500).json({ error: `Failed to record balance payment: ${error.message}` });
+    } finally {
+      balancePaymentInFlight.delete(req.params.id);
     }
   }
 );
@@ -3437,7 +3467,7 @@ router.delete(
 // -----------------------------------------------------------------------------
 router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERATIONS', 'ADMIN', 'BDM', 'RM', 'ACCOUNTS', 'LEGAL'), async (req, res) => {
   try {
-    const { assignedOpsUserId, status, govApplicationNumber, notes, completedAt, targetCompletionDate, serviceFee, dealAmount } = req.body;
+    const { assignedOpsUserId, status, govApplicationNumber, notes, completedAt, targetCompletionDate, serviceFee, dealAmount, overdueReason } = req.body;
 
     // Fetch existing service and parent deal details for validation
     const currentService = await prisma.dealService.findUnique({
@@ -3480,9 +3510,9 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
         });
       }
 
-      // Requirement: Deliverable must be submitted before service can be marked as COMPLETED
+      // Requirement: Deliverable must be submitted before service can be marked as COMPLETED (except DSC-only services)
       const dealDocuments = parentDeal?.documents || [];
-      if (!hasDeliverableDocument(dealDocuments)) {
+      if (!isDscOnlyService(currentService.serviceName) && !hasDeliverableDocument(dealDocuments)) {
         return res.status(400).json({
           error: `Service cannot be marked as COMPLETED because no filing deliverable or certificate has been submitted yet. Please upload and submit the filing deliverable certificate before completing this service.`,
         });
@@ -3508,6 +3538,16 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
     }
     if (notes !== undefined) {
       updateData.notes = notes;
+    }
+    const cleanOverdueReason = typeof overdueReason === 'string' ? overdueReason.trim() : '';
+    if (cleanOverdueReason) {
+      const baseNotes = (updateData.notes !== undefined ? updateData.notes : currentService.notes) || '';
+      const cleanedBase = baseNotes
+        .replace(/\[OVERDUE COMPLETION REASON\]:[^\n]*/gi, '')
+        .trim();
+      updateData.notes = cleanedBase
+        ? `${cleanedBase}\n[OVERDUE COMPLETION REASON]: ${cleanOverdueReason}`
+        : `[OVERDUE COMPLETION REASON]: ${cleanOverdueReason}`;
     }
     if (targetCompletionDate !== undefined) {
       const isOpsManager = req.user.role === 'ADMIN' || req.user.email === 'ops@corporatemart.com' || (req.user.fullName || '').toLowerCase().includes('manager');
@@ -3545,13 +3585,29 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
 
     let newDealTotal = null;
     if (updateData.serviceFee !== undefined) {
-      const allServices = await prisma.dealService.findMany({
-        where: { dealId: req.params.id },
-      });
-      newDealTotal = allServices.reduce((sum, s) => sum + (parseFloat(s.serviceFee) || 0), 0);
+      const [dealMeta, allServices] = await Promise.all([
+        prisma.deal.findUnique({
+          where: { id: req.params.id },
+          select: { receivingAccount: true, amountReceived: true },
+        }),
+        prisma.dealService.findMany({
+          where: { dealId: req.params.id },
+        }),
+      ]);
+      const isNonGstAcc = ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(
+        String(dealMeta?.receivingAccount || '').trim().toLowerCase()
+      );
+      const sumServiceFee = allServices.reduce((sum, s) => sum + (parseFloat(s.serviceFee) || 0), 0);
+      newDealTotal = isNonGstAcc ? Math.round(sumServiceFee) : Math.round(sumServiceFee * 1.18);
+      const verifiedReceived = parseFloat(dealMeta?.amountReceived) || 0;
+      const newPending = Math.max(0, newDealTotal - verifiedReceived);
       await prisma.deal.update({
         where: { id: req.params.id },
-        data: { totalAmount: newDealTotal },
+        data: {
+          totalAmount: newDealTotal,
+          pendingAmount: newPending,
+          paymentType: newPending > 0 ? 'PART_PAYMENT' : 'FULL_PAYMENT',
+        },
       });
     }
 
@@ -3563,11 +3619,13 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
       ? ` Assigned to: ${updatedService.assignedOpsUser?.fullName || 'Unassigned'}.`
       : '';
 
+    const overdueMsg = cleanOverdueReason ? ` Overdue Completion Reason: "${cleanOverdueReason}".` : '';
+
     await recordAuditLog({
       dealId: req.params.id,
       userId: req.user.id,
       action: 'SERVICE_MILESTONE_UPDATED',
-      remarks: `Service "${updatedService.serviceName}" updated.${assignMsg}${updateData.status ? ` Status: ${updatedService.status}.` : ''}${feeMsg}`,
+      remarks: `Service "${updatedService.serviceName}" updated.${assignMsg}${updateData.status ? ` Status: ${updatedService.status}.` : ''}${feeMsg}${overdueMsg}`,
     });
 
     if (updateData.status === 'COMPLETED') {
@@ -3663,8 +3721,11 @@ router.post('/:id/service-complete', authenticateToken, requireRoles('OPERATIONS
       });
     }
 
-    // Check if deliverable certificate is uploaded
-    const hasDeliverable = deal.documents.some((d) => d.documentType === 'FINAL_DELIVERABLE_CERTIFICATE');
+    // Check if deliverable certificate is uploaded (not required if all services are DSC-only)
+    const allDscOnly =
+      (deal.services || []).length > 0 && deal.services.every((s) => isDscOnlyService(s.serviceName));
+    const hasDeliverable =
+      allDscOnly || deal.documents.some((d) => d.documentType === 'FINAL_DELIVERABLE_CERTIFICATE');
     if (!hasDeliverable) {
       return res.status(400).json({ error: 'Please upload the final deliverable/certificate before completing the service.' });
     }
@@ -3895,19 +3956,27 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'Deal not found.' });
     }
 
-    // Admins and BDM owners can delete
-    if (req.user.role !== 'ADMIN' && req.user.id !== deal.bdmId && req.user.role !== 'BDM') {
-      return res.status(403).json({ error: 'Permission denied. Only Admins or BDMs can delete deals.' });
+    // Only Admin can delete deals (except automatic rollback of a just-created deal whose upload failed)
+    const isFreshOwnUploadRollback =
+      req.query.rollback === 'true' &&
+      req.user.role === 'BDM' &&
+      deal.bdmId === req.user.id &&
+      Date.now() - new Date(deal.createdAt).getTime() <= 5 * 60 * 1000;
+
+    if (req.user.role !== 'ADMIN' && !isFreshOwnUploadRollback) {
+      return res.status(403).json({ error: 'Permission denied. Only Admins can delete deals.' });
     }
 
-    await archiveDeletedRecord({
-      recordType: 'DEAL',
-      originalId: deal.id,
-      recordCode: deal.dealCode,
-      title: deal.client?.companyName || deal.client?.clientName || deal.dealCode,
-      deletedByUser: req.user,
-      snapshot: deal,
-    });
+    if (req.query.rollback !== 'true') {
+      await archiveDeletedRecord({
+        recordType: 'DEAL',
+        originalId: deal.id,
+        recordCode: deal.dealCode,
+        title: deal.client?.companyName || deal.client?.clientName || deal.dealCode,
+        deletedByUser: req.user,
+        snapshot: deal,
+      });
+    }
 
     await prisma.$transaction(async (tx) => {
       // 1. Delete associated payments
@@ -4247,6 +4316,173 @@ router.patch('/:id/count-in-last-month', authenticateToken, requireRoles('ADMIN'
   } catch (err) {
     console.error('Count in last month failed:', err);
     return res.status(500).json({ error: err.message || 'Failed to move deal to last month.' });
+  }
+});
+
+async function markMatchingLeadsClosedWon({ lmsLeadId, clientPhone, clientEmail, companyName }) {
+  try {
+    if (lmsLeadId && typeof lmsLeadId === 'string') {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "leads" SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW() WHERE "id" = $1`,
+        lmsLeadId
+      );
+    }
+
+    const cleanPhoneDigits = String(clientPhone || '').replace(/\D/g, '');
+    const phone10 = cleanPhoneDigits.length >= 10 ? cleanPhoneDigits.slice(-10) : '';
+    const cleanEmail = String(clientEmail || '').trim().toLowerCase();
+    const cleanCompany = String(companyName || '').trim().toLowerCase();
+
+    const matchConditions = [];
+    const matchParams = [];
+    if (phone10.length === 10) {
+      matchParams.push(phone10);
+      matchConditions.push(`RIGHT(REGEXP_REPLACE(COALESCE("mobileNo", ''), '\\D', '', 'g'), 10) = $${matchParams.length}`);
+    }
+    if (cleanEmail) {
+      matchParams.push(cleanEmail);
+      matchConditions.push(`LOWER(TRIM(COALESCE("emailId", ''))) = $${matchParams.length}`);
+    }
+    if (cleanCompany) {
+      matchParams.push(cleanCompany);
+      matchConditions.push(`LOWER(TRIM(COALESCE("companyName", ''))) = $${matchParams.length}`);
+    }
+
+    if (matchConditions.length > 0) {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "leads"
+         SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW()
+         WHERE "leadStatus" NOT IN ('CLOSED_WON', 'CLOSED_LOST')
+           AND (${matchConditions.join(' OR ')})`,
+        ...matchParams
+      );
+    }
+  } catch (leadErr) {
+    console.warn('[Deals] Failed to mark matching LMS lead as CLOSED_WON:', leadErr.message);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// POST /api/deals/:id/notify-created - Send deferred DEAL_CREATED client email & mark LMS lead won
+// -----------------------------------------------------------------------------
+router.post('/:id/notify-created', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res) => {
+  try {
+    const deal = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: {
+        client: true,
+        payments: { where: { trancheNumber: 0 }, select: { id: true } },
+      },
+    });
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+    const isPreCrmDeal = (deal.payments || []).length > 0;
+    if (isPreCrmDeal) {
+      return res.json({ skipped: true, reason: 'Pre-CRM deal' });
+    }
+
+    const priorDealsCount = await prisma.deal.count({
+      where: { clientId: deal.clientId, id: { not: deal.id } },
+    });
+    const isRepeatClient = priorDealsCount > 0;
+
+    let portalCredentials = null;
+    if (!isRepeatClient && typeof provisionClientPortalAccount === 'function') {
+      portalCredentials = await provisionClientPortalAccount({
+        name: deal.client?.clientName,
+        companyName: deal.client?.companyName,
+        email: deal.client?.email,
+        phone: deal.client?.phone,
+      });
+    }
+
+    await notifyCustomerStageChange({
+      dealId: deal.id,
+      event: 'DEAL_CREATED',
+      notes: `Deal ${deal.dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue.`,
+      isRepeatClient,
+      portalCredentials,
+    });
+
+    await markMatchingLeadsClosedWon({
+      lmsLeadId: req.body?.lmsLeadId,
+      clientPhone: deal.client?.phone,
+      clientEmail: deal.client?.email,
+      companyName: deal.client?.companyName,
+    });
+
+    return res.json({ success: true });
+  } catch (err) {
+    console.warn('[Deals] Deferred notification warning:', err.message);
+    return res.json({ success: false, warning: err.message });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// POST /api/deals/:id/rm-review-reminder - RM sends "Application Under Review" email
+// -----------------------------------------------------------------------------
+router.post('/:id/rm-review-reminder', authenticateToken, requireRoles('RM', 'ADMIN'), async (req, res) => {
+  try {
+    const deal = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: {
+        client: true,
+        services: true,
+      },
+    });
+
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    const clientEmail = (deal.client?.email || '').trim();
+    if (!clientEmail || !clientEmail.includes('@')) {
+      return res.status(400).json({ error: 'Client email address is missing or invalid on this deal.' });
+    }
+
+    const clientName = deal.client?.clientName || deal.client?.companyName || 'Valued Client';
+    const companyName = deal.client?.companyName || deal.dealCode;
+    const serviceNames = (deal.services || []).map((s) => s.serviceName).filter(Boolean);
+
+    await sendEmail({
+      to: clientEmail,
+      subject: `Application Status Update: Under Review at Centers — ${companyName} (${deal.dealCode})`,
+      html: `
+        <div style="font-family: Arial, sans-serif; color: #1e293b; font-size: 14px; line-height: 1.6; max-width: 600px;">
+          <p>Dear <strong>${clientName}</strong>,</p>
+          <p>Greetings from <strong>CorporateMart</strong>.</p>
+          <p>We would like to assure you that your application for <strong>${companyName}</strong> (Reference: <strong>${deal.dealCode}</strong>) is currently <strong>under review at the respective centers / authorities</strong>.</p>
+          ${
+            serviceNames.length > 0
+              ? `<p style="margin: 12px 0 6px;"><strong>Services in Progress:</strong></p>
+                 <ul style="margin: 0 0 12px; padding-left: 18px; color: #334155;">
+                   ${serviceNames.map((name) => `<li>${name}</li>`).join('')}
+                 </ul>`
+              : ''
+          }
+          <p>Our team is actively tracking the review process and will notify you immediately as soon as there is any update or approval from the center.</p>
+          <p style="margin-top: 20px; color: #475569;">Warm regards,<br/><strong>Relationship Management Team</strong><br/>CorporateMart</p>
+        </div>
+      `,
+    });
+
+    await recordAuditLog({
+      dealId: deal.id,
+      userId: req.user.id,
+      action: 'RM_REVIEW_REMINDER_SENT',
+      fromStage: deal.stage,
+      toStage: deal.stage,
+      remarks: `RM ${req.user.fullName} sent "Application Under Review in Centers" reminder email to ${clientEmail}.`,
+    });
+
+    return res.json({
+      message: `Reminder email sent to ${clientEmail}`,
+      emailedTo: clientEmail,
+    });
+  } catch (error) {
+    console.error('RM review reminder email error:', error);
+    return res.status(500).json({ error: 'Failed to send reminder email.' });
   }
 });
 

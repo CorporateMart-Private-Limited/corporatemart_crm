@@ -18,6 +18,7 @@ import {
   Trophy,
   Sparkles,
   Crown,
+  ChevronRight,
 } from 'lucide-react';
 import api from '../lib/api';
 import OpsManagerVisualDashboard from './OpsManagerVisualDashboard';
@@ -797,6 +798,138 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
             </div>
           </div>
 
+          {/* Row 3.5: Branch-Wise Weekly & Monthly Incentive Breakdown */}
+          {data.incentives && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Trophy className="w-4 h-4 text-amber-500" />
+                    <h3 className="text-sm font-bold text-slate-900">Weekly & Monthly Incentive Summary</h3>
+                    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded border bg-teal-50 text-teal-800 border-teal-200">
+                      {data.incentives.branch} Branch
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Salary: <strong className="font-mono text-slate-800">{fmtInr(data.incentives.salary)}</strong>
+                    {data.incentives.isSalaryDerived ? ' (Target ÷ 4)' : ''} • Weekly Bracket:{' '}
+                    <strong className="text-slate-700">{data.incentives.weeklyBracket}</strong>
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2">
+                  <span className="text-[11px] font-semibold text-emerald-800">Total Earned Incentive:</span>
+                  <span className="text-base font-extrabold font-mono text-emerald-700">
+                    {fmtInr(data.incentives.totalIncentive)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* Monthly Incentive Card */}
+                <div className="lg:col-span-4 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Monthly Incentive
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                        data.incentives.monthly?.incentiveAmount > 0
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                          : 'bg-white text-slate-600 border-slate-300'
+                      }`}
+                    >
+                      {data.incentives.monthly?.slabQualified}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">This Month Achieved</span>
+                      <span className="font-mono font-bold text-slate-900">
+                        {fmtInr(data.incentives.monthly?.achievement)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Base Target (Salary × 4)</span>
+                      <span className="font-mono font-semibold text-slate-700">
+                        {fmtInr(data.incentives.monthly?.baseTarget4x)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Excess Above 4×</span>
+                      <span className="font-mono font-semibold text-indigo-700">
+                        {fmtInr(data.incentives.monthly?.excessOver4x)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between pt-1.5 border-t border-slate-200">
+                      <span className="font-bold text-slate-800">Monthly Incentive</span>
+                      <span className="font-mono font-extrabold text-emerald-700 text-sm">
+                        {fmtInr(data.incentives.monthly?.incentiveAmount)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Week-wise Incentive Table */}
+                <div className="lg:col-span-8 overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left text-xs min-w-[520px]">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        <th className="py-2 px-3">Week</th>
+                        <th className="py-2 px-3 text-right">Achieved</th>
+                        <th className="py-2 px-3 text-right">Slab A (5%)</th>
+                        <th className="py-2 px-3 text-right">Slab B (7%)</th>
+                        <th className="py-2 px-3 text-center">Qualified Slab</th>
+                        <th className="py-2 px-3 text-right">Incentive</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(data.incentives.weekly || []).map((w) => (
+                        <tr key={w.label} className="hover:bg-slate-50">
+                          <td className="py-2 px-3 font-bold text-slate-900">{w.label}</td>
+                          <td className="py-2 px-3 text-right font-mono font-semibold text-slate-800">
+                            {fmtInr(w.achievement)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-slate-500">
+                            {fmtInr(w.targetA)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-slate-500">
+                            {fmtInr(w.targetB)}
+                          </td>
+                          <td className="py-2 px-3 text-center">
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                w.slabCode === 'SLAB_B'
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                  : w.slabCode === 'SLAB_A'
+                                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                              }`}
+                            >
+                              {w.slabQualified}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-emerald-700">
+                            {fmtInr(w.incentiveAmount)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-slate-50 border-t border-slate-200 font-bold">
+                        <td colSpan={5} className="py-2 px-3 text-right text-slate-700">
+                          Total Weekly Incentive
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono text-emerald-700">
+                          {fmtInr(data.incentives.totalWeeklyIncentive)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Row 4: Team Leader Performance Details (Full Width when Leader) */}
           {data.isLeader && Array.isArray(data.teamPerformance) && data.teamPerformance.length > 0 && (
               <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3.5">
@@ -1183,35 +1316,276 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
 
       {/* 6. RM SECTOR DASHBOARD */}
       {data.role === 'RM' && data.summary && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <KpiCard
-            label="Pending RM Handover"
-            value={data.summary.pendingHandoverCount}
-            sub="Ready for client handover & closure"
-            icon={Send}
-            tone="amber"
-            onClick={() => onNavigateTab?.('rm')}
-          />
-          <KpiCard
-            label="Closed Deals"
-            value={data.summary.closedDealsCount}
-            sub={`This month: ${data.summary.monthClosedCount} • Today: ${data.summary.todayClosedCount}`}
-            icon={CheckCircle2}
-            tone="emerald"
-          />
-          <KpiCard
-            label="Handover Completion Rate"
-            value={`${data.summary.handoverRate}%`}
-            sub="Closed vs total RM-stage deals"
-            icon={TrendingUp}
-            tone="indigo"
-          />
-          <KpiCard
-            label="Total Closed Deal Value"
-            value={fmtInr(data.summary.totalClosedValue)}
-            sub="Completed & handed-over portfolio"
-            icon={Briefcase}
-          />
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <KpiCard
+              label="Pending RM Handover"
+              value={data.summary.pendingHandoverCount}
+              sub="Ready for client handover & closure"
+              icon={Send}
+              tone="amber"
+              onClick={() => onNavigateTab?.('rm')}
+            />
+            <KpiCard
+              label="Completed / Closed Deals"
+              value={data.summary.closedDealsCount}
+              sub={`This month: ${data.summary.monthClosedCount} • Today: ${data.summary.todayClosedCount}`}
+              icon={CheckCircle2}
+              tone="emerald"
+            />
+            <KpiCard
+              label="Handover Completion Rate"
+              value={`${data.summary.handoverRate}%`}
+              sub="Closed vs total RM-stage deals"
+              icon={TrendingUp}
+              tone="indigo"
+            />
+            <KpiCard
+              label="Total Closed Deal Value"
+              value={fmtInr(data.summary.totalClosedValue)}
+              sub="Completed & handed-over portfolio"
+              icon={Briefcase}
+            />
+          </div>
+
+          {/* Legal Scrutiny Summary Card */}
+          {data.legalScrutiny && (
+            <div
+              onClick={() => document.getElementById('rm-legal-queue-table')?.scrollIntoView({ behavior: 'smooth' })}
+              className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-indigo-300 transition"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Scale className="w-4 h-4 text-indigo-600" />
+                  <h3 className="text-sm font-bold text-slate-900">Legal Scrutiny</h3>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/70">
+                  <div className="text-[10px] font-bold uppercase text-indigo-700">Pending</div>
+                  <div className="text-xl font-extrabold font-mono text-indigo-900 mt-0.5">
+                    {data.legalScrutiny.pendingCount}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-[10px] font-bold uppercase text-slate-600">Forwarded</div>
+                  <div className="text-xl font-extrabold font-mono text-slate-900 mt-0.5">
+                    {data.legalScrutiny.forwardedCount}
+                  </div>
+                </div>
+              </div>
+              <div className="space-y-1 text-[11px]">
+                <div className="flex justify-between text-slate-600">
+                  <span>With Agreement: <strong className="text-emerald-700">{data.legalScrutiny.withAgreementCount}</strong></span>
+                  <span>Without: <strong className="text-amber-700">{data.legalScrutiny.withoutAgreementCount}</strong></span>
+                </div>
+                <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full rounded-full"
+                    style={{ width: `${data.legalScrutiny.agreementPct}%`, backgroundColor: '#10b981' }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Pending RM Handover Files */}
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <Clock className="w-4 h-4 text-amber-600" />
+                <span>Pending RM Files ({data.pendingDeals?.length || 0})</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.('rm')}
+                className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer"
+              >
+                Open RM Queue <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs min-w-[650px]">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[11px] bg-slate-50/60">
+                    <th className="py-2 px-3">Deal Code</th>
+                    <th className="py-2 px-3">Client Company</th>
+                    <th className="py-2 px-3">BDM</th>
+                    <th className="py-2 px-3">Services</th>
+                    <th className="py-2 px-3 text-right">Amount</th>
+                    <th className="py-2 px-3 text-center">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(data.pendingDeals || []).length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-slate-400">
+                        No pending RM files right now.
+                      </td>
+                    </tr>
+                  ) : (
+                    (data.pendingDeals || []).map((deal) => (
+                      <tr key={deal.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{deal.dealCode}</td>
+                        <td className="py-2.5 px-3 font-semibold text-slate-800">{deal.client?.companyName}</td>
+                        <td className="py-2.5 px-3 text-slate-600">{deal.bdm?.fullName || 'N/A'}</td>
+                        <td className="py-2.5 px-3 text-slate-600 max-w-[220px] truncate">
+                          {(deal.services || []).map((s) => s.serviceName).filter(Boolean).join(', ') || 'N/A'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-slate-900">
+                          ₹{Number(deal.totalAmount || 0).toLocaleString('en-IN')}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <button
+                            type="button"
+                            onClick={() => onOpenDossier?.(deal.id)}
+                            className="px-2 py-1 bg-slate-100 hover:bg-slate-900 hover:text-white rounded text-[11px] font-semibold transition cursor-pointer"
+                          >
+                            Inspect
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Recently Completed / Closed RM Deals */}
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+            <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              <span>Completed / Closed Deals ({data.summary.closedDealsCount})</span>
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs min-w-[650px]">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[11px] bg-slate-50/60">
+                    <th className="py-2 px-3">Deal Code</th>
+                    <th className="py-2 px-3">Client Company</th>
+                    <th className="py-2 px-3">BDM</th>
+                    <th className="py-2 px-3">Services</th>
+                    <th className="py-2 px-3 text-right">Amount</th>
+                    <th className="py-2 px-3 text-center">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(data.completedDeals || []).length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-slate-400">
+                        No completed deals yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    (data.completedDeals || []).map((deal) => (
+                      <tr key={deal.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{deal.dealCode}</td>
+                        <td className="py-2.5 px-3 font-semibold text-slate-800">{deal.client?.companyName}</td>
+                        <td className="py-2.5 px-3 text-slate-600">{deal.bdm?.fullName || 'N/A'}</td>
+                        <td className="py-2.5 px-3 text-slate-600 max-w-[220px] truncate">
+                          {(deal.services || []).map((s) => s.serviceName).filter(Boolean).join(', ') || 'N/A'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-slate-900">
+                          ₹{Number(deal.totalAmount || 0).toLocaleString('en-IN')}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <button
+                            type="button"
+                            onClick={() => onOpenDossier?.(deal.id)}
+                            className="px-2 py-1 bg-slate-100 hover:bg-slate-900 hover:text-white rounded text-[11px] font-semibold transition cursor-pointer"
+                          >
+                            Inspect
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          {/* Deals Currently in Legal Scrutiny */}
+          {data.legalScrutiny && (
+            <div id="rm-legal-queue-table" className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <Clock className="w-4 h-4 text-purple-600" />
+                <span>Deals Currently in Legal Scrutiny ({data.legalScrutiny.pendingDeals?.length || 0})</span>
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs min-w-[700px]">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[11px] bg-slate-50/60">
+                      <th className="py-2 px-3">Deal Code</th>
+                      <th className="py-2 px-3">Client Company</th>
+                      <th className="py-2 px-3">BDM</th>
+                      <th className="py-2 px-3">Legal Counsel</th>
+                      <th className="py-2 px-3 text-right">Amount</th>
+                      <th className="py-2 px-3 text-center">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(data.legalScrutiny.pendingDeals || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-6 text-center text-slate-400">
+                          No deals currently pending in Legal Scrutiny.
+                        </td>
+                      </tr>
+                    ) : (
+                      (data.legalScrutiny.pendingDeals || []).map((deal) => {
+                        const preCrmPayment = Array.isArray(deal.payments)
+                          ? deal.payments.find((p) => p.trancheNumber === 0)
+                          : null;
+                        const isPreCrmDeal = Boolean(preCrmPayment);
+                        return (
+                          <tr
+                            key={deal.id}
+                            className={
+                              isPreCrmDeal
+                                ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                                : 'hover:bg-slate-50'
+                            }
+                          >
+                            <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>{deal.dealCode}</span>
+                                {isPreCrmDeal && (
+                                  <span
+                                    className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                    title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                                  >
+                                    Remaining Payment
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-800">{deal.client?.companyName}</td>
+                            <td className="py-2.5 px-3 text-slate-600">{deal.bdm?.fullName}</td>
+                            <td className="py-2.5 px-3 text-slate-600">
+                              {deal.assignedLegalUser?.fullName || 'Adv. Ananya Roy (Legal)'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-slate-900">
+                              ₹{Number(deal.totalAmount || 0).toLocaleString('en-IN')}
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => onOpenDossier?.(deal.id)}
+                                className="px-2 py-1 bg-slate-100 hover:bg-slate-900 hover:text-white rounded text-[11px] font-semibold transition cursor-pointer"
+                              >
+                                Inspect
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

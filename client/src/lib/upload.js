@@ -77,17 +77,40 @@ export async function uploadFileDirect({ file, dealId, documentType, subfolder, 
  * @param {string} [params.subfolder]
  */
 export async function uploadDealDocument({ dealId, documentType, title, file, subfolder }) {
-  const uploaded = await uploadFileDirect({
-    file,
-    dealId,
-    documentType,
-    subfolder,
-  });
+  try {
+    const uploaded = await uploadFileDirect({
+      file,
+      dealId,
+      documentType,
+      subfolder,
+    });
 
-  return api.post('/documents/upload', {
-    dealId,
-    documentType: documentType || 'OTHER',
-    title: title || file.name,
-    ...uploaded,
-  });
+    return api.post('/documents/upload', {
+      dealId,
+      documentType: documentType || 'OTHER',
+      title: title || file.name,
+      ...uploaded,
+    });
+  } catch (directErr) {
+    // Fallback to server-side multipart upload when direct Supabase PUT fails (e.g. CORS/network/Failed to fetch)
+    const msg = String(directErr?.message || '');
+    const isNetworkFailure =
+      directErr?.name === 'TypeError' ||
+      /failed to fetch|networkerror|network error|load failed/i.test(msg);
+
+    if (isNetworkFailure && file && file.size <= 4 * 1024 * 1024) {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('dealId', dealId);
+      formData.append('documentType', documentType || 'OTHER');
+      formData.append('title', title || file.name);
+      if (subfolder) formData.append('subfolder', subfolder);
+
+      return api.post('/documents/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+    }
+
+    throw directErr;
+  }
 }

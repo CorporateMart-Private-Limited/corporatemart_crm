@@ -73,6 +73,16 @@ export const OPS_DOCUMENT_TYPES = [
   { value: 'DSC_TOKEN', label: 'DSC / Token Document' },
 ];
 
+const isDscOnlyService = (serviceName) => {
+  const normalized = String(serviceName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return (
+    normalized === 'dsc' ||
+    normalized === 'dsc registration' ||
+    normalized === 'digital signature certificate' ||
+    normalized === 'digital signature certificate (dsc)'
+  );
+};
+
 // -----------------------------------------------------------------------------
 // EXPERTISE SECTORS CONFIGURATION (Mock Data - Swappable with Real List Later)
 // -----------------------------------------------------------------------------
@@ -669,6 +679,23 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
 
   // Staged Milestone Status Map (tracks milestone set to COMPLETED before deliverable upload & submission)
   const [milestoneStatusMap, setMilestoneStatusMap] = useState({});
+  const [overdueReasonMap, setOverdueReasonMap] = useState({}); // serviceId -> reason string
+  const [overdueReasonModal, setOverdueReasonModal] = useState(null); // { dealId, serviceId, serviceName, dealCode, deadline }
+  const [overdueReasonInput, setOverdueReasonInput] = useState('');
+  const [dismissedOverdueReasonIds, setDismissedOverdueReasonIds] = useState(() => {
+    try {
+      const raw = localStorage.getItem('cm_ops_mgr_seen_overdue_reasons');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const extractOverdueReason = (notes) => {
+    const match = String(notes || '').match(/\[OVERDUE COMPLETION REASON\]:\s*([^\n]+)/i);
+    return match ? match[1].trim() : '';
+  };
 
   // Filters for Specialist & Manager
   const [searchQuery, setSearchQuery] = useState('');
@@ -938,14 +965,14 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
   );
 
   useEffect(() => {
-    if (loading || !isDualOpsUser || !overdueSignature) {
-      if (!overdueSignature) setShowOverduePopup(false);
+    if (isManager || loading || !isDualOpsUser || !overdueSignature) {
+      if (isManager || !overdueSignature) setShowOverduePopup(false);
       return;
     }
     if (dismissedOverdueSig !== overdueSignature) {
       setShowOverduePopup(true);
     }
-  }, [loading, isDualOpsUser, overdueSignature, dismissedOverdueSig]);
+  }, [isManager, loading, isDualOpsUser, overdueSignature, dismissedOverdueSig]);
 
   const handleDismissOverduePopup = () => {
     setDismissedOverdueSig(overdueSignature);
@@ -1233,7 +1260,7 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
           return;
         }
 
-        // Requirement: If deliverable not submitted, service cannot complete
+        // Requirement: If deliverable not submitted, service cannot complete (except DSC-only services)
         const docs = deal?.documents || [];
         const hasDeliverable = docs.some(
           (d) =>
@@ -1243,7 +1270,7 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
             d.title?.toLowerCase().includes('certificate')
         );
 
-        if (!hasDeliverable) {
+        if (!isDscOnlyService(svc?.serviceName) && !hasDeliverable) {
           toast.error(
             'Service cannot be completed because no deliverable certificate has been submitted yet. Please upload and submit the deliverable certificate first.',
             'Deliverable Required'
@@ -1462,6 +1489,21 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
         return;
       }
 
+      const isSvcOverdue = Boolean(
+        svc?.targetCompletionDate && new Date(svc.targetCompletionDate) < new Date()
+      );
+      if (isSvcOverdue && !overdueReasonMap[serviceId]) {
+        setOverdueReasonInput('');
+        setOverdueReasonModal({
+          dealId,
+          serviceId,
+          serviceName: svc.serviceName,
+          dealCode: deal?.dealCode || '',
+          deadline: svc.targetCompletionDate,
+        });
+        return;
+      }
+
       // Unlock deliverable submission gate
       setMilestoneStatusMap((prev) => ({ ...prev, [serviceId]: 'COMPLETED' }));
       toast.info(
@@ -1505,6 +1547,116 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
     setDeliverableSlots((prev) =>
       prev.map((slot) => (slot.id === id ? { ...slot, [field]: value } : slot))
     );
+  };
+
+  const handleCompleteDscService = async (dealId, serviceId) => {
+    if (!dealId || !serviceId) return;
+
+    const svc = allServices.find((s) => s.id === serviceId);
+    if (svc?.status === 'COMPLETED') {
+      toast.warning(
+        'This service has already been completed and is locked.',
+        'Service Locked'
+      );
+      return;
+    }
+
+    const currentMilestone = milestoneStatusMap[serviceId] || svc?.status;
+    if (currentMilestone !== 'COMPLETED') {
+      toast.error(
+        'Milestone status must be set to COMPLETED before marking DSC as completed & sent.',
+        'Milestone Incomplete'
+      );
+      return;
+    }
+
+    const targetDeal = (deals || []).find((d) => d.id === dealId) || activeDeal;
+    const totalAmt = Math.round(Number(targetDeal?.totalAmount || 0));
+    const receivedAmt = Math.round(Number(targetDeal?.amountReceived || 0));
+    const pendingAmt = Math.max(0, Math.round(Number(targetDeal?.pendingAmount ?? (totalAmt - receivedAmt))));
+    const hasUnverified = (targetDeal?.payments || []).some((p) => p.status !== 'VERIFIED');
+    if (pendingAmt > 0 || hasUnverified || !targetDeal?.isAccountsVerified) {
+      toast.error(
+        `Service cannot be marked as COMPLETED until full payment is received and verified by Accounts (Pending: ₹${pendingAmt.toLocaleString('en-IN')}).`,
+        'Full Payment Required'
+      );
+      return;
+    }
+
+    try {
+      setIsUploadingDoc(true);
+      setFeedback(null);
+
+      await api.patch(`/deals/${dealId}/services/${serviceId}`, {
+        status: 'COMPLETED',
+        completedAt: new Date().toISOString(),
+        ...(overdueReasonMap[serviceId] ? { overdueReason: overdueReasonMap[serviceId] } : {}),
+      });
+
+      setOverdueReasonMap((prev) => {
+        const next = { ...prev };
+        delete next[serviceId];
+        return next;
+      });
+      setMilestoneStatusMap((prev) => {
+        const next = { ...prev };
+        delete next[serviceId];
+        return next;
+      });
+
+      // Automatically sync deal stage when all services are completed
+      let dealAutoDelivered = false;
+      try {
+        const remainingIncomplete = (targetDeal?.services || []).filter(
+          (s) => s.id !== serviceId && s.status !== 'COMPLETED'
+        );
+        if (remainingIncomplete.length === 0) {
+          if (!targetDeal?.stage || targetDeal.stage === 'STAGE_06_OPERATIONS_PROCESSING') {
+            await api.post(`/deals/${dealId}/service-complete`, {
+              outcomeNotes: 'DSC completed and sent to client.',
+              skipEmail: true,
+            });
+          }
+          if (pendingAmt <= 0) {
+            await api.post(`/deals/${dealId}/final-delivery`, {
+              deliveryProof: 'DSC completed and sent to client.',
+              skipEmail: true,
+            });
+            dealAutoDelivered = true;
+          }
+        }
+      } catch (stageErr) {
+        console.warn('Auto stage transition notice:', stageErr.response?.data?.error || stageErr.message);
+      }
+
+      toast.success(
+        dealAutoDelivered
+          ? 'DSC marked as Completed & Sent, and deal moved to Completed & Delivered!'
+          : 'DSC marked as Completed & Sent!',
+        'Completed & Sent'
+      );
+      setFeedback({
+        type: 'success',
+        message: dealAutoDelivered
+          ? 'DSC marked as Completed & Sent, and deal moved to Completed & Delivered!'
+          : 'DSC marked as Completed & Sent!',
+      });
+
+      await fetchOpsData({ silent: true });
+      if (onRefreshParent) onRefreshParent();
+
+      setSelectedStatusFilter('COMPLETED');
+      setSelectedTaskId(serviceId);
+    } catch (err) {
+      console.error('Complete DSC service error:', err);
+      toast.error(err.response?.data?.error || 'Failed to mark DSC as completed & sent.', 'Completion Error');
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.error || 'Failed to mark DSC as completed & sent.',
+      });
+    } finally {
+      setIsUploadingDoc(false);
+    }
   };
 
   const handleSubmitAllDeliverables = async (dealId, serviceId) => {
@@ -1575,9 +1727,15 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
         await api.patch(`/deals/${dealId}/services/${serviceId}`, {
           status: 'COMPLETED',
           completedAt: new Date().toISOString(),
+          ...(overdueReasonMap[serviceId] ? { overdueReason: overdueReasonMap[serviceId] } : {}),
         });
       }
 
+      setOverdueReasonMap((prev) => {
+        const next = { ...prev };
+        delete next[serviceId];
+        return next;
+      });
       // Clear staged milestone
       setMilestoneStatusMap((prev) => {
         const next = { ...prev };
@@ -2512,6 +2670,61 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
 
                     {/* 4. FILING DELIVERABLE(S) SUBMISSION GATE */}
                     <div className="bg-white border border-slate-200 rounded-xl p-4.5 space-y-3.5 shadow-xs">
+                      {isDscOnlyService(activeTask?.serviceName) ? (
+                        <>
+                          <div>
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                              <FileCheck className="w-4 h-4 text-emerald-600" /> DSC Completion
+                            </h4>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              No deliverable upload is required for DSC. Mark it as completed and sent once done.
+                            </p>
+                          </div>
+
+                          {isServiceLocked ? (
+                            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900 flex items-start gap-2.5">
+                              <Lock className="w-4 h-4 text-emerald-700 mt-0.5 flex-shrink-0" />
+                              <div className="leading-relaxed">
+                                <strong>Service Completed & Locked:</strong> This DSC service has been completed and sent.
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="pt-2 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                              <span className="text-xs text-slate-500 font-medium">
+                                {!isMilestoneSetToComplete
+                                  ? 'Set Milestone Status to COMPLETED above to enable the Completed & Sent button.'
+                                  : 'Click the button below to mark this DSC service as completed and sent.'}
+                              </span>
+
+                              <button
+                                type="button"
+                                onClick={() => handleCompleteDscService(activeDeal.id, activeTask.id)}
+                                disabled={!isMilestoneSetToComplete || isUploadingDoc}
+                                className={`w-full sm:w-auto px-5 py-2.5 rounded-lg text-xs font-bold shadow-xs flex items-center justify-center gap-2 transition ${
+                                  !isMilestoneSetToComplete || isUploadingDoc
+                                    ? 'bg-slate-200 text-slate-400 border border-slate-300 cursor-not-allowed opacity-60'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                                }`}
+                                title={
+                                  !isMilestoneSetToComplete
+                                    ? 'Blocked: Set Milestone Status to COMPLETED above to unlock'
+                                    : 'Mark DSC service as completed and sent'
+                                }
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                                <span>
+                                  {isUploadingDoc
+                                    ? 'Completing...'
+                                    : !isMilestoneSetToComplete
+                                      ? 'Blocked (Set Milestone to COMPLETED)'
+                                      : 'Completed & Sent'}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
                       <div className="flex items-center justify-between">
                         <div>
                           <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
@@ -2661,6 +2874,8 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                             </span>
                           </button>
                         </div>
+                      )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -3522,6 +3737,11 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                                     })}
                                   </div>
                                 )}
+                                {isManager && extractOverdueReason(svc.notes) && (
+                                  <div className="text-[10px] text-rose-800 bg-rose-50 border border-rose-200 rounded px-2 py-1">
+                                    <span className="font-bold">Overdue Reason:</span> {extractOverdueReason(svc.notes)}
+                                  </div>
+                                )}
                                 {svc.status !== 'COMPLETED' && isKinjalHandoverService(svc) && (
                                   <div className="text-[10px] text-slate-500">
                                     Re-allocated to: <strong className="text-slate-700">{svc.assignedOpsUser?.fullName || 'Unassigned (Pool)'}</strong>
@@ -3941,6 +4161,16 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                                 </span>
                               </div>
 
+                              {isManager && extractOverdueReason(svc.notes) && (
+                                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-start gap-2">
+                                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                                  <div>
+                                    <span className="font-bold">Overdue Completion Reason:</span>{' '}
+                                    <span>{extractOverdueReason(svc.notes)}</span>
+                                  </div>
+                                </div>
+                              )}
+
                               {/* Execution Controls Grid */}
                               {(() => {
                                 const isModalSvcLocked = svc.status === 'COMPLETED';
@@ -4047,6 +4277,23 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                                     </div>
 
                                     {milestoneStatusMap[svc.id] === 'COMPLETED' && !isModalSvcLocked && (
+                                      isDscOnlyService(svc.serviceName) ? (
+                                        <div className="col-span-1 sm:col-span-3 mt-2 p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                          <span className="text-xs font-semibold text-emerald-900 flex items-center gap-1.5">
+                                            <FileCheck className="w-4 h-4 text-emerald-600" />
+                                            No deliverable upload required for {svc.serviceName}.
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleCompleteDscService(activeDossierDeal.id, svc.id)}
+                                            disabled={isUploadingDoc}
+                                            className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold flex items-center gap-1.5 transition shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                                          >
+                                            <CheckCircle2 className="w-3.5 h-3.5" />
+                                            <span>{isUploadingDoc ? 'Completing...' : 'Completed & Sent'}</span>
+                                          </button>
+                                        </div>
+                                      ) : (
                                       <div className="col-span-1 sm:col-span-3 mt-2 p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg space-y-2.5">
                                         <div className="flex items-center justify-between">
                                           <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
@@ -4102,6 +4349,7 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
                                           </button>
                                         </div>
                                       </div>
+                                      )
                                     )}
                                   </div>
                                 );
@@ -4274,7 +4522,7 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
         </div>
       )}
 
-      {showOverduePopup && (
+      {!isManager && showOverduePopup && (
         <OverdueServicePopup
           services={overdueMyServices}
           isManager={isManager}
@@ -4309,6 +4557,163 @@ export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChang
           }}
         />
       )}
+
+      {/* OVERDUE COMPLETION REASON MODAL (before selecting COMPLETED on an overdue service) */}
+      {overdueReasonModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-rose-50 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600" />
+                <h3 className="text-sm font-bold text-slate-900">Overdue Service Completion Reason</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOverdueReasonModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                <div>
+                  <span className="text-slate-500">Deal:</span>{' '}
+                  <strong className="font-mono text-slate-900">{overdueReasonModal.dealCode}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">Service:</span>{' '}
+                  <strong className="text-slate-900">{overdueReasonModal.serviceName}</strong>
+                </div>
+                {overdueReasonModal.deadline && (
+                  <div>
+                    <span className="text-slate-500">Deadline Was:</span>{' '}
+                    <strong className="text-rose-700">
+                      {new Date(overdueReasonModal.deadline).toLocaleDateString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </strong>
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">
+                  Reason for Delay <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={overdueReasonInput}
+                  onChange={(e) => setOverdueReasonInput(e.target.value)}
+                  placeholder="Explain why this service was completed after the deadline..."
+                  className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-xs text-slate-800 focus:outline-none focus:border-slate-800"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setOverdueReasonModal(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const trimmed = overdueReasonInput.trim();
+                  if (!trimmed) {
+                    toast.warning('Please enter the reason for overdue completion.');
+                    return;
+                  }
+                  const { serviceId } = overdueReasonModal;
+                  setOverdueReasonMap((prev) => ({ ...prev, [serviceId]: trimmed }));
+                  setMilestoneStatusMap((prev) => ({ ...prev, [serviceId]: 'COMPLETED' }));
+                  setOverdueReasonModal(null);
+                  toast.info(
+                    'Reason recorded & Milestone set to COMPLETED! Please attach/submit deliverable(s) to finalize.',
+                    'Deliverables Unlocked'
+                  );
+                }}
+                className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                Submit & Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* OPERATION MANAGER SMALL POPUP FOR OVERDUE-COMPLETED SERVICES */}
+      {isManager && (() => {
+        const overdueCompletedWithReason = (allServices || []).filter(
+          (s) =>
+            s.status === 'COMPLETED' &&
+            extractOverdueReason(s.notes) &&
+            !dismissedOverdueReasonIds.includes(s.id)
+        );
+        if (overdueCompletedWithReason.length === 0) return null;
+
+        const handleDismissReasons = () => {
+          const updated = Array.from(
+            new Set([...dismissedOverdueReasonIds, ...overdueCompletedWithReason.map((s) => s.id)])
+          );
+          setDismissedOverdueReasonIds(updated);
+          try {
+            localStorage.setItem('cm_ops_mgr_seen_overdue_reasons', JSON.stringify(updated));
+          } catch {
+            // ignore storage errors
+          }
+        };
+
+        return (
+          <div className="fixed bottom-5 right-5 z-50 w-96 max-w-[calc(100vw-2rem)] bg-white border border-rose-300 rounded-xl shadow-2xl overflow-hidden">
+            <div className="px-3.5 py-2.5 bg-rose-50 border-b border-rose-200 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-bold text-rose-900">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>Overdue Service Completed ({overdueCompletedWithReason.length})</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleDismissReasons}
+                className="text-rose-500 hover:text-rose-800 text-xs font-bold px-1 cursor-pointer"
+                title="Dismiss notification"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 p-2.5 space-y-2 text-xs">
+              {overdueCompletedWithReason.slice(0, 5).map((svc) => (
+                <div key={svc.id} className="pt-2 first:pt-0 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-slate-900">{svc.deal?.dealCode}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('dossier');
+                        onOpsTabChange?.('dossier');
+                        if (svc.deal) setSelectedDeal(svc.deal);
+                        handleDismissReasons();
+                      }}
+                      className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                    >
+                      View Deal →
+                    </button>
+                  </div>
+                  <div className="font-semibold text-slate-800 truncate">{svc.serviceName}</div>
+                  <div className="text-[11px] text-slate-500">
+                    By: <strong className="text-slate-700">{svc.assignedOpsUser?.fullName || 'Ops Member'}</strong>
+                  </div>
+                  <div className="text-[11px] text-rose-800 bg-rose-50/70 border border-rose-200 rounded px-2 py-1">
+                    <strong>Reason:</strong> {extractOverdueReason(svc.notes)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
