@@ -361,6 +361,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
 
   // Expandable lead rows state (Set of lead IDs)
   const [expandedLeadIds, setExpandedLeadIds] = useState(new Set());
+  const [editingLeadId, setEditingLeadId] = useState(null);
 
   // Auto-expand lead when navigated from notification
   useEffect(() => {
@@ -645,21 +646,22 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
     if (digits.length < 8) return null;
     const coreDigits = digits.length >= 10 ? digits.slice(-10) : digits;
     return leads.find((l) => {
+      if (editingLeadId && l.id === editingLeadId) return false;
       const lRaw = (l.mobileNo || '').trim();
       const lDigits = lRaw.replace(/\D/g, '');
       if (lDigits === digits) return true;
       if (coreDigits.length === 10 && lDigits.slice(-10) === coreDigits) return true;
       return false;
     }) || null;
-  }, [form.mobileNo, form.parentLeadId, leads]);
+  }, [form.mobileNo, form.parentLeadId, editingLeadId, leads]);
 
   // Real-time check for duplicate company name in form (match characters only, ignore symbols/spaces)
   const duplicateCompanyLead = useMemo(() => {
     if (form.parentLeadId) return null;
     const norm = (form.companyName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     if (!norm) return null;
-    return leads.find((l) => (l.companyName || '').toLowerCase().replace(/[^a-z0-9]/g, '') === norm) || null;
-  }, [form.companyName, form.parentLeadId, leads]);
+    return leads.find((l) => (!editingLeadId || l.id !== editingLeadId) && (l.companyName || '').toLowerCase().replace(/[^a-z0-9]/g, '') === norm) || null;
+  }, [form.companyName, form.parentLeadId, editingLeadId, leads]);
 
   // Duplicate Phone Number Popup State (shows with clear message & cancel/edit option)
   const [duplicatePhonePopup, setDuplicatePhonePopup] = useState(null);
@@ -1988,31 +1990,55 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
         };
       }
 
-      await api.post('/leads', {
-        companyName: form.companyName.trim(),
-        directorName: form.directorName.trim(),
-        mobileNo: form.mobileNo.trim(),
-        emailId: form.emailId.trim(),
-        leaderName: targetLeader,
-        bdmName1: targetBdm,
-        bdmName2: form.bdmName2,
-        closerStatus: targetCloser,
-        clientStatus: form.clientStatus || 'Warm',
-        sourcingStatus: form.sourcingStatus,
-        meetingStatus: form.meetingStatus,
-        meetingDate: form.meetingDate || '',
-        expectedDateOfCloser: form.expectedDateOfCloser,
-        leadStatus: form.leadStatus,
-        dealValue: form.dealValue,
-        remarks: form.remarks.trim(),
-        ...(form.parentLeadId ? { parentLeadId: form.parentLeadId } : {}),
-        ...quotationMeta,
-        ...meetingProofMeta,
-        ...receivedDocMeta,
-      });
+      if (editingLeadId) {
+        await api.patch(`/leads/${editingLeadId}`, {
+          companyName: form.companyName.trim(),
+          directorName: form.directorName.trim(),
+          mobileNo: form.mobileNo.trim(),
+          emailId: form.emailId.trim(),
+          leaderName: targetLeader,
+          bdmName1: targetBdm,
+          bdmName2: form.bdmName2,
+          closerStatus: targetCloser,
+          clientStatus: form.clientStatus || 'Warm',
+          sourcingStatus: form.sourcingStatus,
+          meetingStatus: form.meetingStatus,
+          meetingDate: form.meetingDate || '',
+          expectedDateOfCloser: form.expectedDateOfCloser,
+          leadStatus: form.leadStatus,
+          dealValue: form.dealValue,
+          remarks: form.remarks.trim(),
+        });
+        toast.success(`Lead "${form.companyName.trim()}" updated successfully!`);
+        setEditingLeadId(null);
+        setIsFormOpen(false);
+      } else {
+        await api.post('/leads', {
+          companyName: form.companyName.trim(),
+          directorName: form.directorName.trim(),
+          mobileNo: form.mobileNo.trim(),
+          emailId: form.emailId.trim(),
+          leaderName: targetLeader,
+          bdmName1: targetBdm,
+          bdmName2: form.bdmName2,
+          closerStatus: targetCloser,
+          clientStatus: form.clientStatus || 'Warm',
+          sourcingStatus: form.sourcingStatus,
+          meetingStatus: form.meetingStatus,
+          meetingDate: form.meetingDate || '',
+          expectedDateOfCloser: form.expectedDateOfCloser,
+          leadStatus: form.leadStatus,
+          dealValue: form.dealValue,
+          remarks: form.remarks.trim(),
+          ...(form.parentLeadId ? { parentLeadId: form.parentLeadId } : {}),
+          ...quotationMeta,
+          ...meetingProofMeta,
+          ...receivedDocMeta,
+        });
 
-      const addedValueMsg = form.dealValue ? ` with deal value of ₹${Number(form.dealValue).toLocaleString('en-IN')}` : '';
-      toast.success(`Lead for "${form.companyName}" successfully logged into your LMS${addedValueMsg}! Your pipeline deal funnel has been updated.`);
+        const addedValueMsg = form.dealValue ? ` with deal value of ₹${Number(form.dealValue).toLocaleString('en-IN')}` : '';
+        toast.success(`Lead for "${form.companyName}" successfully logged into your LMS${addedValueMsg}! Your pipeline deal funnel has been updated.`);
+      }
 
       // Reset form (keep BDM & Leader locked appropriately)
       setForm({
@@ -2217,6 +2243,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
     : displayedLeads.length;
 
   const handleExportCsv = async () => {
+    if (!isAdmin) return;
     try {
       setExportingCsv(true);
       const params = { limit: 'all' };
@@ -3126,7 +3153,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-indigo-600" />
               <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                Log New Prospective Client (LMS Entry)
+                {editingLeadId ? 'Edit Lead Details (LMS)' : 'Log New Prospective Client (LMS Entry)'}
               </h2>
             </div>
             <div className="flex items-center gap-3 text-xs">
@@ -3140,6 +3167,31 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
           </div>
 
           <form onSubmit={handleCreateLead} className="p-5 space-y-4">
+            {editingLeadId && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-amber-900 font-semibold">
+                  <Edit2 className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    Editing Lead: <strong>{form.companyName}</strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingLeadId(null);
+                    setForm({
+                      ...initialFormState,
+                      leaderName: fetchedLeaderName || initialFormState.leaderName,
+                      bdmName1: loggedInBdmName || initialFormState.bdmName1,
+                    });
+                    setIsFormOpen(false);
+                  }}
+                  className="text-[11px] font-bold text-amber-800 hover:text-amber-950 bg-white border border-amber-300 px-2.5 py-1 rounded-lg transition cursor-pointer"
+                >
+                  Cancel Edit
+                </button>
+              </div>
+            )}
             {form.parentLeadId && (
               <div className="bg-indigo-50 border border-indigo-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 text-indigo-900 font-semibold">
@@ -3764,7 +3816,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                   className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>{submitting ? 'Saving Lead...' : 'Submit Lead into LMS'}</span>
+                  <span>{submitting ? 'Saving Lead...' : editingLeadId ? 'Save Lead Changes' : 'Submit Lead into LMS'}</span>
                 </button>
               </div>
             </div>
@@ -4387,9 +4439,9 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                 <th className="py-2.5 px-2 w-[12%]">Mobile</th>
                 <th className="py-2.5 px-2 w-[11%]">BDM</th>
                 <th className="py-2.5 px-1.5 w-[9%]">Client Status</th>
-                <th className="py-2.5 px-2 w-[15%]">Meeting Status</th>
-                <th className="py-2.5 px-2 w-[8%]">Deal Value</th>
-                <th className="py-2.5 px-2 w-[14%]">Stage</th>
+                <th className="py-2.5 px-2 w-[14%]">Meeting Status</th>
+                <th className="py-2.5 px-2 w-[10%]">Deal Value</th>
+                <th className="py-2.5 px-2 w-[13%]">Stage</th>
                 <th className="py-2.5 px-2.5 w-[17%] text-right">Action</th>
               </tr>
             </thead>
@@ -4533,15 +4585,18 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                           </div>
                         </td>
 
-                        {/* Mobile No */}
+                        {/* Mobile No (last 4 digits masked in table; full number in expanded drawer) */}
                         <td className="py-2.5 px-2 align-middle whitespace-nowrap">
-                          <a
-                            href={`tel:${lead.mobileNo}`}
-                            className="inline-flex items-center gap-1 text-xs font-bold text-slate-900 hover:text-indigo-600 font-mono tabular-nums"
-                          >
+                          <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-900 font-mono tabular-nums">
                             <Phone className="w-3 h-3 text-slate-400 shrink-0" />
-                            <span>{lead.mobileNo}</span>
-                          </a>
+                            <span>
+                              {(() => {
+                                const s = String(lead.mobileNo || '').trim();
+                                if (!s) return '—';
+                                return s.length <= 4 ? '.'.repeat(s.length) : `${s.slice(0, -4)}....`;
+                              })()}
+                            </span>
+                          </span>
                         </td>
 
                         {/* BDM */}
@@ -4580,20 +4635,11 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                           </span>
                         </td>
 
-                        {/* Meeting Status */}
+                        {/* Meeting Status (Read-only — updated via Edit button) */}
                         <td className="py-2.5 px-2 align-middle">
-                          <select
-                            value={lead.meetingStatus || LMS_MEETING_STATUSES[0]}
-                            onChange={(e) => handleQuickUpdateLead(lead.id, { meetingStatus: e.target.value })}
-                            className="h-8 w-full bg-white border border-slate-200 hover:border-slate-300 rounded-lg px-1.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-slate-800 transition-colors cursor-pointer truncate"
-                          >
-                            {lead.meetingStatus && !LMS_MEETING_STATUSES.includes(lead.meetingStatus) && (
-                              <option value={lead.meetingStatus}>{lead.meetingStatus}</option>
-                            )}
-                            {LMS_MEETING_STATUSES.map((ms) => (
-                              <option key={ms} value={ms}>{ms}</option>
-                            ))}
-                          </select>
+                          <div className="inline-flex items-center h-7 px-2 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-800 truncate max-w-full">
+                            {lead.meetingStatus || LMS_MEETING_STATUSES[0]}
+                          </div>
                           <div className="text-[10px] text-slate-500 font-medium mt-0.5 flex items-center gap-1 whitespace-nowrap overflow-hidden text-ellipsis flex-wrap">
                             {lead.meetingDate && (
                               <span title={`Meeting on ${new Date(lead.meetingDate).toLocaleDateString('en-IN')}`}>
@@ -4615,78 +4661,11 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                           </div>
                         </td>
 
-                        {/* Deal Value (with inline Edit button) */}
+                        {/* Deal Value (Read-only — updated via Edit button) */}
                         <td className="py-2.5 px-2 align-middle whitespace-nowrap">
-                          {editingDealValueLeadId === lead.id ? (
-                            <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                              <input
-                                type="number"
-                                min="0"
-                                step="any"
-                                autoFocus
-                                value={editingDealValueInput}
-                                onChange={(e) => setEditingDealValueInput(e.target.value)}
-                                onKeyDown={async (e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    try {
-                                      setSavingDealValue(true);
-                                      await handleQuickUpdateLead(lead.id, { dealValue: editingDealValueInput === '' ? '' : Number(editingDealValueInput) });
-                                      setEditingDealValueLeadId(null);
-                                    } finally {
-                                      setSavingDealValue(false);
-                                    }
-                                  } else if (e.key === 'Escape') {
-                                    setEditingDealValueLeadId(null);
-                                  }
-                                }}
-                                className="w-20 h-7 px-1.5 text-xs font-mono font-bold border border-indigo-400 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500 bg-white"
-                              />
-                              <button
-                                type="button"
-                                disabled={savingDealValue}
-                                onClick={async () => {
-                                  try {
-                                    setSavingDealValue(true);
-                                    await handleQuickUpdateLead(lead.id, { dealValue: editingDealValueInput === '' ? '' : Number(editingDealValueInput) });
-                                    setEditingDealValueLeadId(null);
-                                  } finally {
-                                    setSavingDealValue(false);
-                                  }
-                                }}
-                                className="p-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
-                                title="Save deal value"
-                              >
-                                <Check className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingDealValueLeadId(null)}
-                                className="p-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
-                                title="Cancel"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="inline-flex items-center gap-1.5 group">
-                              <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 tabular-nums">
-                                {lead.dealValue ? `₹${Number(lead.dealValue).toLocaleString('en-IN')}` : <span className="text-slate-400 font-normal italic text-xs">—</span>}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEditingDealValueLeadId(lead.id);
-                                  setEditingDealValueInput(lead.dealValue ? String(lead.dealValue) : '');
-                                }}
-                                className="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition cursor-pointer"
-                                title="Edit deal value"
-                              >
-                                <Edit2 className="w-3 h-3" />
-                              </button>
-                            </div>
-                          )}
+                          <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 tabular-nums">
+                            {lead.dealValue ? `₹${Number(lead.dealValue).toLocaleString('en-IN')}` : <span className="text-slate-400 font-normal italic text-xs">—</span>}
+                          </span>
                         </td>
 
                         {/* Pipeline Stage */}
@@ -4712,6 +4691,43 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                         {/* Action */}
                         <td className="py-2.5 px-2 text-right align-middle whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1">
+                            {/* Full Edit Lead Button */}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingLeadId(lead.id);
+                                setForm({
+                                  ...initialFormState,
+                                  parentLeadId: '',
+                                  companyName: lead.companyName || '',
+                                  directorName: lead.directorName || '',
+                                  mobileNo: lead.mobileNo || '',
+                                  emailId: lead.emailId || '',
+                                  leaderName: lead.leaderName || fetchedLeaderName || initialFormState.leaderName,
+                                  bdmName1: lead.bdmName1 || loggedInBdmName || initialFormState.bdmName1,
+                                  bdmName2: lead.bdmName2 || '',
+                                  closerStatus: lead.closerStatus || initialFormState.closerStatus,
+                                  clientStatus: normalizeClientStatus(lead.clientStatus) || 'Warm',
+                                  sourcingStatus: lead.sourcingStatus || initialFormState.sourcingStatus,
+                                  meetingStatus: lead.meetingStatus || initialFormState.meetingStatus,
+                                  meetingDate: lead.meetingDate ? new Date(lead.meetingDate).toISOString().split('T')[0] : '',
+                                  expectedDateOfCloser: lead.expectedDateOfCloser
+                                    ? new Date(lead.expectedDateOfCloser).toISOString().split('T')[0]
+                                    : '',
+                                  leadStatus: lead.leadStatus || 'OPEN',
+                                  dealValue: lead.dealValue ? String(lead.dealValue) : '',
+                                  remarks: lead.remarks || '',
+                                });
+                                setIsFormOpen(true);
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              title="Edit all lead details"
+                              className="h-7 px-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-md text-[11px] font-bold transition flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+
                             {/* Convert to Deal Button */}
                             <button
                               onClick={() => {
@@ -4763,8 +4779,8 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                               </button>
                             )}
 
-                            {/* Delete Lead */}
-                            {(isAdmin || lead.createdById === currentUser?.id) && (
+                            {/* Delete Lead (Admin only) */}
+                            {isAdmin && (
                               <button
                                 onClick={() => handleDeleteLead(lead.id)}
                                 title="Delete Lead"
@@ -4845,14 +4861,30 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                               </div>
 
                               {/* Responsive grid for the requested fields + follow-up timeline */}
-                              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 text-xs">
                                 {/* 1. Director Name */}
                                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200/70">
                                   <span className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
                                     <UserCheck className="w-3 h-3 text-slate-400" /> Director Name
                                   </span>
-                                  <div className="font-semibold text-slate-900 mt-1 truncate" title={lead.directorName || 'Not Specified'}>
+                                  <div className="font-semibold text-slate-900 mt-1 break-words" title={lead.directorName || 'Not Specified'}>
                                     {lead.directorName || <span className="text-slate-400 italic font-normal">Not Specified</span>}
+                                  </div>
+                                </div>
+
+                                {/* Full Mobile No */}
+                                <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200/70">
+                                  <span className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
+                                    <Phone className="w-3 h-3 text-slate-400" /> Mobile No
+                                  </span>
+                                  <div className="font-semibold text-slate-900 mt-1 break-all font-mono tabular-nums">
+                                    {lead.mobileNo ? (
+                                      <a href={`tel:${lead.mobileNo}`} className="text-indigo-600 hover:underline">
+                                        {lead.mobileNo}
+                                      </a>
+                                    ) : (
+                                      <span className="text-slate-400 italic font-normal font-sans">Not Specified</span>
+                                    )}
                                   </div>
                                 </div>
 
@@ -4861,7 +4893,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                                   <span className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
                                     <Mail className="w-3 h-3 text-slate-400" /> Email ID
                                   </span>
-                                  <div className="font-semibold text-slate-900 mt-1 truncate">
+                                  <div className="font-semibold text-slate-900 mt-1 break-all">
                                     {lead.emailId ? (
                                       <a href={`mailto:${lead.emailId}`} className="text-indigo-600 hover:underline">
                                         {lead.emailId}
@@ -4895,28 +4927,19 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                                   </div>
                                 </div>
 
-                                {/* 5. Meeting Date */}
+                                {/* 5. Meeting Date (Read-only — updated via Edit button) */}
                                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200/70">
                                   <span className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
                                     <Calendar className="w-3 h-3 text-indigo-500" /> Meeting Date
                                   </span>
-                                  <div className="mt-1">
-                                    <input
-                                      type="date"
-                                      min={getTodayDateStr()}
-                                      value={lead.meetingDate ? new Date(lead.meetingDate).toISOString().split('T')[0] : ''}
-                                      onChange={(e) => {
-                                        const val = e.target.value;
-                                        const currentToday = getTodayDateStr();
-                                        if (val && val < currentToday) {
-                                          toast.warning('Meeting date cannot be in the past. Please select today or an upcoming date.');
-                                          return;
-                                        }
-                                        handleQuickUpdateLead(lead.id, { meetingDate: val || null });
-                                      }}
-                                      className="bg-white border border-slate-200 rounded px-2 py-1 text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-400 cursor-pointer w-full shadow-2xs"
-                                      title="Click to set or change Meeting Date"
-                                    />
+                                  <div className="mt-1 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs font-semibold text-slate-800 font-mono">
+                                    {lead.meetingDate
+                                      ? new Date(lead.meetingDate).toLocaleDateString('en-IN', {
+                                          day: '2-digit',
+                                          month: 'short',
+                                          year: 'numeric',
+                                        })
+                                      : 'Not Set'}
                                   </div>
                                 </div>
 

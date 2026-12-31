@@ -3355,7 +3355,7 @@ router.delete(
 // -----------------------------------------------------------------------------
 router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERATIONS', 'ADMIN', 'BDM', 'RM', 'ACCOUNTS', 'LEGAL'), async (req, res) => {
   try {
-    const { assignedOpsUserId, status, govApplicationNumber, notes, completedAt, targetCompletionDate, serviceFee, dealAmount } = req.body;
+    const { assignedOpsUserId, status, govApplicationNumber, notes, completedAt, targetCompletionDate, serviceFee, dealAmount, overdueReason } = req.body;
 
     // Fetch existing service and parent deal details for validation
     const currentService = await prisma.dealService.findUnique({
@@ -3427,6 +3427,16 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
     if (notes !== undefined) {
       updateData.notes = notes;
     }
+    const cleanOverdueReason = typeof overdueReason === 'string' ? overdueReason.trim() : '';
+    if (cleanOverdueReason) {
+      const baseNotes = (updateData.notes !== undefined ? updateData.notes : currentService.notes) || '';
+      const cleanedBase = baseNotes
+        .replace(/\[OVERDUE COMPLETION REASON\]:[^\n]*/gi, '')
+        .trim();
+      updateData.notes = cleanedBase
+        ? `${cleanedBase}\n[OVERDUE COMPLETION REASON]: ${cleanOverdueReason}`
+        : `[OVERDUE COMPLETION REASON]: ${cleanOverdueReason}`;
+    }
     if (targetCompletionDate !== undefined) {
       const isOpsManager = req.user.role === 'ADMIN' || req.user.email === 'ops@corporatemart.com' || (req.user.fullName || '').toLowerCase().includes('manager');
       if (req.user.role === 'OPERATIONS' && !isOpsManager) {
@@ -3497,11 +3507,13 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
       ? ` Assigned to: ${updatedService.assignedOpsUser?.fullName || 'Unassigned'}.`
       : '';
 
+    const overdueMsg = cleanOverdueReason ? ` Overdue Completion Reason: "${cleanOverdueReason}".` : '';
+
     await recordAuditLog({
       dealId: req.params.id,
       userId: req.user.id,
       action: 'SERVICE_MILESTONE_UPDATED',
-      remarks: `Service "${updatedService.serviceName}" updated.${assignMsg}${updateData.status ? ` Status: ${updatedService.status}.` : ''}${feeMsg}`,
+      remarks: `Service "${updatedService.serviceName}" updated.${assignMsg}${updateData.status ? ` Status: ${updatedService.status}.` : ''}${feeMsg}${overdueMsg}`,
     });
 
     if (updateData.status === 'COMPLETED') {
@@ -3832,9 +3844,15 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'Deal not found.' });
     }
 
-    // Admins and BDM owners can delete
-    if (req.user.role !== 'ADMIN' && req.user.id !== deal.bdmId && req.user.role !== 'BDM') {
-      return res.status(403).json({ error: 'Permission denied. Only Admins or BDMs can delete deals.' });
+    // Only Admin can delete deals (except automatic rollback of a just-created deal whose upload failed)
+    const isFreshOwnUploadRollback =
+      req.query.rollback === 'true' &&
+      req.user.role === 'BDM' &&
+      deal.bdmId === req.user.id &&
+      Date.now() - new Date(deal.createdAt).getTime() <= 5 * 60 * 1000;
+
+    if (req.user.role !== 'ADMIN' && !isFreshOwnUploadRollback) {
+      return res.status(403).json({ error: 'Permission denied. Only Admins can delete deals.' });
     }
 
     if (req.query.rollback !== 'true') {

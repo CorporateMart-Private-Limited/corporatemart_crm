@@ -10,11 +10,13 @@ import {
   User,
   Bell,
   BellOff,
+  LifeBuoy,
 } from 'lucide-react';
 import api from '../lib/api';
 import { toast } from '../context/ToastContext';
 import MeetingNotificationDropdown from './MeetingNotificationDropdown';
 import UserProfileModal from './UserProfileModal';
+import RaiseTicketModal from './RaiseTicketModal';
 
 export default function Navbar({
   currentUser,
@@ -28,6 +30,7 @@ export default function Navbar({
   const [switching, setSwitching] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
+  const [isTicketModalOpen, setIsTicketModalOpen] = useState(false);
 
   const handleReloadPage = async () => {
     setIsReloading(true);
@@ -143,6 +146,16 @@ export default function Navbar({
           )}
 
           <button
+            type="button"
+            onClick={() => setIsTicketModalOpen(true)}
+            title="Raise a CRM / LMS Support Ticket"
+            className="px-2.5 h-9 flex items-center justify-center gap-1.5 text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 rounded-lg border border-indigo-200 text-xs font-semibold transition-all cursor-pointer"
+          >
+            <LifeBuoy className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Raise a Ticket</span>
+          </button>
+
+          <button
             onClick={handleReloadPage}
             onContextMenu={(e) => {
               e.preventDefault();
@@ -160,6 +173,12 @@ export default function Navbar({
           </button>
         </div>
       </div>
+
+      <RaiseTicketModal
+        isOpen={isTicketModalOpen}
+        onClose={() => setIsTicketModalOpen(false)}
+        currentUser={currentUser}
+      />
     </header>
   );
 }

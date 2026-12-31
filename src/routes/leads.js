@@ -2312,9 +2312,9 @@ router.post('/:id/follow-up', authenticateToken, requireRoles('BDM', 'ADMIN'), a
 });
 
 // -----------------------------------------------------------------------------
-// DELETE /api/leads/:id - Delete a Lead
+// DELETE /api/leads/:id - Delete a Lead (Admin only)
 // -----------------------------------------------------------------------------
-router.delete('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res) => {
+router.delete('/:id', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
   try {
     await ensureLeadsTable();
     const { id } = req.params;
@@ -2322,11 +2322,6 @@ router.delete('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (re
     const existing = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
     if (!existing || existing.length === 0) {
       return res.status(404).json({ error: 'Lead not found.' });
-    }
-
-    // RBAC: BDM can only delete their own leads; Admin can delete any
-    if (req.user.role === 'BDM' && existing[0].createdById !== req.user.id) {
-      return res.status(403).json({ error: 'You are only authorized to delete leads you created.' });
     }
 
     const leadSnapshot = existing[0];

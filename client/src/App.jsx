@@ -74,6 +74,7 @@ import {
   LogOut,
   User,
   Trash2,
+  LifeBuoy,
 } from 'lucide-react';
 
 export default function App() {
@@ -113,8 +114,63 @@ export default function App() {
   const [dealsPagination, setDealsPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 1 });
   const [previousCrmTab, setPreviousCrmTab] = useState('pipeline');
   const [isLeadAlertShowing, setIsLeadAlertShowing] = useState(false);
+  const [openTicketsCount, setOpenTicketsCount] = useState(0);
+  const [unseenTicketsPopup, setUnseenTicketsPopup] = useState([]);
   const currentMode = activeTab === 'lms' ? 'LMS' : 'CRM';
   const pushNotificationState = useRolePushNotifications(currentUser);
+
+  // Admin: poll /api/tickets for badge count & new-ticket popup
+  useEffect(() => {
+    if (currentUser?.role !== 'ADMIN') {
+      setOpenTicketsCount(0);
+      setUnseenTicketsPopup([]);
+      return;
+    }
+
+    const fetchAdminTickets = async () => {
+      try {
+        const res = await api.get('/tickets');
+        const list = res.data?.tickets || [];
+        const openList = list.filter((t) => t.status === 'OPEN');
+        setOpenTicketsCount(openList.length);
+
+        let seenIds = [];
+        try {
+          const raw = localStorage.getItem('cm_admin_seen_ticket_ids');
+          seenIds = raw ? JSON.parse(raw) : [];
+          if (!Array.isArray(seenIds)) seenIds = [];
+        } catch {
+          seenIds = [];
+        }
+        const unseen = openList.filter((t) => !seenIds.includes(t.id));
+        setUnseenTicketsPopup(unseen);
+      } catch {
+        // silent
+      }
+    };
+
+    fetchAdminTickets();
+    const timer = setInterval(fetchAdminTickets, 30000);
+    window.addEventListener('app_refresh_all', fetchAdminTickets);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('app_refresh_all', fetchAdminTickets);
+    };
+  }, [currentUser?.id, currentUser?.role]);
+
+  const handleDismissTicketsPopup = () => {
+    try {
+      const raw = localStorage.getItem('cm_admin_seen_ticket_ids');
+      const existing = raw ? JSON.parse(raw) : [];
+      const merged = Array.from(
+        new Set([...(Array.isArray(existing) ? existing : []), ...unseenTicketsPopup.map((t) => t.id)])
+      );
+      localStorage.setItem('cm_admin_seen_ticket_ids', JSON.stringify(merged));
+    } catch {
+      // ignore
+    }
+    setUnseenTicketsPopup([]);
+  };
 
   // 350ms Debounce search input to prevent query hammering
   useEffect(() => {
@@ -405,6 +461,7 @@ export default function App() {
         { id: 'ops_manager', label: 'Operations Manager', icon: ClipboardList },
         { id: 'rm', label: 'RM & Renewals', icon: Send, badge: stats?.counts?.pendingRmHandover },
         { id: 'clients', label: 'Client Directory', icon: Building2 },
+        { id: 'tickets', label: 'Tickets', icon: LifeBuoy, badge: openTicketsCount > 0 ? openTicketsCount : undefined },
         { id: 'deleted', label: 'Deleted Records', icon: Trash2 },
       ];
     }
@@ -581,6 +638,61 @@ export default function App() {
           onNavigateToLms={handleNavigateToLms}
           durationMs={4000}
         />
+      )}
+
+      {/* ADMIN NEW SUPPORT TICKET POPUP */}
+      {currentUser?.role === 'ADMIN' && unseenTicketsPopup.length > 0 && (
+        <div className="fixed bottom-5 right-5 z-50 w-96 max-w-[calc(100vw-2rem)] bg-white border border-indigo-300 rounded-2xl shadow-2xl overflow-hidden">
+          <div className="px-4 py-2.5 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-bold text-indigo-900">
+              <LifeBuoy className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>New Support Ticket ({unseenTicketsPopup.length})</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissTicketsPopup}
+              className="text-indigo-500 hover:text-indigo-800 text-xs font-bold px-1 cursor-pointer"
+              title="Dismiss"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 p-3 space-y-2 text-xs">
+            {unseenTicketsPopup.slice(0, 4).map((t) => (
+              <div key={t.id} className="pt-2 first:pt-0 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-slate-900">{t.ticketCode}</span>
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    {t.module}
+                  </span>
+                </div>
+                <div className="font-bold text-slate-900 truncate">{t.subject}</div>
+                <div className="text-[11px] text-slate-500">
+                  From: <strong className="text-slate-700">{t.userName}</strong> ({t.userRole})
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleDismissTicketsPopup}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+            >
+              Dismiss
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('tickets');
+                handleDismissTicketsPopup();
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+            >
+              Open Tickets
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Left Sidebar + Right Main Workspace Shell (800px–1300px+ Desktop Responsive) */}

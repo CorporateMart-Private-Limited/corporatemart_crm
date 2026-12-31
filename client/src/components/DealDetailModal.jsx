@@ -533,8 +533,8 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
               </button>
             )}
 
-            {/* Delete Deal Button */}
-            {(currentUser?.role === 'ADMIN' || currentUser?.role === 'BDM' || currentUser?.id === deal.bdmId) && (
+            {/* Delete Deal Button (Admin only) */}
+            {currentUser?.role === 'ADMIN' && (
               <button
                 type="button"
                 onClick={() => setDeleteConfirmOpen(true)}

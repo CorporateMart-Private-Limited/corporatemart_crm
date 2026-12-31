@@ -3,6 +3,7 @@ const router = express.Router();
 const prisma = require('../lib/prisma');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
 const { listDeletedRecords } = require('../lib/deletedRecords');
+const { calculateBdmIncentives } = require('../lib/incentiveCalculator');
 
 // Lightweight TTL cache for dashboard stats & overviews (15 second debounce)
 const statsCache = new Map();
@@ -422,6 +423,34 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
       }),
     ]);
 
+    const branchRows = await prisma.$queryRawUnsafe(
+      `SELECT "id", COALESCE("branch", 'Ahmedabad') AS "branch", "salary" FROM "users"`
+    ).catch(() => []);
+    const branchById = new Map((branchRows || []).map((r) => [r.id, r.branch]));
+    const salaryById = new Map(
+      (branchRows || []).map((r) => [r.id, r.salary !== null && r.salary !== undefined ? Number(r.salary) : null])
+    );
+
+    // Calendar weeks in current IST month for weekly & monthly incentive calculation
+    const istNowMs = Date.now() + 5.5 * 60 * 60 * 1000;
+    const curMonthIst = new Date(istNowMs).toISOString().slice(0, 7);
+    const [curY, curM] = curMonthIst.split('-').map(Number);
+    const curFirstDow = new Date(Date.UTC(curY, curM - 1, 1)).getUTCDay();
+    const curDaysInMonth = new Date(Date.UTC(curY, curM, 0)).getUTCDate();
+    const adminWeekCount = Math.ceil((curFirstDow + curDaysInMonth) / 7);
+    const toIstDateAdmin = (dVal) => {
+      if (!dVal) return '';
+      const dt = new Date(dVal);
+      if (Number.isNaN(dt.getTime())) return '';
+      return new Date(dt.getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    };
+    const getWeekIdxAdmin = (dVal) => {
+      const ds = toIstDateAdmin(dVal);
+      if (!ds || ds.slice(0, 7) !== curMonthIst) return -1;
+      const dayNum = Number(ds.slice(8, 10));
+      return Math.min(adminWeekCount - 1, Math.floor((curFirstDow + dayNum - 1) / 7));
+    };
+
     // 1. Format BDM Performance (deals divided equally among lead BDM and co-BDMs)
     const bdmPerformance = bdms.map((b) => {
       const primaryDeals = b.dealsCreated || [];
@@ -450,6 +479,11 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
       let totalRevenue = 0;
       let totalCollected = 0;
       let totalPending = 0;
+      let monthCollectedForIncentive = 0;
+      const weeklyCollectedForIncentive = Array.from({ length: adminWeekCount }, (_, i) => ({
+        label: `Week ${i + 1}`,
+        achievement: 0,
+      }));
       let closedDealsCount = 0;
       let activeDealsCount = 0;
 
@@ -485,7 +519,15 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
               baseVerifiedCollected += exGst;
               const participants = getTrancheParticipants(p, d);
               if (participants.includes(b.id)) {
-                myCollected += exGst / (participants.length || 1);
+                const share = exGst / (participants.length || 1);
+                myCollected += share;
+                const pDate = p.paymentDate || p.verifiedAt || d.createdAt;
+                const pMonth = toIstDateAdmin(pDate).slice(0, 7);
+                if (pMonth === curMonthIst) {
+                  monthCollectedForIncentive += share;
+                  const wIdx = getWeekIdxAdmin(pDate);
+                  if (wIdx >= 0) weeklyCollectedForIncentive[wIdx].achievement += share;
+                }
               }
             });
         } else if (d.isAccountsVerified || !['STAGE_01_PAYMENT_RECEIVED', 'STAGE_02_DOCUMENTS_COLLECTED', 'STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'].includes(d.stage)) {
@@ -510,6 +552,15 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
 
       const target = Number(b.salesTarget || 500000);
       const achievementPercent = target > 0 ? Math.round((totalCollected / target) * 100) : 0;
+      const bdmBranch = branchById.get(b.id) || 'Ahmedabad';
+      const bdmSalary = salaryById.get(b.id);
+      const incentives = calculateBdmIncentives({
+        branch: bdmBranch,
+        salary: bdmSalary,
+        salesTarget: target,
+        weeklyAchievements: weeklyCollectedForIncentive,
+        monthlyAchievement: monthCollectedForIncentive,
+      });
 
       return {
         id: b.id,
@@ -517,8 +568,11 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         email: b.email,
         workEmail: b.workEmail,
         phone: b.phone,
+        branch: bdmBranch,
+        salary: bdmSalary,
         leaderName: b.leaderName,
         salesTarget: target,
+        incentives,
         dealsCount: allMyDeals.length,
         totalRevenue: Math.round(totalRevenue),
         totalCollected: Math.round(totalCollected),
@@ -540,6 +594,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         email: acc.email,
         workEmail: acc.workEmail,
         phone: acc.phone,
+        branch: branchById.get(acc.id) || 'Ahmedabad',
         assignedDealsCount: acc.assignedAccountsDeals.length,
         dealsVerifiedCount: acc.dealsAccounts.length,
         paymentsVerifiedCount: acc.paymentsVerified.length,
@@ -554,6 +609,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
       email: leg.email,
       workEmail: leg.workEmail,
       phone: leg.phone,
+      branch: branchById.get(leg.id) || 'Ahmedabad',
       assignedDealsCount: leg.assignedLegalDeals.length,
       dealsVerifiedCount: leg.dealsLegal.length,
     }));
@@ -595,6 +651,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         email: op.email,
         workEmail: op.workEmail,
         phone: op.phone,
+        branch: branchById.get(op.id) || 'Ahmedabad',
         totalServices: totalAssigned,
         completedServices: completed,
         inProgressServices: inProgress,
@@ -614,6 +671,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         email: rm.email,
         workEmail: rm.workEmail,
         phone: rm.phone,
+        branch: branchById.get(rm.id) || 'Ahmedabad',
         renewalsCount: renewals.length,
       };
     });
@@ -1259,9 +1317,22 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         };
       }
 
+      const userBranchRow = await prisma.$queryRawUnsafe(
+        `SELECT COALESCE("branch", 'Ahmedabad') AS "branch", "salary" FROM "users" WHERE "id" = $1`,
+        userId
+      ).catch(() => []);
+      const bdmIncentives = calculateBdmIncentives({
+        branch: userBranchRow?.[0]?.branch || 'Ahmedabad',
+        salary: userBranchRow?.[0]?.salary !== null && userBranchRow?.[0]?.salary !== undefined ? Number(userBranchRow[0].salary) : null,
+        salesTarget: target,
+        weeklyAchievements: weeklyTrend.map((w) => ({ label: w.label, achievement: w.achievement })),
+        monthlyAchievement: monthAchievement,
+      });
+
       return res.json({
         role,
         isLeader,
+        incentives: bdmIncentives,
         teamSummary,
         teamPerformance,
         weeklyTrend: weeklyTrend.map((w) => ({
@@ -1612,35 +1683,21 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
     }
 
     if (role === 'RM') {
-      const [
-        rmDeals,
-        accountsVerifiedCount,
-        accountsStaffCount,
-        accountsPendingDeals,
-        legalForwardedDeals,
-        legalPendingDeals,
-      ] = await Promise.all([
+      const [rmDeals, legalForwardedDeals, legalPendingDeals] = await Promise.all([
         prisma.deal.findMany({
           where: { stage: { in: ['STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER', 'CLOSED'] } },
-          select: { id: true, stage: true, totalAmount: true, serviceCompletedAt: true, updatedAt: true },
-        }),
-        prisma.deal.count({ where: { isAccountsVerified: true } }),
-        prisma.user.count({ where: { role: 'ACCOUNTS' } }),
-        prisma.deal.findMany({
-          where: { stage: 'STAGE_04_ACCOUNTS_VERIFICATION' },
           select: {
             id: true,
             dealCode: true,
+            stage: true,
             totalAmount: true,
-            receivingAccount: true,
+            serviceCompletedAt: true,
+            updatedAt: true,
             client: { select: { companyName: true } },
             bdm: { select: { fullName: true } },
-            payments: {
-              where: { trancheNumber: 0 },
-              select: { id: true, amount: true, trancheNumber: true },
-            },
+            services: { select: { serviceName: true, status: true } },
           },
-          orderBy: { createdAt: 'desc' },
+          orderBy: { updatedAt: 'desc' },
         }),
         prisma.deal.findMany({
           where: { isLegalVerified: true },
@@ -1685,12 +1742,8 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           todayClosedCount: closedDeals.filter((d) => toIstDate(d.serviceCompletedAt || d.updatedAt) === todayIst).length,
           monthClosedCount: closedDeals.filter((d) => toIstMonth(d.serviceCompletedAt || d.updatedAt) === monthIst).length,
         },
-        accountsDesk: {
-          pendingCount: accountsPendingDeals.length,
-          verifiedDealsCount: accountsVerifiedCount,
-          staffCount: accountsStaffCount,
-          pendingDeals: accountsPendingDeals,
-        },
+        pendingDeals: pendingHandover.slice(0, 25),
+        completedDeals: closedDeals.slice(0, 25),
         legalScrutiny: {
           pendingCount: legalPendingDeals.length,
           forwardedCount: legalForwardedDeals.length,
