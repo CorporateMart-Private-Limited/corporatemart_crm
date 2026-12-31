@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CreditCard,
   Upload,
@@ -9,6 +9,7 @@ import {
   IndianRupee,
   Clock,
   Building,
+  Users,
 } from 'lucide-react';
 import api from '../lib/api';
 import { uploadFileDirect } from '../lib/upload';
@@ -36,8 +37,47 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
   const currentPending = Math.max(0, rawPending - pendingBalanceTranchesSum);
   const currentReceived = rawReceived + pendingBalanceTranchesSum;
 
-  const [accountName, setAccountName] = useState(deal.receivingAccount || RECEIVING_ACCOUNTS[0]);
+  const defaultCoBdmId =
+    Array.isArray(deal.coBdms) && deal.coBdms.length > 0
+      ? (typeof deal.coBdms[0] === 'string' ? deal.coBdms[0] : deal.coBdms[0]?.id || '')
+      : '';
+
+  const resolveInitialAccount = (raw) => {
+    const clean = String(raw || '').trim().toLowerCase();
+    const matched = RECEIVING_ACCOUNTS.find((acc) => acc.trim().toLowerCase() === clean);
+    return matched || RECEIVING_ACCOUNTS[0];
+  };
+
+  const [accountName, setAccountName] = useState(() => resolveInitialAccount(deal.receivingAccount));
+  const [waiveRemainingGst, setWaiveRemainingGst] = useState(false);
+  const [coBdmId, setCoBdmId] = useState(defaultCoBdmId);
+  const [bdmUsers, setBdmUsers] = useState(() =>
+    Array.isArray(deal.coBdms)
+      ? deal.coBdms.filter((c) => c && typeof c === 'object' && c.id)
+      : []
+  );
   const [amount, setAmount] = useState(currentPending.toString());
+
+  useEffect(() => {
+    let active = true;
+    api
+      .get('/users?role=BDM')
+      .then((res) => {
+        if (!active) return;
+        const primaryId = deal.bdm?.id || deal.bdmId;
+        const filtered = (res.data?.users || []).filter(
+          (u) =>
+            u.id !== primaryId &&
+            (u.fullName || '').trim().toLowerCase() !== 'management' &&
+            !(u.email || '').trim().toLowerCase().startsWith('management@')
+        );
+        setBdmUsers(filtered);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [deal.id, deal.bdm?.id, deal.bdmId]);
   const [paymentMode, setPaymentMode] = useState('UPI');
   const [cashCollectorName, setCashCollectorName] = useState('');
   const [transactionReference, setTransactionReference] = useState('');
@@ -46,15 +86,33 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
   const [file, setFile] = useState(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
+  const submittingRef = useRef(false);
+
+  const isNonGstAcc = (acc) =>
+    ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(acc || '').trim().toLowerCase());
+  const isDealGstAccount = !isNonGstAcc(deal.receivingAccount);
+  const isSelectedNonGst = isNonGstAcc(accountName);
+  const canWaiveGst = isDealGstAccount && isSelectedNonGst && currentPending > 0;
+  const effectiveWaiveGst = canWaiveGst && waiveRemainingGst;
+  const exGstPending = Math.round(currentPending / 1.18);
 
   const enteredVal = parseFloat(amount) || 0;
   const totalReceivedAfter = currentReceived + enteredVal;
-  const pendingAmountAfter = Math.max(0, currentPending - enteredVal);
+  const waivedGstAmount = effectiveWaiveGst ? Math.max(0, currentPending - enteredVal) : 0;
+  const pendingAmountAfter = effectiveWaiveGst ? 0 : Math.max(0, currentPending - enteredVal);
   const isCash = paymentMode === 'CASH';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current || loading) return;
     setErrorMsg(null);
+
+    if (currentPending <= 0) {
+      const msg = 'Full pending balance has already been submitted and is awaiting Accounts verification.';
+      setErrorMsg(msg);
+      toast.warning(msg);
+      return;
+    }
 
     const val = parseFloat(amount);
     if (isNaN(val) || val <= 0) {
@@ -88,6 +146,7 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
     }
 
     try {
+      submittingRef.current = true;
       setLoading(true);
 
       let uploadedMeta = {};
@@ -110,6 +169,8 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
         ...(isCash ? { cashCollectorName: cashCollectorName.trim() } : {}),
         paymentDate,
         notes: notes.trim(),
+        waiveRemainingGst: effectiveWaiveGst,
+        coBdmId: coBdmId || null,
         ...uploadedMeta,
       });
 
@@ -122,6 +183,7 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
       setErrorMsg(msg);
       toast.error(msg);
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
@@ -164,7 +226,14 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
               </p>
               <select
                 value={accountName}
-                onChange={(e) => setAccountName(e.target.value)}
+                onChange={(e) => {
+                  const nextAcc = e.target.value;
+                  setAccountName(nextAcc);
+                  if (!isNonGstAcc(nextAcc)) {
+                    setWaiveRemainingGst(false);
+                    setAmount(currentPending.toString());
+                  }
+                }}
                 className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-800"
               >
                 {RECEIVING_ACCOUNTS.map((acc) => (
@@ -173,6 +242,54 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
                   </option>
                 ))}
               </select>
+
+              {canWaiveGst && (
+                <label className="mt-2.5 flex items-start gap-2.5 p-2.5 bg-amber-50 border border-amber-200 rounded-lg cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={waiveRemainingGst}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setWaiveRemainingGst(checked);
+                      setAmount((checked ? exGstPending : currentPending).toString());
+                    }}
+                    className="mt-0.5 rounded border-amber-400 text-slate-900 focus:ring-slate-900"
+                  />
+                  <div className="text-[11px] leading-snug">
+                    <span className="font-bold text-amber-950 block">
+                      Non-GST Balance Settlement (Waive Remaining GST)
+                    </span>
+                    <span className="text-amber-800">
+                      Settle the ex-GST balance (₹{exGstPending.toLocaleString('en-IN')}) in {accountName} and waive the remaining ₹{Math.max(0, currentPending - exGstPending).toLocaleString('en-IN')} GST so pending balance becomes ₹0.
+                    </span>
+                  </div>
+                </label>
+              )}
+            </div>
+
+            {/* Co-BDM Sharing for this Balance Tranche */}
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+              <label className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-slate-600" />
+                Co-BDM for This Tranche (Optional)
+              </label>
+              <select
+                value={coBdmId}
+                onChange={(e) => setCoBdmId(e.target.value)}
+                className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-800"
+              >
+                <option value="">-- None (100% to Primary BDM) --</option>
+                {bdmUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.fullName}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500">
+                {coBdmId
+                  ? "50/50 split: This tranche's ex-GST achievement (after account GST deduction) will be shared equally between Primary BDM and the selected Co-BDM."
+                  : "100% Primary BDM: Full ex-GST achievement of this tranche (after account GST deduction) will count toward the Primary BDM."}
+              </p>
             </div>
 
             {/* 2. Pending Amount Metrics Box:
@@ -188,9 +305,9 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
                   ₹{enteredVal.toLocaleString('en-IN')}
                 </span>
                 <div className="mt-1.5 pt-1.5 border-t border-emerald-100 flex items-center justify-between text-[11px] text-emerald-700">
-                  <span>GST (18%):</span>
+                  <span>{isSelectedNonGst ? 'GST (Non-GST):' : 'GST (18%):'}</span>
                   <span className="font-semibold font-mono">
-                    ₹{calculateGst(enteredVal).toLocaleString('en-IN')}
+                    ₹{(isSelectedNonGst ? 0 : calculateGst(enteredVal)).toLocaleString('en-IN')}
                   </span>
                 </div>
               </div>
@@ -220,9 +337,9 @@ export default function CollectBalanceModal({ deal, isOpen, onClose, onSuccess }
                   ₹{pendingAmountAfter.toLocaleString('en-IN')}
                 </span>
                 <div className="mt-1.5 pt-1.5 border-t border-amber-100 flex items-center justify-between text-[11px] text-amber-700">
-                  <span>GST (18%):</span>
+                  <span>{effectiveWaiveGst ? 'GST Waived:' : 'GST (18%):'}</span>
                   <span className="font-semibold font-mono">
-                    ₹{calculateGst(pendingAmountAfter).toLocaleString('en-IN')}
+                    ₹{(effectiveWaiveGst ? waivedGstAmount : calculateGst(pendingAmountAfter)).toLocaleString('en-IN')}
                   </span>
                 </div>
               </div>

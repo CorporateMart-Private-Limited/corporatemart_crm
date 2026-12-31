@@ -2,10 +2,13 @@ const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const prisma = require('../lib/prisma');
-const { uploadFile, deleteFile } = require('../lib/storage');
+const { uploadFile, deleteFile, downloadFile } = require('../lib/storage');
+const { parseCoiPdf } = require('../lib/coiParser');
+const { archiveDeletedRecord } = require('../lib/deletedRecords');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
 const { notifyCustomerStageChange, buildStageEmailHtml } = require('../lib/emailService');
 const { sendEmail } = require('../lib/mailer');
+const { generateAndSendInvoiceForPayment, previewInvoiceForPayment } = require('../lib/invoiceGenerator');
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -84,6 +87,7 @@ async function resolveOpsUserId(input) {
     'mock-rahul': { email: 'rahul@internal.corporatemart.com', name: 'Rahul', phone: null, passwordHash: 'DISABLED_NO_LOGIN', isActive: false },
     'mock-nirav': { email: 'nirav@internal.corporatemart.com', name: 'Nirav', phone: null, passwordHash: 'DISABLED_NO_LOGIN', isActive: false },
     'mock-sourav': { email: 'sourav@internal.corporatemart.com', name: 'Sourav', phone: null, passwordHash: 'DISABLED_NO_LOGIN', isActive: false },
+    'mock-shivram': { email: 'shivram@internal.corporatemart.com', name: 'Shivram', phone: null, passwordHash: 'DISABLED_NO_LOGIN', isActive: false },
   };
 
   if (mockMap[input]) {
@@ -135,69 +139,7 @@ async function resolveOpsUserId(input) {
   return null;
 }
 
-function generateClientPortalPassword() {
-  const crypto = require('crypto');
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-  let suffix = '';
-  const bytes = crypto.randomBytes(6);
-  for (let i = 0; i < 6; i++) {
-    suffix += chars[bytes[i] % chars.length];
-  }
-  return `CM@${suffix}`;
-}
-
-async function provisionClientPortalAccount({ name, companyName, email, phone }) {
-  try {
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) return null;
-
-    const portalBaseUrl = (process.env.CLIENT_PORTAL_URL || 'https://www.corporate-mart.com').replace(/\/+$/, '');
-    const apiKey = process.env.CLIENT_PORTAL_API_KEY || '';
-    if (!apiKey) return null;
-
-    const password = generateClientPortalPassword();
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
-    try {
-      const resp = await fetch(`${portalBaseUrl}/api/portal/crm/provision-client`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-crm-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          name: name || companyName || 'Client',
-          companyName: companyName || name || 'Corporate Client',
-          email: cleanEmail,
-          phone: phone || '',
-          password,
-        }),
-        signal: controller.signal,
-      });
-      if (!resp.ok) {
-        console.warn('[ClientPortal Provision] Non-OK response:', resp.status);
-        return null;
-      }
-      const data = await resp.json();
-      if (data && data.success) {
-        return {
-          url: `${portalBaseUrl}/client`,
-          email: data.email || cleanEmail,
-          password: data.created ? (data.password || password) : null,
-          isExistingAccount: !data.created,
-        };
-      }
-      return null;
-    } finally {
-      clearTimeout(timeout);
-    }
-  } catch (err) {
-    console.warn('[ClientPortal Provision] Skipped:', err.message);
-    return null;
-  }
-}
-
-async function recordAuditLog({ dealId, userId, action, fromStage, toStage, remarks, skipNotification = false, portalCredentials = null }) {
+async function recordAuditLog({ dealId, userId, action, fromStage, toStage, remarks, skipNotification = false }) {
   try {
     await prisma.auditLog.create({
       data: {
@@ -228,7 +170,6 @@ async function recordAuditLog({ dealId, userId, action, fromStage, toStage, rema
         dealId,
         event: action,
         notes: remarks,
-        portalCredentials,
       }).catch((e) => console.error('[EmailService] Stage notification error:', e));
     }
   } catch (err) {
@@ -239,6 +180,16 @@ async function recordAuditLog({ dealId, userId, action, fromStage, toStage, rema
 // -----------------------------------------------------------------------------
 // Helpers: Deliverable check & automatic stage sync on service completion
 // -----------------------------------------------------------------------------
+function isDscOnlyService(serviceName) {
+  const normalized = String(serviceName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return (
+    normalized === 'dsc' ||
+    normalized === 'dsc registration' ||
+    normalized === 'digital signature certificate' ||
+    normalized === 'digital signature certificate (dsc)'
+  );
+}
+
 function hasDeliverableDocument(documents = []) {
   return (documents || []).some(
     (d) =>
@@ -254,7 +205,8 @@ async function syncCompletedDealStage(deal, userId = null) {
   if (!deal.services || deal.services.length === 0) return deal;
 
   const allServicesCompleted = deal.services.every((s) => s.status === 'COMPLETED');
-  if (!allServicesCompleted || !hasDeliverableDocument(deal.documents)) return deal;
+  const allDscOnly = deal.services.every((s) => isDscOnlyService(s.serviceName));
+  if (!allServicesCompleted || (!allDscOnly && !hasDeliverableDocument(deal.documents))) return deal;
 
   const hasPendingBalance = parseFloat(deal.pendingAmount || 0) > 0;
   const targetStage = hasPendingBalance ? 'STAGE_07_SERVICE_COMPLETED' : 'STAGE_08_FINAL_DOCS_DELIVERED';
@@ -414,9 +366,308 @@ const isDualOpsBdmUser = (user) => {
   return email === 'm.mahalakshmi@corporatemart.com' || name === 'm mahalakshmi';
 };
 
+/**
+ * Lightweight polling endpoint for role push notifications (returns minimal alert items only).
+ */
+const queueAlertsCache = new Map();
+const QUEUE_ALERTS_CACHE_TTL_MS = 15000;
+const dealsCache = new Map();
+const DEALS_CACHE_TTL_MS = 15000;
+
+router.use((req, res, next) => {
+  if (req.method !== 'GET') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        dealsCache.clear();
+        queueAlertsCache.clear();
+      }
+    });
+  }
+  next();
+});
+
+router.get('/queue-alerts', authenticateToken, async (req, res) => {
+  try {
+    const role = req.user.role;
+    const cacheKey = `${req.user.id}:${role}`;
+    const cached = queueAlertsCache.get(cacheKey);
+    if (!req.query.refresh && cached && Date.now() - cached.timestamp < QUEUE_ALERTS_CACHE_TTL_MS) {
+      return res.json(cached.data);
+    }
+    const items = [];
+
+    if (role === 'ACCOUNTS') {
+      const [accDeals, opsDeals] = await Promise.all([
+        prisma.deal.findMany({
+          where: {
+            OR: [
+              { stage: 'STAGE_04_ACCOUNTS_VERIFICATION' },
+              { payments: { some: { status: 'PENDING_VERIFICATION', trancheNumber: { gt: 1 } } } },
+            ],
+          },
+          select: {
+            id: true,
+            dealCode: true,
+            stage: true,
+            amountReceived: true,
+            client: { select: { companyName: true } },
+            payments: {
+              where: { status: 'PENDING_VERIFICATION', trancheNumber: { gt: 1 } },
+              select: { id: true, trancheNumber: true, amount: true },
+            },
+          },
+        }),
+        prisma.deal.findMany({
+          where: {
+            stage: { in: ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED'] },
+            services: { some: { assignedOpsUserId: req.user.id, status: { not: 'COMPLETED' } } },
+          },
+          select: {
+            id: true,
+            dealCode: true,
+            client: { select: { companyName: true } },
+            services: {
+              where: { assignedOpsUserId: req.user.id, status: { not: 'COMPLETED' } },
+              select: { id: true, serviceName: true },
+            },
+          },
+        }),
+      ]);
+
+      accDeals.forEach((d) => {
+        if (d.stage === 'STAGE_04_ACCOUNTS_VERIFICATION') {
+          items.push({
+            key: `acc-deal:${d.id}`,
+            title: 'New Deal for Accounts Verification',
+            body: `${d.dealCode} — ${d.client?.companyName || 'Client'} (₹${Number(d.amountReceived || 0).toLocaleString('en-IN')})`,
+          });
+        }
+        (d.payments || []).forEach((p) => {
+          items.push({
+            key: `acc-pay:${p.id}`,
+            title: 'Balance Payment Awaiting Verification',
+            body: `${d.dealCode} — Tranche #${p.trancheNumber} (₹${Number(p.amount || 0).toLocaleString('en-IN')})`,
+          });
+        });
+      });
+
+      opsDeals.forEach((d) => {
+        (d.services || []).forEach((s) => {
+          items.push({
+            key: `ops-svc:${s.id}`,
+            title: 'New Service Assigned to You',
+            body: `${d.dealCode} — ${s.serviceName} (${d.client?.companyName || 'Client'})`,
+          });
+        });
+      });
+    } else if (role === 'LEGAL') {
+      const legalDeals = await prisma.deal.findMany({
+        where: { stage: 'STAGE_05_LEGAL_VERIFICATION' },
+        select: {
+          id: true,
+          dealCode: true,
+          client: { select: { companyName: true } },
+        },
+      });
+      legalDeals.forEach((d) => {
+        items.push({
+          key: `legal-deal:${d.id}`,
+          title: 'New Deal for Legal Scrutiny',
+          body: `${d.dealCode} — ${d.client?.companyName || 'Client'}`,
+        });
+      });
+    } else if (role === 'OPERATIONS') {
+      const isManager =
+        (req.user.email || '').toLowerCase().trim() === 'ops@corporatemart.com' ||
+        (req.user.fullName || '').toLowerCase().trim() === 'operation manager';
+
+      const opsDeals = await prisma.deal.findMany({
+        where: isManager
+          ? { stage: 'STAGE_06_OPERATIONS_PROCESSING' }
+          : {
+              stage: { in: ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED', 'STAGE_08_FINAL_DOCS_DELIVERED'] },
+              services: { some: { assignedOpsUserId: req.user.id, status: { not: 'COMPLETED' } } },
+            },
+        select: {
+          id: true,
+          dealCode: true,
+          stage: true,
+          client: { select: { companyName: true } },
+          services: {
+            select: { id: true, serviceName: true, assignedOpsUserId: true, status: true },
+          },
+        },
+      });
+
+      opsDeals.forEach((d) => {
+        if (isManager && d.stage === 'STAGE_06_OPERATIONS_PROCESSING') {
+          const hasUnassigned = (d.services || []).some((s) => !s.assignedOpsUserId && s.status !== 'COMPLETED');
+          if (hasUnassigned) {
+            items.push({
+              key: `ops-deal:${d.id}`,
+              title: 'New Deal in Operations Allocation',
+              body: `${d.dealCode} — ${d.client?.companyName || 'Client'}`,
+            });
+          }
+        }
+        (d.services || []).forEach((s) => {
+          if (s.assignedOpsUserId === req.user.id && s.status !== 'COMPLETED') {
+            items.push({
+              key: `ops-svc:${s.id}`,
+              title: 'New Service Assigned to You',
+              body: `${d.dealCode} — ${s.serviceName} (${d.client?.companyName || 'Client'})`,
+            });
+          }
+        });
+      });
+    }
+
+    const payload = { items };
+    queueAlertsCache.set(cacheKey, { timestamp: Date.now(), data: payload });
+    return res.json(payload);
+  } catch (error) {
+    console.error('Queue alerts error:', error);
+    return res.status(500).json({ error: 'Failed to load queue alerts.' });
+  }
+});
+
+/**
+ * GET /api/deals/clients/search?q=...
+ * Search existing clients by company name, contact name, email, phone, or PAN
+ * and return their profile + directors + reusable KYC documents.
+ */
+router.get('/clients/search', authenticateToken, async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    if (q.length < 2) {
+      return res.json({ clients: [] });
+    }
+
+    const clients = await prisma.client.findMany({
+      where: {
+        OR: [
+          { companyName: { contains: q, mode: 'insensitive' } },
+          { clientName: { contains: q, mode: 'insensitive' } },
+          { email: { contains: q, mode: 'insensitive' } },
+          { phone: { contains: q, mode: 'insensitive' } },
+          { panNumber: { contains: q, mode: 'insensitive' } },
+          { gstin: { contains: q, mode: 'insensitive' } },
+        ],
+      },
+      include: {
+        directors: true,
+        deals: {
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            dealCode: true,
+            stage: true,
+            isLegalVerified: true,
+            createdAt: true,
+            documents: {
+              where: {
+                documentType: {
+                  notIn: ['PAYMENT_PROOF', 'LEGAL_AGREEMENT', 'FINAL_DELIVERABLE_CERTIFICATE'],
+                },
+              },
+              select: {
+                id: true,
+                title: true,
+                documentType: true,
+                fileName: true,
+                fileUrl: true,
+                fileSize: true,
+                mimeType: true,
+                isVerified: true,
+                createdAt: true,
+              },
+              orderBy: { createdAt: 'desc' },
+            },
+          },
+        },
+      },
+      orderBy: { updatedAt: 'desc' },
+      take: 25,
+    });
+
+    const seenKeys = new Set();
+    const results = [];
+
+    for (const c of clients) {
+      const dedupeKey = (c.email || '').trim().toLowerCase() || (c.panNumber || '').trim().toUpperCase() || c.id;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+
+      const seenDocUrls = new Set();
+      const kycDocuments = [];
+      let hasVerifiedKyc = false;
+
+      for (const d of c.deals || []) {
+        if (d.isLegalVerified) hasVerifiedKyc = true;
+        for (const doc of d.documents || []) {
+          if (doc.isVerified) hasVerifiedKyc = true;
+          const docKey = doc.fileUrl || `${doc.documentType}:${doc.title}`;
+          if (seenDocUrls.has(docKey)) continue;
+          seenDocUrls.add(docKey);
+          kycDocuments.push({
+            id: doc.id,
+            title: doc.title,
+            documentType: doc.documentType,
+            fileName: doc.fileName,
+            fileSize: doc.fileSize,
+            isVerified: Boolean(doc.isVerified || d.isLegalVerified),
+            sourceDealCode: d.dealCode,
+            createdAt: doc.createdAt,
+          });
+        }
+      }
+
+      results.push({
+        id: c.id,
+        companyName: c.companyName,
+        clientName: c.clientName,
+        email: c.email,
+        phone: c.phone,
+        gstStatus: c.gstStatus,
+        gstin: c.gstin,
+        panNumber: c.panNumber,
+        billingAddress: c.billingAddress,
+        city: c.city,
+        state: c.state,
+        pincode: c.pincode,
+        consultantName: c.consultantName,
+        industry: c.industry,
+        sector: c.sector,
+        directors: (c.directors || []).map((dir) => ({
+          name: dir.name || '',
+          din: dir.din || '',
+          pan: dir.pan || '',
+          email: dir.email || '',
+          phone: dir.phone || '',
+        })),
+        previousDealsCount: (c.deals || []).length,
+        hasVerifiedKyc,
+        kycDocuments,
+      });
+
+      if (results.length >= 12) break;
+    }
+
+    return res.json({ clients: results });
+  } catch (error) {
+    console.error('[Deals] Client search error:', error);
+    return res.status(500).json({ error: 'Failed to search existing clients.' });
+  }
+});
+
 router.get('/', authenticateToken, async (req, res) => {
   try {
-    const { stage, roleFilter, search } = req.query;
+    const { stage, roleFilter, search, queueTab, createdDate, minAgeDays } = req.query;
+    const cacheKey = `${req.user.id}:${req.user.role}:${req.originalUrl}`;
+    const cached = dealsCache.get(cacheKey);
+    if (!req.query.refresh && cached && Date.now() - cached.timestamp < DEALS_CACHE_TTL_MS) {
+      return res.json(cached.data);
+    }
     const conditions = [];
 
     if (stage) {
@@ -429,35 +680,121 @@ router.get('/', authenticateToken, async (req, res) => {
         OR: [
           { bdmId: req.user.id },
           { coBdms: { some: { id: req.user.id } } },
+          { payments: { some: { coBdmId: req.user.id } } },
         ],
       });
     } else if (roleFilter === 'ACCOUNTS') {
-      conditions.push({
-        OR: [
-          { stage: { in: ['STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'] } },
-          { payments: { some: { status: 'PENDING_VERIFICATION' } } },
-          { isAccountsVerified: true },
-          {
-            stage: {
-              in: [
-                'STAGE_05_LEGAL_VERIFICATION',
-                'STAGE_05_LEGAL_REJECTED',
-                'STAGE_06_OPERATIONS_PROCESSING',
-                'STAGE_07_SERVICE_COMPLETED',
-                'STAGE_08_FINAL_DOCS_DELIVERED',
-                'STAGE_09_RM_HANDOVER',
-                'CLOSED',
+      if (queueTab === 'pending') {
+        conditions.push({
+          OR: [
+            { stage: { in: ['STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'] } },
+            { payments: { some: { status: 'PENDING_VERIFICATION' } } },
+            {
+              AND: [
+                { isAccountsVerified: false },
+                {
+                  stage: {
+                    in: [
+                      'STAGE_05_LEGAL_VERIFICATION',
+                      'STAGE_05_LEGAL_REJECTED',
+                      'STAGE_06_OPERATIONS_PROCESSING',
+                      'STAGE_07_SERVICE_COMPLETED',
+                      'STAGE_08_FINAL_DOCS_DELIVERED',
+                      'STAGE_09_RM_HANDOVER',
+                      'CLOSED',
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      } else if (queueTab === 'forwarded') {
+        conditions.push({
+          isAccountsVerified: true,
+          stage: { notIn: ['STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'] },
+          payments: { none: { status: 'PENDING_VERIFICATION' } },
+        });
+      } else {
+        conditions.push({
+          OR: [
+            { stage: { in: ['STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'] } },
+            { payments: { some: { status: 'PENDING_VERIFICATION' } } },
+            { isAccountsVerified: true },
+            {
+              stage: {
+                in: [
+                  'STAGE_05_LEGAL_VERIFICATION',
+                  'STAGE_05_LEGAL_REJECTED',
+                  'STAGE_06_OPERATIONS_PROCESSING',
+                  'STAGE_07_SERVICE_COMPLETED',
+                  'STAGE_08_FINAL_DOCS_DELIVERED',
+                  'STAGE_09_RM_HANDOVER',
+                  'CLOSED',
+                ],
+              },
+            },
+          ],
+        });
+      }
+    } else if (roleFilter === 'LEGAL') {
+      if (queueTab === 'pending') {
+        conditions.push({
+          stage: { in: ['STAGE_05_LEGAL_VERIFICATION', 'STAGE_05_LEGAL_REJECTED'] },
+        });
+      } else if (queueTab === 'forwarded') {
+        conditions.push({
+          stage: {
+            in: [
+              'STAGE_06_OPERATIONS_PROCESSING',
+              'STAGE_07_SERVICE_COMPLETED',
+              'STAGE_08_FINAL_DOCS_DELIVERED',
+              'STAGE_09_RM_HANDOVER',
+              'CLOSED',
+            ],
+          },
+        });
+      } else if (queueTab === 'signed') {
+        conditions.push({
+          stage: {
+            in: [
+              'STAGE_05_LEGAL_VERIFICATION',
+              'STAGE_05_LEGAL_REJECTED',
+              'STAGE_06_OPERATIONS_PROCESSING',
+              'STAGE_07_SERVICE_COMPLETED',
+              'STAGE_08_FINAL_DOCS_DELIVERED',
+              'STAGE_09_RM_HANDOVER',
+              'CLOSED',
+            ],
+          },
+          documents: {
+            some: {
+              OR: [
+                { title: { contains: 'signed document', mode: 'insensitive' } },
+                { title: { contains: 'signed agreement', mode: 'insensitive' } },
               ],
             },
           },
-        ],
-      });
-    } else if (roleFilter === 'LEGAL') {
+        });
+      } else {
+        conditions.push({
+          stage: {
+            in: [
+              'STAGE_05_LEGAL_VERIFICATION',
+              'STAGE_05_LEGAL_REJECTED',
+              'STAGE_06_OPERATIONS_PROCESSING',
+              'STAGE_07_SERVICE_COMPLETED',
+              'STAGE_08_FINAL_DOCS_DELIVERED',
+              'STAGE_09_RM_HANDOVER',
+              'CLOSED',
+            ],
+          },
+        });
+      }
+    } else if (roleFilter === 'OPERATIONS') {
       conditions.push({
         stage: {
           in: [
-            'STAGE_05_LEGAL_VERIFICATION',
-            'STAGE_05_LEGAL_REJECTED',
             'STAGE_06_OPERATIONS_PROCESSING',
             'STAGE_07_SERVICE_COMPLETED',
             'STAGE_08_FINAL_DOCS_DELIVERED',
@@ -465,10 +802,6 @@ router.get('/', authenticateToken, async (req, res) => {
             'CLOSED',
           ],
         },
-      });
-    } else if (roleFilter === 'OPERATIONS') {
-      conditions.push({
-        stage: { in: ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED', 'STAGE_08_FINAL_DOCS_DELIVERED'] },
       });
     } else if (roleFilter === 'RM') {
       // RM has full visibility across all deals from BDM form creation through operations to closure
@@ -491,11 +824,35 @@ router.get('/', authenticateToken, async (req, res) => {
       });
     }
 
+    // Filter by exact creation date (YYYY-MM-DD in IST +05:30)
+    if (createdDate && /^\d{4}-\d{2}-\d{2}$/.test(String(createdDate).trim())) {
+      const cleanDate = String(createdDate).trim();
+      const startOfDay = new Date(`${cleanDate}T00:00:00.000+05:30`);
+      const endOfDay = new Date(`${cleanDate}T23:59:59.999+05:30`);
+      conditions.push({
+        createdAt: {
+          gte: startOfDay,
+          lte: endOfDay,
+        },
+      });
+    }
+
+    // Filter by minimum age in days since creation (e.g. 25, 50)
+    const parsedMinAgeDays = Number(minAgeDays);
+    if (Number.isFinite(parsedMinAgeDays) && parsedMinAgeDays > 0) {
+      const cutoffDate = new Date(Date.now() - parsedMinAgeDays * 24 * 60 * 60 * 1000);
+      conditions.push({
+        createdAt: {
+          lte: cutoffDate,
+        },
+      });
+    }
+
     const where = conditions.length > 0 ? { AND: conditions } : {};
 
     const isAll = req.query.limit === 'all' || req.query.all === 'true';
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const defaultLimit = roleFilter && roleFilter !== 'BDM' ? 500 : 10;
+    const defaultLimit = 10;
     const limit = isAll ? undefined : Math.max(1, parseInt(req.query.limit, 10) || defaultLimit);
     const skip = isAll ? undefined : (page - 1) * limit;
 
@@ -546,7 +903,7 @@ router.get('/', authenticateToken, async (req, res) => {
 
     deals.forEach(formatDealDocuments);
 
-    return res.json({
+    const payload = {
       deals,
       pagination: {
         page: isAll ? 1 : page,
@@ -554,7 +911,9 @@ router.get('/', authenticateToken, async (req, res) => {
         total,
         totalPages,
       },
-    });
+    };
+    dealsCache.set(cacheKey, { timestamp: Date.now(), data: payload });
+    return res.json(payload);
   } catch (error) {
     console.error('Fetch deals error:', error);
     return res.status(500).json({ error: error.message || 'Failed to retrieve deals.' });
@@ -564,6 +923,131 @@ router.get('/', authenticateToken, async (req, res) => {
 // -----------------------------------------------------------------------------
 // GET /api/deals/:id - Fetch full deal dossier
 // -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
+// GET /api/deals/:id/coi-extract - Extract Company Name, PAN, CIN, Address from COI PDF
+// Cached in Postgres (`coi_extractions`) so each PDF is downloaded/parsed only once across all users.
+// Pass ?refresh=true to force a re-scan.
+// -----------------------------------------------------------------------------
+let coiCacheTablePromise = null;
+async function ensureCoiCacheTable() {
+  if (!coiCacheTablePromise) {
+    coiCacheTablePromise = prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "coi_extractions" (
+        "documentId" TEXT PRIMARY KEY,
+        "dealId" TEXT NOT NULL,
+        "fileName" TEXT,
+        "extracted" JSONB NOT NULL,
+        "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `).catch((err) => {
+      coiCacheTablePromise = null;
+      throw err;
+    });
+  }
+  return coiCacheTablePromise;
+}
+
+router.get(
+  '/:id/coi-extract',
+  authenticateToken,
+  requireRoles('ACCOUNTS', 'LEGAL', 'ADMIN', 'OPERATIONS'),
+  async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === 'true';
+      const deal = await prisma.deal.findUnique({
+        where: { id: req.params.id },
+        include: { documents: true },
+      });
+
+      if (!deal) {
+        return res.status(404).json({ error: 'Deal not found.' });
+      }
+
+      const coiDoc = (deal.documents || []).find((d) => {
+        const title = String(d.title || '').toLowerCase();
+        const fileName = String(d.fileName || '').toLowerCase();
+        return (
+          d.documentType === 'INCORPORATION_FORM' ||
+          title.includes('coi') ||
+          title.includes('certificate of incorporation') ||
+          fileName.includes('coi')
+        );
+      });
+
+      if (!coiDoc) {
+        return res.json({ found: false, isImage: false, extracted: null });
+      }
+
+      const mime = String(coiDoc.mimeType || '').toLowerCase();
+      const lowerName = String(coiDoc.fileName || '').toLowerCase();
+      const isPdf = mime.includes('pdf') || lowerName.endsWith('.pdf');
+      if (!isPdf) {
+        return res.json({
+          found: true,
+          isImage: true,
+          fileName: coiDoc.fileName,
+          extracted: null,
+        });
+      }
+
+      // Check persistent DB cache first to avoid re-downloading PDF from Supabase Storage
+      if (!forceRefresh) {
+        try {
+          await ensureCoiCacheTable();
+          const cachedRows = await prisma.$queryRawUnsafe(
+            `SELECT "extracted", "fileName" FROM "coi_extractions" WHERE "documentId" = $1 LIMIT 1`,
+            coiDoc.id
+          );
+          if (cachedRows && cachedRows.length > 0 && cachedRows[0].extracted) {
+            return res.json({
+              found: true,
+              isImage: false,
+              cached: true,
+              fileName: cachedRows[0].fileName || coiDoc.fileName,
+              extracted: cachedRows[0].extracted,
+            });
+          }
+        } catch (cacheErr) {
+          console.warn('[COI Cache] Read skipped:', cacheErr.message);
+        }
+      }
+
+      const buffer = await downloadFile(coiDoc.fileUrl);
+      const extracted = await parseCoiPdf(buffer);
+
+      // Save result to DB cache so future views never re-download this PDF
+      try {
+        await ensureCoiCacheTable();
+        await prisma.$executeRawUnsafe(
+          `
+            INSERT INTO "coi_extractions" ("documentId", "dealId", "fileName", "extracted", "updatedAt")
+            VALUES ($1, $2, $3, $4::jsonb, NOW())
+            ON CONFLICT ("documentId")
+            DO UPDATE SET "fileName" = EXCLUDED."fileName", "extracted" = EXCLUDED."extracted", "updatedAt" = NOW()
+          `,
+          coiDoc.id,
+          deal.id,
+          coiDoc.fileName || null,
+          JSON.stringify(extracted)
+        );
+      } catch (cacheErr) {
+        console.warn('[COI Cache] Write skipped:', cacheErr.message);
+      }
+
+      return res.json({
+        found: true,
+        isImage: false,
+        cached: false,
+        fileName: coiDoc.fileName,
+        extracted,
+      });
+    } catch (error) {
+      console.error('COI extract error:', error);
+      return res.status(500).json({ error: `Failed to read COI PDF: ${error.message}` });
+    }
+  }
+);
+
 router.get('/:id', authenticateToken, async (req, res) => {
   try {
     const deal = await prisma.deal.findUnique({
@@ -632,7 +1116,10 @@ router.get('/:id', authenticateToken, async (req, res) => {
 
     // In CRM: if logged in as BDM (leader or team member), can only view personal deal details
     if (req.user.role === 'BDM') {
-      const isPersonal = deal.bdmId === req.user.id || (deal.coBdms && deal.coBdms.some((b) => b.id === req.user.id));
+      const isPersonal =
+        deal.bdmId === req.user.id ||
+        (deal.coBdms && deal.coBdms.some((b) => b.id === req.user.id)) ||
+        (deal.payments && deal.payments.some((p) => p.coBdmId === req.user.id));
       if (!isPersonal) {
         return res.status(403).json({ error: 'Access denied: You can only view your own personal deal details.' });
       }
@@ -672,6 +1159,8 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       paymentRemarks,
       hasDisbursement,
       disbursementPercentage,
+      isExtraTrancheEdit,
+      extraTrancheAmount,
       accountName, // Account in which payment is received
       receivingAccount,
       cashCollectorName, // Name of person who collected cash (if CASH)
@@ -681,11 +1170,14 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       standardAmount,
       totalAmount,
       amountReceived,
+      priorAmountReceived,
       paymentType, // FULL_PAYMENT or PART_PAYMENT
       paymentMode,
       transactionReference,
       paymentDate,
       lmsLeadId,
+      existingClientId,
+      reusedDocumentIds,
     } = req.body;
 
     // Validation
@@ -714,7 +1206,9 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
 
     const totalVal = parseFloat(totalAmount) || 0;
     const receivedVal = parseFloat(amountReceived) || 0;
-    const pendingVal = Math.max(0, totalVal - receivedVal);
+    const priorVal = Math.max(0, parseFloat(priorAmountReceived) || 0);
+    const totalSettledVal = priorVal + receivedVal;
+    const pendingVal = Math.max(0, totalVal - totalSettledVal);
     const standardVal = parseFloat(standardAmount) || totalVal;
 
     if (totalVal <= 0) {
@@ -725,44 +1219,114 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
       return res.status(400).json({ error: 'Amount received must be greater than zero.' });
     }
 
+    if (totalSettledVal > totalVal + 0.01) {
+      return res.status(400).json({ error: 'Prior collected amount + current amount received cannot exceed total deal amount.' });
+    }
+
     const dealCode = await generateDealCode();
 
     // Transaction to create Client, Directors, Deal, Services, and Initial Payment
-    const result = await prisma.$transaction(async (tx) => {
-      // 1. Create Client
-      const client = await tx.client.create({
-        data: {
+    // Prevent accidental duplicate deal creation (e.g., double-click or retry within 2 minutes)
+    const twoMinsAgo = new Date(Date.now() - 2 * 60 * 1000);
+    const recentDuplicate = await prisma.deal.findFirst({
+      where: {
+        bdmId: req.user.id,
+        totalAmount: totalVal,
+        createdAt: { gte: twoMinsAgo },
+        client: {
           companyName: companyName.trim().toUpperCase(),
-          clientName: clientName.trim().toUpperCase(),
-          email: clientEmail.trim().toUpperCase(),
-          phone: clientPhone.trim(),
-          gstStatus: Boolean(gstStatus),
-          gstin: gstin ? gstin.trim().toUpperCase() : null,
-          panNumber: panNumber.trim().toUpperCase(),
-          billingAddress: (address || billingAddress || '').trim().toUpperCase() || null,
-          city: city ? city.trim().toUpperCase() : null,
-          state: state ? state.trim().toUpperCase() : null,
-          pincode: pincode ? pincode.trim() : null,
-          consultantName: consultantName ? consultantName.trim().toUpperCase() : null,
-          industry: industry ? industry.trim().toUpperCase() : null,
-          sector: sector ? sector.trim().toUpperCase() : null,
         },
+      },
+      select: { id: true, dealCode: true },
+    });
+    if (recentDuplicate) {
+      return res.status(409).json({
+        error: `A deal for "${companyName.trim().toUpperCase()}" (${recentDuplicate.dealCode}) was just created. Please refresh the page instead of submitting again.`,
       });
+    }
 
-      // 2. Create Directors
-      if (directors && Array.isArray(directors) && directors.length > 0) {
-        await tx.director.createMany({
-          data: directors
-            .filter((d) => d.name && d.name.trim().length > 0)
-            .map((d) => ({
-              clientId: client.id,
-              name: d.name.trim().toUpperCase(),
-              din: d.din ? d.din.trim().toUpperCase() : null,
-              pan: d.pan ? d.pan.trim().toUpperCase() : null,
-              email: d.email ? d.email.trim().toUpperCase() : null,
-              phone: d.phone ? d.phone.trim() : null,
-            })),
+    // Check whether this client email already exists in the CRM (repeat client portal handling)
+    const normalizedEmail = clientEmail.trim();
+    const existingClientById = existingClientId && typeof existingClientId === 'string'
+      ? await prisma.client.findUnique({ where: { id: existingClientId }, include: { directors: true } })
+      : null;
+    const existingClientByEmail = !existingClientById
+      ? await prisma.client.findFirst({
+          where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+          select: { id: true },
+        })
+      : null;
+    const isRepeatClient = Boolean(existingClientById || existingClientByEmail);
+
+    const result = await prisma.$transaction(async (tx) => {
+      // 1. Reuse existing Client when selected, otherwise create Client
+      let client;
+      if (existingClientById) {
+        client = await tx.client.update({
+          where: { id: existingClientById.id },
+          data: {
+            companyName: companyName.trim().toUpperCase(),
+            clientName: clientName.trim().toUpperCase(),
+            email: clientEmail.trim().toUpperCase(),
+            phone: clientPhone.trim(),
+            gstStatus: Boolean(gstStatus),
+            gstin: gstin ? gstin.trim().toUpperCase() : existingClientById.gstin,
+            panNumber: panNumber.trim().toUpperCase(),
+            billingAddress: (address || billingAddress || '').trim().toUpperCase() || existingClientById.billingAddress,
+            city: city ? city.trim().toUpperCase() : existingClientById.city,
+            state: state ? state.trim().toUpperCase() : existingClientById.state,
+            pincode: pincode ? pincode.trim() : existingClientById.pincode,
+            consultantName: consultantName ? consultantName.trim().toUpperCase() : existingClientById.consultantName,
+            industry: industry ? industry.trim().toUpperCase() : existingClientById.industry,
+            sector: sector ? sector.trim().toUpperCase() : existingClientById.sector,
+          },
         });
+      } else {
+        client = await tx.client.create({
+          data: {
+            companyName: companyName.trim().toUpperCase(),
+            clientName: clientName.trim().toUpperCase(),
+            email: clientEmail.trim().toUpperCase(),
+            phone: clientPhone.trim(),
+            gstStatus: Boolean(gstStatus),
+            gstin: gstin ? gstin.trim().toUpperCase() : null,
+            panNumber: panNumber.trim().toUpperCase(),
+            billingAddress: (address || billingAddress || '').trim().toUpperCase() || null,
+            city: city ? city.trim().toUpperCase() : null,
+            state: state ? state.trim().toUpperCase() : null,
+            pincode: pincode ? pincode.trim() : null,
+            consultantName: consultantName ? consultantName.trim().toUpperCase() : null,
+            industry: industry ? industry.trim().toUpperCase() : null,
+            sector: sector ? sector.trim().toUpperCase() : null,
+          },
+        });
+      }
+
+      // 2. Create Directors (skip duplicates when reusing an existing client)
+      if (directors && Array.isArray(directors) && directors.length > 0) {
+        const existingDirectorKeys = new Set(
+          (existingClientById?.directors || []).map(
+            (ed) => (ed.pan || '').trim().toUpperCase() || (ed.name || '').trim().toUpperCase()
+          )
+        );
+        const newDirectors = directors
+          .filter((d) => d.name && d.name.trim().length > 0)
+          .filter((d) => {
+            if (!existingClientById) return true;
+            const key = (d.pan || '').trim().toUpperCase() || d.name.trim().toUpperCase();
+            return !existingDirectorKeys.has(key);
+          })
+          .map((d) => ({
+            clientId: client.id,
+            name: d.name.trim().toUpperCase(),
+            din: d.din ? d.din.trim().toUpperCase() : null,
+            pan: d.pan ? d.pan.trim().toUpperCase() : null,
+            email: d.email ? d.email.trim().toUpperCase() : null,
+            phone: d.phone ? d.phone.trim() : null,
+          }));
+        if (newDirectors.length > 0) {
+          await tx.director.createMany({ data: newDirectors });
+        }
       }
 
       // 3. Create Deal Record with associated co-BDMs
@@ -784,11 +1348,11 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
           assignedLegalUserId: soleLegalUser?.id || null,
           standardAmount: standardVal,
           totalAmount: totalVal,
-          amountReceived: receivedVal,
+          amountReceived: totalSettledVal,
           pendingAmount: pendingVal,
           receivingAccount: selectedAccount.toUpperCase(),
           disbursementPercentage: resolveDisbursementPercentage(hasDisbursement, disbursementPercentage),
-          paymentType: paymentType || (pendingVal > 0 ? 'PART_PAYMENT' : 'FULL_PAYMENT'),
+          paymentType: pendingVal > 0 ? 'PART_PAYMENT' : 'FULL_PAYMENT',
           isBdmEntryComplete: true,
           bdmHandoverAt: new Date(),
           remarks: (paymentRemarks || remarks || '').trim().toUpperCase() || null,
@@ -803,14 +1367,35 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
           serviceName: s.serviceName ? s.serviceName.trim().toUpperCase() : s.serviceName,
           standardAmount: s.standardAmount ? parseFloat(s.standardAmount) : null,
           serviceFee: parseFloat(s.serviceFee || s.dealAmount) || 0,
-          govtFee: selectedAccount.trim().toLowerCase() === 'tendermart private limited'
+          govtFee: ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.trim().toLowerCase())
             ? 0
             : (s.gstAmount !== undefined ? parseFloat(s.gstAmount) : (s.govtFee ? parseFloat(s.govtFee) : null)),
           status: 'PENDING',
         })),
       });
 
-      // 5. Create Payment record for initial tranche with payment remarks, account, and cash info
+      // 5. Create Payment record(s): optional Tranche #0 for Pre-CRM prior collection + Tranche #1 for current collection
+      if (priorVal > 0) {
+        await tx.payment.create({
+          data: {
+            dealId: deal.id,
+            trancheNumber: 0,
+            amount: priorVal,
+            paymentDate: new Date(),
+            paymentMode: paymentMode || 'UPI',
+            transactionReference: 'PRE-CRM PRIOR COLLECTION (EXCLUDED FROM CURRENT ACHIEVEMENT)',
+            paymentProofUrl: null,
+            accountName: selectedAccount.toUpperCase(),
+            cashCollectorName: null,
+            status: 'VERIFIED',
+            verifiedById: req.user.id,
+            verifiedAt: new Date(),
+            verificationNotes: 'Pre-CRM prior payment recorded for settlement balance.',
+            remarks: 'PRE-CRM PRIOR COLLECTION',
+          },
+        });
+      }
+
       const finalTxRef = isCashPayment
         ? (transactionReference && transactionReference.trim() ? transactionReference.trim().toUpperCase() : `CASH: COLLECTED BY ${cashCollectorName.trim().toUpperCase()}`)
         : (transactionReference && transactionReference.trim() ? transactionReference.trim().toUpperCase() : `${(paymentMode || 'Online').toUpperCase()} - ${selectedAccount.toUpperCase()}`);
@@ -831,67 +1416,82 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
         },
       });
 
+      // 5b. Optionally copy/reuse existing verified KYC documents onto this repeat deal
+      const cleanReusedIds = Array.isArray(reusedDocumentIds)
+        ? reusedDocumentIds.filter((id) => typeof id === 'string' && id.trim().length > 0)
+        : [];
+      if (cleanReusedIds.length > 0) {
+        const sourceDocs = await tx.document.findMany({
+          where: {
+            id: { in: cleanReusedIds },
+            documentType: {
+              notIn: ['PAYMENT_PROOF', 'LEGAL_AGREEMENT', 'FINAL_DELIVERABLE_CERTIFICATE'],
+            },
+          },
+        });
+        if (sourceDocs.length > 0) {
+          await tx.document.createMany({
+            data: sourceDocs.map((doc) => ({
+              dealId: deal.id,
+              title: doc.title,
+              documentType: doc.documentType,
+              fileUrl: doc.fileUrl,
+              fileName: doc.fileName,
+              fileSize: doc.fileSize,
+              mimeType: doc.mimeType,
+              uploadedByUserId: req.user.id,
+              isVerified: Boolean(doc.isVerified),
+              verifiedByRole: doc.verifiedByRole || null,
+            })),
+          });
+        }
+      }
+
+      await tx.auditLog.create({
+        data: {
+          dealId: deal.id,
+          userId: req.user.id,
+          action: 'DEAL_CREATED',
+          fromStage: null,
+          toStage: 'STAGE_04_ACCOUNTS_VERIFICATION',
+          remarks: `Deal ${dealCode} initialized by BDM ${req.user.fullName}${isRepeatClient ? ' (Repeat Client)' : ''} and forwarded to Accounts verification queue. Total: ₹${totalVal}, Received: ₹${receivedVal}.${cleanReusedIds.length > 0 ? ` Reused ${cleanReusedIds.length} KYC doc(s).` : ''}`,
+        },
+      });
+
       return deal;
     }, { maxWait: 15000, timeout: 30000 });
 
-    const portalCredentials = await provisionClientPortalAccount({
-      name: clientName,
-      companyName,
-      email: clientEmail,
-      phone: clientPhone,
-    });
-
-    await recordAuditLog({
-      dealId: result.id,
-      userId: req.user.id,
-      action: 'DEAL_CREATED',
-      fromStage: null,
-      toStage: 'STAGE_04_ACCOUNTS_VERIFICATION',
-      remarks: `Deal ${dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue. Total: ₹${totalVal}, Received: ₹${receivedVal}.`,
-      portalCredentials,
-    });
-
-    // If converted from an LMS lead OR matching an existing active LMS lead (by phone, email, or company name),
-    // automatically mark the lead(s) as CLOSED_WON in LMS
-    try {
-      if (lmsLeadId && typeof lmsLeadId === 'string') {
-        await prisma.$executeRawUnsafe(
-          `UPDATE "leads" SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW() WHERE "id" = $1`,
-          lmsLeadId
-        );
+    const isPreCrmDeal = priorVal > 0;
+    if (!isPreCrmDeal && !req.body?.deferNotification) {
+      try {
+        let portalCredentials = null;
+        if (!isRepeatClient && typeof provisionClientPortalAccount === 'function') {
+          portalCredentials = await provisionClientPortalAccount({
+            name: clientName,
+            companyName,
+            email: clientEmail,
+            phone: clientPhone,
+          });
+        }
+        await notifyCustomerStageChange({
+          dealId: result.id,
+          event: 'DEAL_CREATED',
+          notes: `Deal ${dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue.`,
+          isRepeatClient,
+          portalCredentials,
+        });
+      } catch (notifyErr) {
+        console.warn('[Deals] Post-create notification/provisioning warning:', notifyErr.message);
       }
+    }
 
-      const cleanPhoneDigits = String(clientPhone || '').replace(/\D/g, '');
-      const phone10 = cleanPhoneDigits.length >= 10 ? cleanPhoneDigits.slice(-10) : '';
-      const cleanEmail = String(clientEmail || '').trim().toLowerCase();
-      const cleanCompany = String(companyName || '').trim().toLowerCase();
-
-      const matchConditions = [];
-      const matchParams = [];
-      if (phone10.length === 10) {
-        matchParams.push(phone10);
-        matchConditions.push(`RIGHT(REGEXP_REPLACE(COALESCE("mobileNo", ''), '\\D', '', 'g'), 10) = $${matchParams.length}`);
-      }
-      if (cleanEmail) {
-        matchParams.push(cleanEmail);
-        matchConditions.push(`LOWER(TRIM(COALESCE("emailId", ''))) = $${matchParams.length}`);
-      }
-      if (cleanCompany) {
-        matchParams.push(cleanCompany);
-        matchConditions.push(`LOWER(TRIM(COALESCE("companyName", ''))) = $${matchParams.length}`);
-      }
-
-      if (matchConditions.length > 0) {
-        await prisma.$executeRawUnsafe(
-          `UPDATE "leads"
-           SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW()
-           WHERE "leadStatus" NOT IN ('CLOSED_WON', 'CLOSED_LOST')
-             AND (${matchConditions.join(' OR ')})`,
-          ...matchParams
-        );
-      }
-    } catch (leadErr) {
-      console.warn('[Deals] Failed to mark matching LMS lead as CLOSED_WON:', leadErr.message);
+    if (!req.body?.deferNotification) {
+      await markMatchingLeadsClosedWon({
+        lmsLeadId,
+        clientPhone,
+        clientEmail,
+        companyName,
+      });
     }
 
     return res.status(201).json({
@@ -957,6 +1557,8 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
       paymentRemarks,
       hasDisbursement,
       disbursementPercentage,
+      isExtraTrancheEdit,
+      extraTrancheAmount,
       accountName,
       receivingAccount,
       cashCollectorName,
@@ -966,6 +1568,7 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
       standardAmount,
       totalAmount,
       amountReceived,
+      priorAmountReceived,
       paymentType,
       paymentMode,
       transactionReference,
@@ -998,7 +1601,9 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
 
     const totalVal = parseFloat(totalAmount) || 0;
     const receivedVal = parseFloat(amountReceived) || 0;
-    const pendingVal = Math.max(0, totalVal - receivedVal);
+    const priorVal = Math.max(0, parseFloat(priorAmountReceived) || 0);
+    const totalSettledVal = priorVal + receivedVal;
+    const pendingVal = Math.max(0, totalVal - totalSettledVal);
     const standardVal = parseFloat(standardAmount) || totalVal;
 
     if (totalVal <= 0) {
@@ -1007,6 +1612,10 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
 
     if (receivedVal <= 0) {
       return res.status(400).json({ error: 'Amount received must be greater than zero.' });
+    }
+
+    if (totalSettledVal > totalVal + 0.01) {
+      return res.status(400).json({ error: 'Prior collected amount + current amount received cannot exceed total deal amount.' });
     }
 
     const validCoBdmIds = Array.isArray(coBdmIds)
@@ -1022,6 +1631,25 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
         newStage = 'STAGE_04_ACCOUNTS_VERIFICATION';
       }
       discrepancyCleared = null;
+    }
+
+    // Prevent overwriting totalAmount below already verified payments or pending balance tranches
+    const existingVerifiedSum = (deal.payments || [])
+      .filter((p) => p.status === 'VERIFIED')
+      .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+    const existingPendingBalanceSum = (deal.payments || [])
+      .filter((p) => p.trancheNumber > 1 && p.status === 'PENDING_VERIFICATION')
+      .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+
+    if (totalVal + 0.01 < existingVerifiedSum) {
+      return res.status(400).json({
+        error: `Total deal amount (₹${totalVal.toLocaleString('en-IN')}) cannot be less than already verified payments (₹${existingVerifiedSum.toLocaleString('en-IN')}).`,
+      });
+    }
+    if (existingPendingBalanceSum > 0 && totalVal + 0.01 < existingVerifiedSum + existingPendingBalanceSum) {
+      return res.status(400).json({
+        error: `Total deal amount (₹${totalVal.toLocaleString('en-IN')}) cannot be less than verified + pending balance tranches (₹${(existingVerifiedSum + existingPendingBalanceSum).toLocaleString('en-IN')}).`,
+      });
     }
 
     const updatedDeal = await prisma.$transaction(async (tx) => {
@@ -1078,7 +1706,7 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
             serviceName: s.serviceName ? s.serviceName.trim().toUpperCase() : s.serviceName,
             standardAmount: s.standardAmount ? parseFloat(s.standardAmount) : null,
             serviceFee: parseFloat(s.serviceFee || s.dealAmount) || 0,
-            govtFee: selectedAccount.trim().toLowerCase() === 'tendermart private limited'
+            govtFee: ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.trim().toLowerCase())
               ? 0
               : (s.gstAmount !== undefined ? parseFloat(s.gstAmount) : (s.govtFee ? parseFloat(s.govtFee) : null)),
             status: prevSvc ? prevSvc.status : 'PENDING',
@@ -1099,48 +1727,140 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
       const tranche1 = deal.payments.find((p) => p.trancheNumber === 1);
       const prevTranche1Amount = tranche1 ? parseFloat(tranche1.amount) || 0 : parseFloat(deal.amountReceived) || 0;
       const prevTotalAmount = parseFloat(deal.totalAmount) || 0;
-      const tranche1AmountChanged = Math.abs(receivedVal - prevTranche1Amount) > 0.01;
-      const totalAmountChanged = Math.abs(totalVal - prevTotalAmount) > 0.01;
-      const accountChanged = selectedAccount.toUpperCase() !== (deal.receivingAccount || '').toUpperCase();
-      const needsAccountsReverification =
-        (resubmit && newStage === 'STAGE_04_ACCOUNTS_VERIFICATION') ||
-        tranche1AmountChanged ||
-        accountChanged;
+      const extraAmtVal = Math.max(0, parseFloat(extraTrancheAmount) || 0);
+      const isVerifiedEditFlow = Boolean(
+        isExtraTrancheEdit && (deal.isAccountsVerified || (tranche1 && tranche1.status === 'VERIFIED'))
+      );
 
-      if (tranche1) {
-        await tx.payment.update({
-          where: { id: tranche1.id },
-          data: {
-            amount: receivedVal,
-            paymentDate: paymentDate ? new Date(paymentDate) : tranche1.paymentDate,
-            paymentMode: paymentMode || tranche1.paymentMode,
-            transactionReference: finalTxRef,
-            accountName: selectedAccount.toUpperCase(),
-            cashCollectorName: isCashPayment ? cashCollectorName.trim().toUpperCase() : null,
-            status: needsAccountsReverification ? 'PENDING_VERIFICATION' : tranche1.status,
-            ...(needsAccountsReverification
-              ? { verifiedById: null, verifiedAt: null, verificationNotes: null }
-              : {}),
-            remarks: (paymentRemarks || remarks || '').trim().toUpperCase() || null,
-          },
-        });
-      }
+      let totalReceivedAll = 0;
+      let finalPendingVal = 0;
+      let needsAccountsReverification = false;
 
-      const otherVerifiedTranchesTotal = (deal.payments || [])
-        .filter((p) => p.trancheNumber > 1 && p.status === 'VERIFIED')
-        .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
-      const totalReceivedAll = receivedVal + otherVerifiedTranchesTotal;
-      const finalPendingVal = Math.max(0, totalVal - totalReceivedAll);
+      if (isVerifiedEditFlow) {
+        // Preserve existing verified tranches untouched and auto-create next tranche for any extra amount added
+        const verifiedSum = (deal.payments || [])
+          .filter((p) => p.status === 'VERIFIED' || (p.trancheNumber === 1 && deal.isAccountsVerified && p.status !== 'REJECTED'))
+          .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
 
-      // If BDM changed Tranche 1 amount, total deal amount, or settled the full deal, clear stale unverified Tranche 2+ entries
-      if (tranche1AmountChanged || totalAmountChanged || finalPendingVal <= 0) {
-        await tx.payment.deleteMany({
-          where: {
-            dealId: deal.id,
-            trancheNumber: { gt: 1 },
-            status: 'PENDING_VERIFICATION',
-          },
-        });
+        if (extraAmtVal > 0) {
+          const maxTrancheNum = Math.max(1, ...(deal.payments || []).map((p) => p.trancheNumber || 1));
+          const nextTrancheNum = maxTrancheNum + 1;
+          const balanceTxRef = finalTxRef.startsWith('BALANCE:') ? finalTxRef : `BALANCE: ${finalTxRef}`;
+          await tx.payment.create({
+            data: {
+              dealId: deal.id,
+              trancheNumber: nextTrancheNum,
+              amount: extraAmtVal,
+              paymentDate: paymentDate ? new Date(paymentDate) : new Date(),
+              paymentMode: paymentMode || 'UPI',
+              transactionReference: balanceTxRef,
+              accountName: selectedAccount.toUpperCase(),
+              cashCollectorName: isCashPayment ? cashCollectorName.trim().toUpperCase() : null,
+              status: 'PENDING_VERIFICATION',
+              remarks: (paymentRemarks || remarks || '').trim().toUpperCase() || null,
+            },
+          });
+        }
+
+        totalReceivedAll = verifiedSum;
+        finalPendingVal = Math.max(0, totalVal - totalReceivedAll);
+        // Keep current deal stage (do not send whole deal back to STAGE_04_ACCOUNTS_VERIFICATION)
+        newStage = deal.stage;
+      } else {
+        const tranche1AmountChanged = Math.abs(receivedVal - prevTranche1Amount) > 0.01;
+        const totalAmountChanged = Math.abs(totalVal - prevTotalAmount) > 0.01;
+        const accountChanged = selectedAccount.toUpperCase() !== (deal.receivingAccount || '').toUpperCase();
+        const returnDirectlyToOps = Boolean(
+          resubmit &&
+          deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
+          deal.isAccountsVerified &&
+          deal.isLegalVerified &&
+          !tranche1AmountChanged &&
+          !accountChanged
+        );
+        if (returnDirectlyToOps) {
+          newStage = 'STAGE_06_OPERATIONS_PROCESSING';
+        }
+        needsAccountsReverification =
+          (resubmit && !returnDirectlyToOps && newStage === 'STAGE_04_ACCOUNTS_VERIFICATION') ||
+          tranche1AmountChanged ||
+          accountChanged;
+
+        if (tranche1) {
+          await tx.payment.update({
+            where: { id: tranche1.id },
+            data: {
+              amount: receivedVal,
+              paymentDate: paymentDate ? new Date(paymentDate) : tranche1.paymentDate,
+              paymentMode: paymentMode || tranche1.paymentMode,
+              transactionReference: finalTxRef,
+              accountName: selectedAccount.toUpperCase(),
+              cashCollectorName: isCashPayment ? cashCollectorName.trim().toUpperCase() : null,
+              status: needsAccountsReverification ? 'PENDING_VERIFICATION' : tranche1.status,
+              ...(needsAccountsReverification
+                ? { verifiedById: null, verifiedAt: null, verificationNotes: null }
+                : {}),
+              remarks: (paymentRemarks || remarks || '').trim().toUpperCase() || null,
+            },
+          });
+        }
+
+        const tranche0 = (deal.payments || []).find((p) => p.trancheNumber === 0);
+        let effectivePriorVal = tranche0 ? parseFloat(tranche0.amount) || 0 : 0;
+        if (priorAmountReceived !== undefined) {
+          const requestedPriorVal = Math.max(0, parseFloat(priorAmountReceived) || 0);
+          effectivePriorVal = requestedPriorVal;
+          if (requestedPriorVal > 0) {
+            if (tranche0) {
+              await tx.payment.update({
+                where: { id: tranche0.id },
+                data: {
+                  amount: requestedPriorVal,
+                  accountName: selectedAccount.toUpperCase(),
+                  status: 'VERIFIED',
+                },
+              });
+            } else {
+              await tx.payment.create({
+                data: {
+                  dealId: deal.id,
+                  trancheNumber: 0,
+                  amount: requestedPriorVal,
+                  paymentDate: new Date(),
+                  paymentMode: paymentMode || 'UPI',
+                  transactionReference: 'PRE-CRM PRIOR COLLECTION (EXCLUDED FROM CURRENT ACHIEVEMENT)',
+                  paymentProofUrl: null,
+                  accountName: selectedAccount.toUpperCase(),
+                  cashCollectorName: null,
+                  status: 'VERIFIED',
+                  verifiedById: req.user.id,
+                  verifiedAt: new Date(),
+                  verificationNotes: 'Pre-CRM prior payment recorded for settlement balance.',
+                  remarks: 'PRE-CRM PRIOR COLLECTION',
+                },
+              });
+            }
+          } else if (tranche0) {
+            await tx.payment.delete({ where: { id: tranche0.id } });
+          }
+        }
+
+        const otherVerifiedTranchesTotal = (deal.payments || [])
+          .filter((p) => p.trancheNumber > 1 && p.status === 'VERIFIED')
+          .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+        totalReceivedAll = effectivePriorVal + receivedVal + otherVerifiedTranchesTotal;
+        finalPendingVal = Math.max(0, totalVal - totalReceivedAll);
+
+        // If BDM changed Tranche 1 amount, total deal amount, or settled the full deal, clear stale unverified Tranche 2+ entries
+        if (tranche1AmountChanged || totalAmountChanged || finalPendingVal <= 0) {
+          await tx.payment.deleteMany({
+            where: {
+              dealId: deal.id,
+              trancheNumber: { gt: 1 },
+              status: 'PENDING_VERIFICATION',
+            },
+          });
+        }
       }
 
       // 5. Update Deal Record
@@ -1182,7 +1902,12 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
     }, { maxWait: 15000, timeout: 30000 });
 
     const auditAction = resubmit ? 'DEAL_RESUBMITTED_BY_BDM' : 'DEAL_UPDATED_BY_BDM';
-    const targetDeptName = newStage === 'STAGE_05_LEGAL_VERIFICATION' ? 'Legal' : 'Accounts';
+    const targetDeptName =
+      newStage === 'STAGE_06_OPERATIONS_PROCESSING'
+        ? 'Operations'
+        : newStage === 'STAGE_05_LEGAL_VERIFICATION'
+        ? 'Legal'
+        : 'Accounts';
     const auditRemarks = resubmit
       ? `BDM ${req.user.fullName} updated deal details, re-entered information, and re-submitted application to ${targetDeptName} for verification.`
       : `BDM ${req.user.fullName} updated deal details.`;
@@ -1273,6 +1998,48 @@ router.post('/:id/resubmit', authenticateToken, requireRoles('BDM', 'ADMIN'), ha
 router.post('/:id/handover', authenticateToken, requireRoles('BDM', 'ADMIN'), handleDealResubmit);
 
 // -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
+// POST /api/deals/:id/preview-invoice - Generate Invoice Preview (no DB write/email)
+// -----------------------------------------------------------------------------
+router.post('/:id/preview-invoice', authenticateToken, requireRoles('ACCOUNTS', 'ADMIN'), async (req, res) => {
+  try {
+    const deal = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: { payments: true },
+    });
+
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    const requestedPaymentId = req.body?.paymentId;
+    const targetPayment = requestedPaymentId
+      ? (deal.payments || []).find((p) => p.id === requestedPaymentId)
+      : (deal.payments || []).find((p) => p.trancheNumber === 1) ||
+        (deal.payments || []).find((p) => p.trancheNumber > 0);
+
+    if (!targetPayment) {
+      return res.status(400).json({ error: 'No eligible payment tranche found for invoice generation.' });
+    }
+
+    const invoicePreview = await previewInvoiceForPayment({
+      dealId: deal.id,
+      paymentId: targetPayment.id,
+    });
+
+    if (!invoicePreview?.success) {
+      return res.status(400).json({
+        error: invoicePreview?.error || invoicePreview?.reason || 'Failed to generate invoice preview.',
+      });
+    }
+
+    return res.json({ invoice: invoicePreview });
+  } catch (error) {
+    console.error('Preview invoice error:', error);
+    return res.status(500).json({ error: 'Failed to generate invoice preview.' });
+  }
+});
+
 // -----------------------------------------------------------------------------
 // POST /api/deals/:id/accounts-verify - Stage 04: Accounts Verification Gate
 // -----------------------------------------------------------------------------
@@ -1379,7 +2146,22 @@ router.post('/:id/accounts-verify', authenticateToken, requireRoles('ACCOUNTS', 
         remarks: `Accounts ${req.user.fullName} verified payment, PAN, and forwarded file to Legal. Notes: ${notes || 'N/A'}${dealRemarkUpdate ? ` | Txn Remark: "${dealRemarkUpdate}"` : ''}`,
       });
 
-      return res.json({ message: 'Accounts verification approved. File forwarded to Legal queue.' });
+      // Auto-generate & email Tax Invoice for Tranche #1 (non-blocking)
+      let invoiceResult = null;
+      if (tranche1?.id) {
+        invoiceResult = await generateAndSendInvoiceForPayment({
+          dealId: deal.id,
+          paymentId: tranche1.id,
+          actorUserId: req.user.id,
+        });
+      }
+
+      return res.json({
+        message: invoiceResult?.invoiceNo
+          ? `Accounts verification approved. Invoice ${invoiceResult.invoiceNo} generated${invoiceResult.emailedTo ? ` & emailed to ${invoiceResult.emailedTo}` : ''}. File forwarded to Legal queue.`
+          : 'Accounts verification approved. File forwarded to Legal queue.',
+        invoice: invoiceResult,
+      });
     } else if (action === 'REJECT') {
       if (!notes) {
         return res.status(400).json({ error: 'Discrepancy reason is mandatory when returning a file to BDM.' });
@@ -1518,14 +2300,66 @@ router.patch('/:id/pan', authenticateToken, requireRoles('ACCOUNTS', 'ADMIN', 'B
 });
 
 // -----------------------------------------------------------------------------
+// PATCH /api/deals/:id/gstin - Accounts / Admin updates client GSTIN number
+// -----------------------------------------------------------------------------
+router.patch('/:id/gstin', authenticateToken, requireRoles('ACCOUNTS', 'ADMIN', 'BDM', 'LEGAL'), async (req, res) => {
+  try {
+    const rawGstin = String(req.body?.gstin ?? '').trim().toUpperCase();
+    if (rawGstin && rawGstin !== 'NA' && rawGstin.length !== 15) {
+      return res.status(400).json({ error: 'Invalid GSTIN. Enter a 15-character GSTIN, "NA", or leave blank.' });
+    }
+
+    const deal = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: { client: true },
+    });
+
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    const valueToSave = rawGstin || null;
+    const updatedClient = await prisma.client.update({
+      where: { id: deal.clientId },
+      data: {
+        gstin: valueToSave,
+        ...(valueToSave && valueToSave !== 'NA' ? { gstStatus: true } : {}),
+      },
+    });
+
+    await recordAuditLog({
+      dealId: deal.id,
+      userId: req.user.id,
+      action: 'CLIENT_GSTIN_UPDATED',
+      fromStage: deal.stage,
+      toStage: deal.stage,
+      remarks: `Client GSTIN updated to "${valueToSave || 'Blank'}" by ${req.user.fullName} (${req.user.role}).`,
+    });
+
+    return res.json({ message: 'Client GSTIN updated successfully.', client: updatedClient });
+  } catch (error) {
+    console.error('Update GSTIN error:', error);
+    return res.status(500).json({ error: 'Failed to update GSTIN number.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
 // POST /api/deals/:id/balance-payment - BDM Logs Part-Payment Balance Tranche
 // -----------------------------------------------------------------------------
+const balancePaymentInFlight = new Set();
+
 router.post(
   '/:id/balance-payment',
   authenticateToken,
   requireRoles('BDM', 'ADMIN'),
   upload.single('file'),
   async (req, res) => {
+    if (balancePaymentInFlight.has(req.params.id)) {
+      return res.status(409).json({
+        error: 'A balance payment submission for this deal is already being processed. Please wait.',
+      });
+    }
+    balancePaymentInFlight.add(req.params.id);
     try {
       const {
         amount,
@@ -1539,11 +2373,16 @@ router.post(
         fileName,
         fileSize,
         mimeType,
+        waiveRemainingGst,
+        coBdmId,
       } = req.body;
       const file = req.file;
       const isCash = paymentMode === 'CASH';
 
       const selectedAccount = (accountName || 'Corporatemart private limited').trim();
+      const isNonGstWaiver =
+        (waiveRemainingGst === true || waiveRemainingGst === 'true') &&
+        ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.toLowerCase());
 
       if (!file && !filePath) {
         return res.status(400).json({ error: 'Payment screenshot / proof is mandatory. Please attach the payment screenshot.' });
@@ -1572,6 +2411,11 @@ router.post(
       if (!deal) {
         return res.status(404).json({ error: 'Deal not found.' });
       }
+
+      const resolvedCoBdmId =
+        coBdmId && String(coBdmId).trim() && String(coBdmId).trim() !== deal.bdmId
+          ? String(coBdmId).trim()
+          : null;
 
       const currentPending = parseFloat(deal.pendingAmount) || 0;
       if (currentPending <= 0) {
@@ -1643,6 +2487,11 @@ router.post(
         }
 
         // Payment record
+        const baseRemarks = notes ? notes.trim() : '';
+        const finalRemarks = isNonGstWaiver
+          ? (baseRemarks ? `${baseRemarks} [NON_GST_SETTLEMENT_WAIVER]` : '[NON_GST_SETTLEMENT_WAIVER]')
+          : (baseRemarks || null);
+
         const paymentRecord = await tx.payment.create({
           data: {
             dealId: deal.id,
@@ -1654,8 +2503,10 @@ router.post(
             paymentProofUrl: uploadResult ? uploadResult.path : null,
             accountName: selectedAccount,
             cashCollectorName: isCash ? cashCollectorName.trim() : null,
+            coBdmId: resolvedCoBdmId,
+            splitWithCoBdm: Boolean(resolvedCoBdmId),
             status: 'PENDING_VERIFICATION',
-            remarks: notes ? notes.trim() : null,
+            remarks: finalRemarks,
             verificationNotes: null,
           },
         });
@@ -1679,6 +2530,95 @@ router.post(
     } catch (error) {
       console.error('Balance payment error:', error);
       return res.status(500).json({ error: `Failed to record balance payment: ${error.message}` });
+    } finally {
+      balancePaymentInFlight.delete(req.params.id);
+    }
+  }
+);
+
+// -----------------------------------------------------------------------------
+// DELETE /api/deals/:id/payments/:paymentId - Delete a mistaken payment tranche (Admin/Accounts)
+// -----------------------------------------------------------------------------
+router.delete(
+  '/:id/payments/:paymentId',
+  authenticateToken,
+  requireRoles('ACCOUNTS', 'ADMIN'),
+  async (req, res) => {
+    try {
+      const { id: dealId, paymentId } = req.params;
+
+      const deal = await prisma.deal.findUnique({
+        where: { id: dealId },
+        include: { payments: true },
+      });
+
+      if (!deal) {
+        return res.status(404).json({ error: 'Deal not found.' });
+      }
+
+      const paymentToDelete = (deal.payments || []).find((p) => p.id === paymentId);
+      if (!paymentToDelete) {
+        return res.status(404).json({ error: 'Payment tranche not found.' });
+      }
+
+      const remainingPayments = (deal.payments || []).filter((p) => p.id !== paymentId);
+      const totalDealAmount = parseFloat(deal.totalAmount) || 0;
+      const newAmountReceived = remainingPayments.reduce((sum, p) => {
+        if (p.status === 'VERIFIED' || (p.trancheNumber === 1 && p.status !== 'REJECTED')) {
+          return sum + (parseFloat(p.amount) || 0);
+        }
+        return sum;
+      }, 0);
+      const newPendingAmount = Math.max(0, totalDealAmount - newAmountReceived);
+      const newPaymentType = newPendingAmount === 0 ? 'FULL_PAYMENT' : 'PART_PAYMENT';
+
+      await prisma.$transaction(async (tx) => {
+        // Delete linked payment proof document only if no other payment shares the same fileUrl
+        if (paymentToDelete.paymentProofUrl) {
+          const sharedProof = remainingPayments.some(
+            (p) => p.paymentProofUrl && p.paymentProofUrl === paymentToDelete.paymentProofUrl
+          );
+          if (!sharedProof) {
+            await tx.document.deleteMany({
+              where: {
+                dealId,
+                documentType: 'PAYMENT_PROOF',
+                fileUrl: paymentToDelete.paymentProofUrl,
+              },
+            });
+          }
+        }
+
+        await tx.payment.delete({ where: { id: paymentId } });
+
+        await tx.deal.update({
+          where: { id: dealId },
+          data: {
+            amountReceived: newAmountReceived,
+            pendingAmount: newPendingAmount,
+            paymentType: newPaymentType,
+          },
+        });
+      });
+
+      await recordAuditLog({
+        dealId,
+        userId: req.user.id,
+        action: 'PAYMENT_TRANCHE_DELETED',
+        fromStage: deal.stage,
+        toStage: deal.stage,
+        remarks: `${req.user.fullName} (${req.user.role}) deleted Tranche #${paymentToDelete.trancheNumber} of ₹${Number(paymentToDelete.amount).toLocaleString('en-IN')} (${paymentToDelete.paymentMode}, ${paymentToDelete.status}, Account: ${paymentToDelete.accountName || 'N/A'}). Recalculated Received: ₹${newAmountReceived.toLocaleString('en-IN')}, Pending: ₹${newPendingAmount.toLocaleString('en-IN')}.`,
+      });
+
+      return res.json({
+        message: `Tranche #${paymentToDelete.trancheNumber} (₹${Number(paymentToDelete.amount).toLocaleString('en-IN')}) deleted successfully.`,
+        amountReceived: newAmountReceived,
+        pendingAmount: newPendingAmount,
+        paymentType: newPaymentType,
+      });
+    } catch (error) {
+      console.error('Delete payment tranche error:', error);
+      return res.status(500).json({ error: `Failed to delete payment tranche: ${error.message}` });
     }
   }
 );
@@ -1726,7 +2666,13 @@ router.post(
           }
           return sum;
         }, 0);
-        const newPendingAmount = Math.max(0, totalDealAmount - newAmountReceived);
+        const hasNonGstWaiver =
+          String(paymentToVerify.remarks || '').includes('[NON_GST_SETTLEMENT_WAIVER]') &&
+          ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(paymentToVerify.accountName || '').trim().toLowerCase());
+        const effectiveTotalAmount = hasNonGstWaiver
+          ? Math.min(totalDealAmount, newAmountReceived)
+          : totalDealAmount;
+        const newPendingAmount = Math.max(0, effectiveTotalAmount - newAmountReceived);
         const isFullyPaid = newPendingAmount === 0;
 
         const narrationText = transactionRemark && transactionRemark.trim() ? transactionRemark.trim() : undefined;
@@ -1738,13 +2684,18 @@ router.post(
               status: 'VERIFIED',
               verifiedById: req.user.id,
               verifiedAt: new Date(),
-              verificationNotes: notes || 'Balance payment verified in bank credit.',
+              verificationNotes:
+                notes ||
+                (hasNonGstWaiver
+                  ? 'Balance payment verified (Non-GST settlement: remaining GST waived).'
+                  : 'Balance payment verified in bank credit.'),
               ...(narrationText ? { narration: narrationText } : {}),
             },
           }),
           prisma.deal.update({
             where: { id: deal.id },
             data: {
+              ...(hasNonGstWaiver ? { totalAmount: effectiveTotalAmount } : {}),
               amountReceived: newAmountReceived,
               pendingAmount: newPendingAmount,
               paymentType: isFullyPaid ? 'FULL_PAYMENT' : 'PART_PAYMENT',
@@ -1794,10 +2745,20 @@ router.post(
           remarks: `Accounts ${req.user.fullName} verified balance payment Tranche #${paymentToVerify.trancheNumber} of ₹${paymentAmount}. Deal now ₹${newAmountReceived}/₹${totalDealAmount} paid. Part-payment lock released. ${notes || ''}`,
         });
 
+        // Auto-generate & email Tax Invoice for verified balance tranche (non-blocking)
+        const invoiceResult = await generateAndSendInvoiceForPayment({
+          dealId: deal.id,
+          paymentId: paymentToVerify.id,
+          actorUserId: req.user.id,
+        });
+
         return res.json({
-          message: `Balance payment of ₹${paymentAmount} verified! Total received: ₹${newAmountReceived}. Part-payment lock released for Operations.`,
+          message: invoiceResult?.invoiceNo
+            ? `Balance payment of ₹${paymentAmount} verified! Invoice ${invoiceResult.invoiceNo} generated${invoiceResult.emailedTo ? ` & emailed to ${invoiceResult.emailedTo}` : ''}.`
+            : `Balance payment of ₹${paymentAmount} verified! Total received: ₹${newAmountReceived}. Part-payment lock released for Operations.`,
           pendingAmount: newPendingAmount,
           isFullyPaid,
+          invoice: invoiceResult,
         });
       } else if (action === 'REJECT') {
         if (!notes) {
@@ -2048,6 +3009,53 @@ router.post('/:id/ops-reject', authenticateToken, requireRoles('OPERATIONS', 'AD
   } catch (error) {
     console.error('Ops reject error:', error);
     return res.status(500).json({ error: 'Failed to return file to Legal.' });
+  }
+});
+
+// POST /api/deals/:id/admin-return-bdm - Admin can return ANY deal (even completed/delivered) back to BDM
+router.post('/:id/admin-return-bdm', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
+  try {
+    const cleanNotes = String(req.body?.notes || '').trim();
+    if (!cleanNotes) {
+      return res.status(400).json({ error: 'Discrepancy reason is mandatory when returning a deal to BDM.' });
+    }
+
+    const deal = await prisma.deal.findUnique({ where: { id: req.params.id } });
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    const fromStage = deal.stage;
+    const updatedDeal = await prisma.deal.update({
+      where: { id: deal.id },
+      data: {
+        stage: 'STAGE_04_ACCOUNTS_REJECTED',
+        currentDiscrepancy: cleanNotes,
+      },
+      include: {
+        client: { include: { directors: true } },
+        services: true,
+        payments: true,
+        documents: true,
+      },
+    });
+
+    await recordAuditLog({
+      dealId: deal.id,
+      userId: req.user.id,
+      action: 'ADMIN_RETURNED_TO_BDM',
+      fromStage,
+      toStage: 'STAGE_04_ACCOUNTS_REJECTED',
+      remarks: `Admin ${req.user.fullName} returned deal ${deal.dealCode} from ${fromStage} to BDM with reason: ${cleanNotes}`,
+    });
+
+    return res.json({
+      message: `Deal ${deal.dealCode} returned to BDM for correction.`,
+      deal: updatedDeal,
+    });
+  } catch (error) {
+    console.error('Admin return to BDM error:', error);
+    return res.status(500).json({ error: 'Failed to return deal to BDM.' });
   }
 });
 
@@ -2385,11 +3393,81 @@ router.post(
 );
 
 // -----------------------------------------------------------------------------
+// DELETE /api/deals/:id/signed-agreement/:docId - Delete a Signed Agreement Document
+// -----------------------------------------------------------------------------
+router.delete(
+  '/:id/signed-agreement/:docId',
+  authenticateToken,
+  requireRoles('LEGAL', 'ADMIN'),
+  async (req, res) => {
+    try {
+      const { id, docId } = req.params;
+      const deal = await prisma.deal.findUnique({
+        where: { id },
+        include: { documents: true },
+      });
+
+      if (!deal) {
+        return res.status(404).json({ error: 'Deal not found.' });
+      }
+
+      const targetDoc = (deal.documents || []).find((d) => d.id === docId);
+      if (!targetDoc) {
+        return res.status(404).json({ error: 'Signed agreement document not found.' });
+      }
+
+      const titleLower = String(targetDoc.title || '').toLowerCase();
+      if (!titleLower.includes('signed document') && !titleLower.includes('signed agreement')) {
+        return res.status(400).json({ error: 'Only signed agreement documents can be removed from here.' });
+      }
+
+      if (targetDoc.fileUrl) {
+        try {
+          await deleteFile(targetDoc.fileUrl);
+        } catch (delErr) {
+          console.warn('Could not delete signed agreement file from storage:', targetDoc.fileUrl, delErr.message);
+        }
+      }
+
+      await prisma.document.delete({ where: { id: targetDoc.id } });
+
+      const updatedDeal = await prisma.deal.findUnique({
+        where: { id: deal.id },
+        include: {
+          client: { include: { directors: true } },
+          documents: true,
+          services: true,
+          payments: true,
+        },
+      });
+
+      await recordAuditLog({
+        dealId: deal.id,
+        userId: req.user.id,
+        action: 'SIGNED_AGREEMENT_DELETED',
+        fromStage: deal.stage,
+        toStage: deal.stage,
+        remarks: `Legal team (${req.user.fullName}) deleted Signed Document ("${targetDoc.fileName || targetDoc.title}") from vault.`,
+        skipNotification: true,
+      });
+
+      return res.json({
+        message: 'Signed agreement deleted successfully.',
+        deal: updatedDeal,
+      });
+    } catch (error) {
+      console.error('Delete signed agreement error:', error);
+      return res.status(500).json({ error: `Failed to delete signed agreement: ${error.message}` });
+    }
+  }
+);
+
+// -----------------------------------------------------------------------------
 // PATCH /api/deals/:id/services/:serviceId - Stage 06: Ops Milestone / Service Amount Update
 // -----------------------------------------------------------------------------
 router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERATIONS', 'ADMIN', 'BDM', 'RM', 'ACCOUNTS', 'LEGAL'), async (req, res) => {
   try {
-    const { assignedOpsUserId, status, govApplicationNumber, notes, completedAt, targetCompletionDate, serviceFee, dealAmount } = req.body;
+    const { assignedOpsUserId, status, govApplicationNumber, notes, completedAt, targetCompletionDate, serviceFee, dealAmount, overdueReason } = req.body;
 
     // Fetch existing service and parent deal details for validation
     const currentService = await prisma.dealService.findUnique({
@@ -2423,15 +3501,18 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
       const totalAmt = Math.round(parseFloat(parentDeal?.totalAmount || 0));
       const receivedAmt = Math.round(parseFloat(parentDeal?.amountReceived || 0));
       const pendingAmt = Math.max(0, Math.round(parseFloat(parentDeal?.pendingAmount ?? (totalAmt - receivedAmt))));
-      if (pendingAmt > 0 || !parentDeal?.isAccountsVerified) {
+      const isKinjalUser =
+        (req.user.email || '').toLowerCase().trim() === 'kinjal.pandya@corporatemart.com' ||
+        (req.user.fullName || '').toLowerCase().includes('kinjal');
+      if (!isKinjalUser && (pendingAmt > 0 || !parentDeal?.isAccountsVerified)) {
         return res.status(400).json({
           error: `Service cannot be marked as COMPLETED until full payment is received and verified by Accounts (Pending: ₹${pendingAmt.toLocaleString('en-IN')}).`,
         });
       }
 
-      // Requirement: Deliverable must be submitted before service can be marked as COMPLETED
+      // Requirement: Deliverable must be submitted before service can be marked as COMPLETED (except DSC-only services)
       const dealDocuments = parentDeal?.documents || [];
-      if (!hasDeliverableDocument(dealDocuments)) {
+      if (!isDscOnlyService(currentService.serviceName) && !hasDeliverableDocument(dealDocuments)) {
         return res.status(400).json({
           error: `Service cannot be marked as COMPLETED because no filing deliverable or certificate has been submitted yet. Please upload and submit the filing deliverable certificate before completing this service.`,
         });
@@ -2457,6 +3538,16 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
     }
     if (notes !== undefined) {
       updateData.notes = notes;
+    }
+    const cleanOverdueReason = typeof overdueReason === 'string' ? overdueReason.trim() : '';
+    if (cleanOverdueReason) {
+      const baseNotes = (updateData.notes !== undefined ? updateData.notes : currentService.notes) || '';
+      const cleanedBase = baseNotes
+        .replace(/\[OVERDUE COMPLETION REASON\]:[^\n]*/gi, '')
+        .trim();
+      updateData.notes = cleanedBase
+        ? `${cleanedBase}\n[OVERDUE COMPLETION REASON]: ${cleanOverdueReason}`
+        : `[OVERDUE COMPLETION REASON]: ${cleanOverdueReason}`;
     }
     if (targetCompletionDate !== undefined) {
       const isOpsManager = req.user.role === 'ADMIN' || req.user.email === 'ops@corporatemart.com' || (req.user.fullName || '').toLowerCase().includes('manager');
@@ -2494,13 +3585,29 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
 
     let newDealTotal = null;
     if (updateData.serviceFee !== undefined) {
-      const allServices = await prisma.dealService.findMany({
-        where: { dealId: req.params.id },
-      });
-      newDealTotal = allServices.reduce((sum, s) => sum + (parseFloat(s.serviceFee) || 0), 0);
+      const [dealMeta, allServices] = await Promise.all([
+        prisma.deal.findUnique({
+          where: { id: req.params.id },
+          select: { receivingAccount: true, amountReceived: true },
+        }),
+        prisma.dealService.findMany({
+          where: { dealId: req.params.id },
+        }),
+      ]);
+      const isNonGstAcc = ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(
+        String(dealMeta?.receivingAccount || '').trim().toLowerCase()
+      );
+      const sumServiceFee = allServices.reduce((sum, s) => sum + (parseFloat(s.serviceFee) || 0), 0);
+      newDealTotal = isNonGstAcc ? Math.round(sumServiceFee) : Math.round(sumServiceFee * 1.18);
+      const verifiedReceived = parseFloat(dealMeta?.amountReceived) || 0;
+      const newPending = Math.max(0, newDealTotal - verifiedReceived);
       await prisma.deal.update({
         where: { id: req.params.id },
-        data: { totalAmount: newDealTotal },
+        data: {
+          totalAmount: newDealTotal,
+          pendingAmount: newPending,
+          paymentType: newPending > 0 ? 'PART_PAYMENT' : 'FULL_PAYMENT',
+        },
       });
     }
 
@@ -2512,11 +3619,13 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
       ? ` Assigned to: ${updatedService.assignedOpsUser?.fullName || 'Unassigned'}.`
       : '';
 
+    const overdueMsg = cleanOverdueReason ? ` Overdue Completion Reason: "${cleanOverdueReason}".` : '';
+
     await recordAuditLog({
       dealId: req.params.id,
       userId: req.user.id,
       action: 'SERVICE_MILESTONE_UPDATED',
-      remarks: `Service "${updatedService.serviceName}" updated.${assignMsg}${updateData.status ? ` Status: ${updatedService.status}.` : ''}${feeMsg}`,
+      remarks: `Service "${updatedService.serviceName}" updated.${assignMsg}${updateData.status ? ` Status: ${updatedService.status}.` : ''}${feeMsg}${overdueMsg}`,
     });
 
     if (updateData.status === 'COMPLETED') {
@@ -2612,8 +3721,11 @@ router.post('/:id/service-complete', authenticateToken, requireRoles('OPERATIONS
       });
     }
 
-    // Check if deliverable certificate is uploaded
-    const hasDeliverable = deal.documents.some((d) => d.documentType === 'FINAL_DELIVERABLE_CERTIFICATE');
+    // Check if deliverable certificate is uploaded (not required if all services are DSC-only)
+    const allDscOnly =
+      (deal.services || []).length > 0 && deal.services.every((s) => isDscOnlyService(s.serviceName));
+    const hasDeliverable =
+      allDscOnly || deal.documents.some((d) => d.documentType === 'FINAL_DELIVERABLE_CERTIFICATE');
     if (!hasDeliverable) {
       return res.status(400).json({ error: 'Please upload the final deliverable/certificate before completing the service.' });
     }
@@ -2811,23 +3923,59 @@ router.post('/:id/rm-communication', authenticateToken, requireRoles('RM', 'ADMI
 });
 
 // -----------------------------------------------------------------------------
-// DELETE /api/deals/:id - Delete a Deal and all its related records
+// DELETE /api/deals/:id - Archive full snapshot and Delete a Deal
 // -----------------------------------------------------------------------------
 router.delete('/:id', authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
     const deal = await prisma.deal.findUnique({
       where: { id },
-      include: { client: true },
+      include: {
+        client: { include: { directors: true } },
+        bdm: { select: { id: true, fullName: true, email: true, phone: true } },
+        coBdms: { select: { id: true, fullName: true, email: true, phone: true } },
+        assignedAccountsUser: { select: { id: true, fullName: true, email: true } },
+        assignedLegalUser: { select: { id: true, fullName: true, email: true } },
+        assignedOpsUser: { select: { id: true, fullName: true, email: true } },
+        services: {
+          include: {
+            assignedOpsUser: { select: { id: true, fullName: true, email: true } },
+          },
+        },
+        payments: { orderBy: { trancheNumber: 'asc' } },
+        documents: { orderBy: { createdAt: 'desc' } },
+        renewals: true,
+        auditLogs: {
+          include: { user: { select: { id: true, fullName: true, email: true, role: true } } },
+          orderBy: { createdAt: 'desc' },
+        },
+      },
     });
 
     if (!deal) {
       return res.status(404).json({ error: 'Deal not found.' });
     }
 
-    // Admins and BDM owners can delete
-    if (req.user.role !== 'ADMIN' && req.user.id !== deal.bdmId && req.user.role !== 'BDM') {
-      return res.status(403).json({ error: 'Permission denied. Only Admins or BDMs can delete deals.' });
+    // Only Admin can delete deals (except automatic rollback of a just-created deal whose upload failed)
+    const isFreshOwnUploadRollback =
+      req.query.rollback === 'true' &&
+      req.user.role === 'BDM' &&
+      deal.bdmId === req.user.id &&
+      Date.now() - new Date(deal.createdAt).getTime() <= 5 * 60 * 1000;
+
+    if (req.user.role !== 'ADMIN' && !isFreshOwnUploadRollback) {
+      return res.status(403).json({ error: 'Permission denied. Only Admins can delete deals.' });
+    }
+
+    if (req.query.rollback !== 'true') {
+      await archiveDeletedRecord({
+        recordType: 'DEAL',
+        originalId: deal.id,
+        recordCode: deal.dealCode,
+        title: deal.client?.companyName || deal.client?.clientName || deal.dealCode,
+        deletedByUser: req.user,
+        snapshot: deal,
+      });
     }
 
     await prisma.$transaction(async (tx) => {
@@ -2995,6 +4143,81 @@ router.post('/test-email', authenticateToken, async (req, res) => {
 });
 
 /**
+ * PATCH /api/deals/:id/receiving-account
+ * Admin & BDM: Change the payment receiving account on a deal (and sync payment accountName & service GST).
+ */
+router.patch('/:id/receiving-account', authenticateToken, requireRoles('ADMIN', 'BDM'), async (req, res) => {
+  try {
+    const { receivingAccount } = req.body;
+    const cleanAccount = String(receivingAccount || '').trim();
+    if (!cleanAccount) {
+      return res.status(400).json({ error: 'Receiving account name is required.' });
+    }
+
+    const existing = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: { services: true, payments: true, coBdms: { select: { id: true } } },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    if (
+      req.user.role === 'BDM' &&
+      existing.bdmId !== req.user.id &&
+      !(existing.coBdms || []).some((cb) => cb.id === req.user.id)
+    ) {
+      return res.status(403).json({ error: 'You are only authorized to update receiving account on your own deals.' });
+    }
+
+    const previousAccount = existing.receivingAccount || 'Not Set';
+    const isNonGst = ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(
+      cleanAccount.toLowerCase()
+    );
+
+    await prisma.$transaction(async (tx) => {
+      await tx.deal.update({
+        where: { id: existing.id },
+        data: { receivingAccount: cleanAccount },
+      });
+
+      await tx.payment.updateMany({
+        where: { dealId: existing.id },
+        data: { accountName: cleanAccount },
+      });
+
+      for (const svc of existing.services || []) {
+        const nextGovtFee = isNonGst ? 0 : Math.round((Number(svc.serviceFee) || 0) * 0.18);
+        await tx.dealService.update({
+          where: { id: svc.id },
+          data: { govtFee: nextGovtFee },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          dealId: existing.id,
+          userId: req.user.id,
+          action: 'RECEIVING_ACCOUNT_UPDATED',
+          fromStage: existing.stage,
+          toStage: existing.stage,
+          remarks: `${req.user.role === 'ADMIN' ? 'Admin' : 'BDM'} ${req.user.fullName} changed receiving account from "${previousAccount}" to "${cleanAccount}".`,
+        },
+      });
+    });
+
+    return res.json({
+      success: true,
+      receivingAccount: cleanAccount,
+      message: `Receiving account updated to "${cleanAccount}".`,
+    });
+  } catch (err) {
+    console.error('Update receiving account failed:', err);
+    return res.status(500).json({ error: err.message || 'Failed to update receiving account.' });
+  }
+});
+
+/**
  * PATCH /api/deals/:id/count-in-last-month
  * Admin-only: Move a deal and all its connected payments/services/achievements into a chosen date in last month.
  */
@@ -3093,6 +4316,173 @@ router.patch('/:id/count-in-last-month', authenticateToken, requireRoles('ADMIN'
   } catch (err) {
     console.error('Count in last month failed:', err);
     return res.status(500).json({ error: err.message || 'Failed to move deal to last month.' });
+  }
+});
+
+async function markMatchingLeadsClosedWon({ lmsLeadId, clientPhone, clientEmail, companyName }) {
+  try {
+    if (lmsLeadId && typeof lmsLeadId === 'string') {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "leads" SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW() WHERE "id" = $1`,
+        lmsLeadId
+      );
+    }
+
+    const cleanPhoneDigits = String(clientPhone || '').replace(/\D/g, '');
+    const phone10 = cleanPhoneDigits.length >= 10 ? cleanPhoneDigits.slice(-10) : '';
+    const cleanEmail = String(clientEmail || '').trim().toLowerCase();
+    const cleanCompany = String(companyName || '').trim().toLowerCase();
+
+    const matchConditions = [];
+    const matchParams = [];
+    if (phone10.length === 10) {
+      matchParams.push(phone10);
+      matchConditions.push(`RIGHT(REGEXP_REPLACE(COALESCE("mobileNo", ''), '\\D', '', 'g'), 10) = $${matchParams.length}`);
+    }
+    if (cleanEmail) {
+      matchParams.push(cleanEmail);
+      matchConditions.push(`LOWER(TRIM(COALESCE("emailId", ''))) = $${matchParams.length}`);
+    }
+    if (cleanCompany) {
+      matchParams.push(cleanCompany);
+      matchConditions.push(`LOWER(TRIM(COALESCE("companyName", ''))) = $${matchParams.length}`);
+    }
+
+    if (matchConditions.length > 0) {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "leads"
+         SET "leadStatus" = 'CLOSED_WON', "updatedAt" = NOW()
+         WHERE "leadStatus" NOT IN ('CLOSED_WON', 'CLOSED_LOST')
+           AND (${matchConditions.join(' OR ')})`,
+        ...matchParams
+      );
+    }
+  } catch (leadErr) {
+    console.warn('[Deals] Failed to mark matching LMS lead as CLOSED_WON:', leadErr.message);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// POST /api/deals/:id/notify-created - Send deferred DEAL_CREATED client email & mark LMS lead won
+// -----------------------------------------------------------------------------
+router.post('/:id/notify-created', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res) => {
+  try {
+    const deal = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: {
+        client: true,
+        payments: { where: { trancheNumber: 0 }, select: { id: true } },
+      },
+    });
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+    const isPreCrmDeal = (deal.payments || []).length > 0;
+    if (isPreCrmDeal) {
+      return res.json({ skipped: true, reason: 'Pre-CRM deal' });
+    }
+
+    const priorDealsCount = await prisma.deal.count({
+      where: { clientId: deal.clientId, id: { not: deal.id } },
+    });
+    const isRepeatClient = priorDealsCount > 0;
+
+    let portalCredentials = null;
+    if (!isRepeatClient && typeof provisionClientPortalAccount === 'function') {
+      portalCredentials = await provisionClientPortalAccount({
+        name: deal.client?.clientName,
+        companyName: deal.client?.companyName,
+        email: deal.client?.email,
+        phone: deal.client?.phone,
+      });
+    }
+
+    await notifyCustomerStageChange({
+      dealId: deal.id,
+      event: 'DEAL_CREATED',
+      notes: `Deal ${deal.dealCode} initialized by BDM ${req.user.fullName} and forwarded to Accounts verification queue.`,
+      isRepeatClient,
+      portalCredentials,
+    });
+
+    await markMatchingLeadsClosedWon({
+      lmsLeadId: req.body?.lmsLeadId,
+      clientPhone: deal.client?.phone,
+      clientEmail: deal.client?.email,
+      companyName: deal.client?.companyName,
+    });
+
+    return res.json({ success: true });
+  } catch (err) {
+    console.warn('[Deals] Deferred notification warning:', err.message);
+    return res.json({ success: false, warning: err.message });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// POST /api/deals/:id/rm-review-reminder - RM sends "Application Under Review" email
+// -----------------------------------------------------------------------------
+router.post('/:id/rm-review-reminder', authenticateToken, requireRoles('RM', 'ADMIN'), async (req, res) => {
+  try {
+    const deal = await prisma.deal.findUnique({
+      where: { id: req.params.id },
+      include: {
+        client: true,
+        services: true,
+      },
+    });
+
+    if (!deal) {
+      return res.status(404).json({ error: 'Deal not found.' });
+    }
+
+    const clientEmail = (deal.client?.email || '').trim();
+    if (!clientEmail || !clientEmail.includes('@')) {
+      return res.status(400).json({ error: 'Client email address is missing or invalid on this deal.' });
+    }
+
+    const clientName = deal.client?.clientName || deal.client?.companyName || 'Valued Client';
+    const companyName = deal.client?.companyName || deal.dealCode;
+    const serviceNames = (deal.services || []).map((s) => s.serviceName).filter(Boolean);
+
+    await sendEmail({
+      to: clientEmail,
+      subject: `Application Status Update: Under Review at Centers — ${companyName} (${deal.dealCode})`,
+      html: `
+        <div style="font-family: Arial, sans-serif; color: #1e293b; font-size: 14px; line-height: 1.6; max-width: 600px;">
+          <p>Dear <strong>${clientName}</strong>,</p>
+          <p>Greetings from <strong>CorporateMart</strong>.</p>
+          <p>We would like to assure you that your application for <strong>${companyName}</strong> (Reference: <strong>${deal.dealCode}</strong>) is currently <strong>under review at the respective centers / authorities</strong>.</p>
+          ${
+            serviceNames.length > 0
+              ? `<p style="margin: 12px 0 6px;"><strong>Services in Progress:</strong></p>
+                 <ul style="margin: 0 0 12px; padding-left: 18px; color: #334155;">
+                   ${serviceNames.map((name) => `<li>${name}</li>`).join('')}
+                 </ul>`
+              : ''
+          }
+          <p>Our team is actively tracking the review process and will notify you immediately as soon as there is any update or approval from the center.</p>
+          <p style="margin-top: 20px; color: #475569;">Warm regards,<br/><strong>Relationship Management Team</strong><br/>CorporateMart</p>
+        </div>
+      `,
+    });
+
+    await recordAuditLog({
+      dealId: deal.id,
+      userId: req.user.id,
+      action: 'RM_REVIEW_REMINDER_SENT',
+      fromStage: deal.stage,
+      toStage: deal.stage,
+      remarks: `RM ${req.user.fullName} sent "Application Under Review in Centers" reminder email to ${clientEmail}.`,
+    });
+
+    return res.json({
+      message: `Reminder email sent to ${clientEmail}`,
+      emailedTo: clientEmail,
+    });
+  } catch (error) {
+    console.error('RM review reminder email error:', error);
+    return res.status(500).json({ error: 'Failed to send reminder email.' });
   }
 });
 

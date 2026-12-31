@@ -73,6 +73,16 @@ export const OPS_DOCUMENT_TYPES = [
   { value: 'DSC_TOKEN', label: 'DSC / Token Document' },
 ];
 
+const isDscOnlyService = (serviceName) => {
+  const normalized = String(serviceName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return (
+    normalized === 'dsc' ||
+    normalized === 'dsc registration' ||
+    normalized === 'digital signature certificate' ||
+    normalized === 'digital signature certificate (dsc)'
+  );
+};
+
 // -----------------------------------------------------------------------------
 // EXPERTISE SECTORS CONFIGURATION (Mock Data - Swappable with Real List Later)
 // -----------------------------------------------------------------------------
@@ -83,7 +93,7 @@ export const EXPERTISE_SECTORS = [
     icon: Award,
     badgeColor: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     description: 'ISO 9001/14001, CE Mark, Halal, GMP, Startup India, MSME/Udyam, Trademark & Compliance',
-    keywords: ['iso', 'certification', 'halal', 'ce', 'gmp', 'startup', 'msme', 'udyam', 'gst', 'compliance', 'audit', 'trademark', 'incorporation', 'gem'],
+    keywords: ['iso', 'certification', 'halal', 'ce', 'gmp', 'startup', 'dsc', 'msme', 'udyam', 'gst', 'compliance', 'audit', 'trademark', 'incorporation', 'gem'],
     specialists: ['RONAK DONGA', 'PRUTHVI THAKOR', 'M MahaLakshmi', 'Akash Prajapati (Accounts)', 'Operation Manager'],
   },
   {
@@ -235,8 +245,8 @@ const MOCK_TEAM_SPECIALISTS = [
     fullName: 'Kuldeep',
     email: 'kuldeep@internal.corporatemart.com',
     phone: '',
-    sectorId: 'CERTIFICATION',
-    designation: 'Managed by Operation Manager',
+    sectorId: 'OTHER',
+    designation: 'Application (Managed by Operation Manager)',
     isManagerHandled: true,
   },
   {
@@ -244,8 +254,8 @@ const MOCK_TEAM_SPECIALISTS = [
     fullName: 'Rahul',
     email: 'rahul@internal.corporatemart.com',
     phone: '',
-    sectorId: 'CERTIFICATION',
-    designation: 'Managed by Operation Manager',
+    sectorId: 'OTHER',
+    designation: 'Application (Managed by Operation Manager)',
     isManagerHandled: true,
   },
   {
@@ -253,8 +263,8 @@ const MOCK_TEAM_SPECIALISTS = [
     fullName: 'Nirav',
     email: 'nirav@internal.corporatemart.com',
     phone: '',
-    sectorId: 'CERTIFICATION',
-    designation: 'Managed by Operation Manager',
+    sectorId: 'OTHER',
+    designation: 'Application (Managed by Operation Manager)',
     isManagerHandled: true,
   },
   {
@@ -262,8 +272,17 @@ const MOCK_TEAM_SPECIALISTS = [
     fullName: 'Sourav',
     email: 'sourav@internal.corporatemart.com',
     phone: '',
-    sectorId: 'CERTIFICATION',
-    designation: 'Managed by Operation Manager',
+    sectorId: 'OTHER',
+    designation: 'Application (Managed by Operation Manager)',
+    isManagerHandled: true,
+  },
+  {
+    id: 'mock-shivram',
+    fullName: 'Shivram',
+    email: 'shivram@internal.corporatemart.com',
+    phone: '',
+    sectorId: 'OTHER',
+    designation: 'Application (Managed by Operation Manager)',
     isManagerHandled: true,
   },
 ];
@@ -602,7 +621,7 @@ function DealDossierDocumentsView({ deal, isManager, onPreview, onDelete }) {
   );
 }
 
-export default function OperationsWorkbench({ currentUser, onRefreshParent, onOpenDossier }) {
+export default function OperationsWorkbench({ currentUser, opsTab, onOpsTabChange, onRefreshParent, onOpenDossier }) {
   // Role Detection: Manager (Vikram Singh / Admin) vs Execution Specialist (Priya, Amit, Rahul, etc.)
   const isManager = Boolean(
     currentUser?.role === 'ADMIN' ||
@@ -613,7 +632,15 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
   // Navigation Tabs:
   // Manager: 'allocation' | 'team' | 'dossier'
   // Specialist: 'my_tasks' (Unified Tasks & Dossier) | 'pool'
-  const [activeTab, setActiveTab] = useState(isManager ? 'allocation' : 'my_tasks');
+  const [activeTab, setActiveTab] = useState(
+    opsTab || (isManager ? 'allocation' : 'my_tasks')
+  );
+
+  useEffect(() => {
+    if (opsTab && opsTab !== activeTab) {
+      setActiveTab(opsTab);
+    }
+  }, [opsTab]);
 
   useEffect(() => {
     if (isManager) {
@@ -652,6 +679,23 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
 
   // Staged Milestone Status Map (tracks milestone set to COMPLETED before deliverable upload & submission)
   const [milestoneStatusMap, setMilestoneStatusMap] = useState({});
+  const [overdueReasonMap, setOverdueReasonMap] = useState({}); // serviceId -> reason string
+  const [overdueReasonModal, setOverdueReasonModal] = useState(null); // { dealId, serviceId, serviceName, dealCode, deadline }
+  const [overdueReasonInput, setOverdueReasonInput] = useState('');
+  const [dismissedOverdueReasonIds, setDismissedOverdueReasonIds] = useState(() => {
+    try {
+      const raw = localStorage.getItem('cm_ops_mgr_seen_overdue_reasons');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const extractOverdueReason = (notes) => {
+    const match = String(notes || '').match(/\[OVERDUE COMPLETION REASON\]:\s*([^\n]+)/i);
+    return match ? match[1].trim() : '';
+  };
 
   // Filters for Specialist & Manager
   const [searchQuery, setSearchQuery] = useState('');
@@ -785,12 +829,17 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
         const systemAgeDays = systemStartRaw
           ? Math.max(0, Math.floor((now.getTime() - new Date(systemStartRaw).getTime()) / (1000 * 60 * 60 * 24)))
           : 0;
+        const preCrmPayment = Array.isArray(d.payments)
+          ? d.payments.find((p) => p.trancheNumber === 0)
+          : null;
 
         list.push({
           ...s,
           dealId: d.id,
           dealCode: d.dealCode,
           dealStage: d.stage,
+          isPreCrm: Boolean(preCrmPayment),
+          preCrmAmount: Number(preCrmPayment?.amount || 0),
           companyName: d.client?.companyName || 'N/A',
           clientName: d.client?.clientName || 'N/A',
           clientPhone: d.client?.phone || 'N/A',
@@ -916,14 +965,14 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
   );
 
   useEffect(() => {
-    if (loading || !isDualOpsUser || !overdueSignature) {
-      if (!overdueSignature) setShowOverduePopup(false);
+    if (isManager || loading || !isDualOpsUser || !overdueSignature) {
+      if (isManager || !overdueSignature) setShowOverduePopup(false);
       return;
     }
     if (dismissedOverdueSig !== overdueSignature) {
       setShowOverduePopup(true);
     }
-  }, [loading, isDualOpsUser, overdueSignature, dismissedOverdueSig]);
+  }, [isManager, loading, isDualOpsUser, overdueSignature, dismissedOverdueSig]);
 
   const handleDismissOverduePopup = () => {
     setDismissedOverdueSig(overdueSignature);
@@ -1015,8 +1064,32 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
     : 'PENDING';
   const isMilestoneSetToComplete = currentMilestone === 'COMPLETED';
 
-  const isKinjalHandoverService = (s) =>
-    Boolean((s?.notes || '').toLowerCase().includes('pitch deck is sent to client'));
+  const isKinjalUser = (u) =>
+    Boolean(
+      u &&
+      ((u.email || '').toLowerCase().trim() === 'kinjal.pandya@corporatemart.com' ||
+        (u.fullName || '').toLowerCase().includes('kinjal'))
+    );
+
+  const kinjalUserIds = useMemo(() => {
+    const ids = new Set();
+    (opsTeam || []).forEach((m) => {
+      if (isKinjalUser(m) && m.id) ids.add(m.id);
+    });
+    if (isKinjalUser(currentUser) && currentUser?.id) ids.add(currentUser.id);
+    return ids;
+  }, [opsTeam, currentUser]);
+
+  const isKinjalHandoverService = (s) => {
+    if (!s) return false;
+    if ((s.notes || '').toLowerCase().includes('pitch deck is sent to client')) return true;
+    if (s.sectorId === 'PITCH_DECK' && kinjalUserIds.size > 0) {
+      return (s.deal?.documents || []).some(
+        (doc) => doc.documentType === 'FINAL_DELIVERABLE_CERTIFICATE' && kinjalUserIds.has(doc.uploadedByUserId)
+      );
+    }
+    return false;
+  };
 
   // Filtered Services for Manager View
   const filteredServices = useMemo(() => {
@@ -1044,17 +1117,18 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
       } else if (selectedAssigneeFilter !== 'ALL') {
         if (selectedStatusFilter === 'COMPLETED') {
           const selectedMember = (opsTeam || []).find((m) => m.id === selectedAssigneeFilter);
-          const isSelectedKinjal = Boolean(
-            selectedMember &&
-            ((selectedMember.email || '').toLowerCase().trim() === 'kinjal.pandya@corporatemart.com' ||
-              (selectedMember.fullName || '').toLowerCase().includes('kinjal'))
-          );
-          if (statusUpper === 'COMPLETED') {
-            if (s.assignedOpsUserId !== selectedAssigneeFilter) return false;
-          } else if (isKinjalHandoverService(s)) {
-            if (!isSelectedKinjal) return false;
+          const isSelectedKinjal = isKinjalUser(selectedMember);
+          if (isSelectedKinjal) {
+            if (
+              !(statusUpper === 'COMPLETED' && s.assignedOpsUserId === selectedAssigneeFilter) &&
+              !isKinjalHandoverService(s)
+            ) {
+              return false;
+            }
           } else {
-            return false;
+            if (statusUpper !== 'COMPLETED' || s.assignedOpsUserId !== selectedAssigneeFilter) {
+              return false;
+            }
           }
         } else if (s.assignedOpsUserId !== selectedAssigneeFilter) {
           return false;
@@ -1112,10 +1186,20 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
       const assigned = allServices.filter(
         (s) => s.assignedOpsUserId === member.id || (member.email && s.assignedOpsUser?.email === member.email)
       );
+      const assignedIds = new Set(assigned.map((s) => s.id));
+      const kinjalExtraCompleted = isKinjalUser(member)
+        ? allServices.filter((s) => !assignedIds.has(s.id) && isKinjalHandoverService(s))
+        : [];
       const inProgress = assigned.filter((s) => ['IN_PROGRESS', 'DRAFT_SHARED', 'GOVT_SUBMITTED', 'QUERY_RAISED', 'APPROVED'].includes(s.status));
-      const completed = assigned.filter((s) => s.status === 'COMPLETED');
-      const overdue = assigned.filter((s) => s.isOverdue);
-      const completionRate = assigned.length > 0 ? Math.round((completed.length / assigned.length) * 100) : 0;
+      const hold = assigned.filter((s) => s.status === 'HOLD');
+      const completed = [
+        ...assigned.filter((s) => s.status === 'COMPLETED' || (isKinjalUser(member) && isKinjalHandoverService(s))),
+        ...kinjalExtraCompleted,
+      ];
+      const overdue = assigned.filter((s) => s.isOverdue && s.status !== 'HOLD');
+      const totalAssignedCount = assigned.length + kinjalExtraCompleted.length;
+      const countableTotalCount = Math.max(0, totalAssignedCount - hold.length);
+      const completionRate = countableTotalCount > 0 ? Math.round((completed.length / countableTotalCount) * 100) : 0;
 
       // Find matching sector for this member
       const matchingSector = EXPERTISE_SECTORS.find((sec) =>
@@ -1124,17 +1208,17 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
 
       return {
         ...member,
-        sectorName: matchingSector.name,
+        sectorName: member.isManagerHandled ? 'Application' : matchingSector.name,
         badgeColor: matchingSector.badgeColor,
-        totalAssigned: assigned.length,
+        totalAssigned: totalAssignedCount,
         inProgress: inProgress.length,
         completed: completed.length,
         overdue: overdue.length,
         completionRate,
-        tasks: assigned,
+        tasks: [...assigned, ...kinjalExtraCompleted],
       };
     });
-  }, [opsTeam, allServices]);
+  }, [opsTeam, allServices, kinjalUserIds]);
 
   // ---------------------------------------------------------------------------
   // SERVICE & MILESTONE UPDATE HANDLERS
@@ -1164,7 +1248,7 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
         const receivedAmt = Math.round(Number(deal?.amountReceived || 0));
         const pendingAmt = Math.max(0, Math.round(Number(deal?.pendingAmount ?? (totalAmt - receivedAmt))));
         const hasUnverified = (deal?.payments || []).some((p) => p.status !== 'VERIFIED');
-        if (pendingAmt > 0 || hasUnverified || !deal?.isAccountsVerified) {
+        if (!isCurrentUserKinjal && (pendingAmt > 0 || hasUnverified || !deal?.isAccountsVerified)) {
           toast.error(
             `Service cannot be marked as COMPLETED until full payment is received and verified by Accounts (Pending: ₹${pendingAmt.toLocaleString('en-IN')}).`,
             'Full Payment Required'
@@ -1176,7 +1260,7 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
           return;
         }
 
-        // Requirement: If deliverable not submitted, service cannot complete
+        // Requirement: If deliverable not submitted, service cannot complete (except DSC-only services)
         const docs = deal?.documents || [];
         const hasDeliverable = docs.some(
           (d) =>
@@ -1186,7 +1270,7 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
             d.title?.toLowerCase().includes('certificate')
         );
 
-        if (!hasDeliverable) {
+        if (!isDscOnlyService(svc?.serviceName) && !hasDeliverable) {
           toast.error(
             'Service cannot be completed because no deliverable certificate has been submitted yet. Please upload and submit the deliverable certificate first.',
             'Deliverable Required'
@@ -1393,7 +1477,7 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
       const receivedAmt = Math.round(Number(deal?.amountReceived || 0));
       const pendingAmt = Math.max(0, Math.round(Number(deal?.pendingAmount ?? (totalAmt - receivedAmt))));
       const hasUnverified = (deal?.payments || []).some((p) => p.status !== 'VERIFIED');
-      if (pendingAmt > 0 || hasUnverified || !deal?.isAccountsVerified) {
+      if (!isCurrentUserKinjal && (pendingAmt > 0 || hasUnverified || !deal?.isAccountsVerified)) {
         toast.error(
           `Cannot select COMPLETED until full payment is received and verified by Accounts (Pending: ₹${pendingAmt.toLocaleString('en-IN')}).`,
           'Full Payment Required'
@@ -1401,6 +1485,21 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
         setFeedback({
           type: 'error',
           message: `Cannot mark as COMPLETED until full payment is received and verified by Accounts (Pending: ₹${pendingAmt.toLocaleString('en-IN')}).`,
+        });
+        return;
+      }
+
+      const isSvcOverdue = Boolean(
+        svc?.targetCompletionDate && new Date(svc.targetCompletionDate) < new Date()
+      );
+      if (isSvcOverdue && !overdueReasonMap[serviceId]) {
+        setOverdueReasonInput('');
+        setOverdueReasonModal({
+          dealId,
+          serviceId,
+          serviceName: svc.serviceName,
+          dealCode: deal?.dealCode || '',
+          deadline: svc.targetCompletionDate,
         });
         return;
       }
@@ -1448,6 +1547,116 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
     setDeliverableSlots((prev) =>
       prev.map((slot) => (slot.id === id ? { ...slot, [field]: value } : slot))
     );
+  };
+
+  const handleCompleteDscService = async (dealId, serviceId) => {
+    if (!dealId || !serviceId) return;
+
+    const svc = allServices.find((s) => s.id === serviceId);
+    if (svc?.status === 'COMPLETED') {
+      toast.warning(
+        'This service has already been completed and is locked.',
+        'Service Locked'
+      );
+      return;
+    }
+
+    const currentMilestone = milestoneStatusMap[serviceId] || svc?.status;
+    if (currentMilestone !== 'COMPLETED') {
+      toast.error(
+        'Milestone status must be set to COMPLETED before marking DSC as completed & sent.',
+        'Milestone Incomplete'
+      );
+      return;
+    }
+
+    const targetDeal = (deals || []).find((d) => d.id === dealId) || activeDeal;
+    const totalAmt = Math.round(Number(targetDeal?.totalAmount || 0));
+    const receivedAmt = Math.round(Number(targetDeal?.amountReceived || 0));
+    const pendingAmt = Math.max(0, Math.round(Number(targetDeal?.pendingAmount ?? (totalAmt - receivedAmt))));
+    const hasUnverified = (targetDeal?.payments || []).some((p) => p.status !== 'VERIFIED');
+    if (pendingAmt > 0 || hasUnverified || !targetDeal?.isAccountsVerified) {
+      toast.error(
+        `Service cannot be marked as COMPLETED until full payment is received and verified by Accounts (Pending: ₹${pendingAmt.toLocaleString('en-IN')}).`,
+        'Full Payment Required'
+      );
+      return;
+    }
+
+    try {
+      setIsUploadingDoc(true);
+      setFeedback(null);
+
+      await api.patch(`/deals/${dealId}/services/${serviceId}`, {
+        status: 'COMPLETED',
+        completedAt: new Date().toISOString(),
+        ...(overdueReasonMap[serviceId] ? { overdueReason: overdueReasonMap[serviceId] } : {}),
+      });
+
+      setOverdueReasonMap((prev) => {
+        const next = { ...prev };
+        delete next[serviceId];
+        return next;
+      });
+      setMilestoneStatusMap((prev) => {
+        const next = { ...prev };
+        delete next[serviceId];
+        return next;
+      });
+
+      // Automatically sync deal stage when all services are completed
+      let dealAutoDelivered = false;
+      try {
+        const remainingIncomplete = (targetDeal?.services || []).filter(
+          (s) => s.id !== serviceId && s.status !== 'COMPLETED'
+        );
+        if (remainingIncomplete.length === 0) {
+          if (!targetDeal?.stage || targetDeal.stage === 'STAGE_06_OPERATIONS_PROCESSING') {
+            await api.post(`/deals/${dealId}/service-complete`, {
+              outcomeNotes: 'DSC completed and sent to client.',
+              skipEmail: true,
+            });
+          }
+          if (pendingAmt <= 0) {
+            await api.post(`/deals/${dealId}/final-delivery`, {
+              deliveryProof: 'DSC completed and sent to client.',
+              skipEmail: true,
+            });
+            dealAutoDelivered = true;
+          }
+        }
+      } catch (stageErr) {
+        console.warn('Auto stage transition notice:', stageErr.response?.data?.error || stageErr.message);
+      }
+
+      toast.success(
+        dealAutoDelivered
+          ? 'DSC marked as Completed & Sent, and deal moved to Completed & Delivered!'
+          : 'DSC marked as Completed & Sent!',
+        'Completed & Sent'
+      );
+      setFeedback({
+        type: 'success',
+        message: dealAutoDelivered
+          ? 'DSC marked as Completed & Sent, and deal moved to Completed & Delivered!'
+          : 'DSC marked as Completed & Sent!',
+      });
+
+      await fetchOpsData({ silent: true });
+      if (onRefreshParent) onRefreshParent();
+
+      setSelectedStatusFilter('COMPLETED');
+      setSelectedTaskId(serviceId);
+    } catch (err) {
+      console.error('Complete DSC service error:', err);
+      toast.error(err.response?.data?.error || 'Failed to mark DSC as completed & sent.', 'Completion Error');
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.error || 'Failed to mark DSC as completed & sent.',
+      });
+    } finally {
+      setIsUploadingDoc(false);
+    }
   };
 
   const handleSubmitAllDeliverables = async (dealId, serviceId) => {
@@ -1518,9 +1727,15 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
         await api.patch(`/deals/${dealId}/services/${serviceId}`, {
           status: 'COMPLETED',
           completedAt: new Date().toISOString(),
+          ...(overdueReasonMap[serviceId] ? { overdueReason: overdueReasonMap[serviceId] } : {}),
         });
       }
 
+      setOverdueReasonMap((prev) => {
+        const next = { ...prev };
+        delete next[serviceId];
+        return next;
+      });
       // Clear staged milestone
       setMilestoneStatusMap((prev) => {
         const next = { ...prev };
@@ -1763,54 +1978,10 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
           </div>
         </div>
 
-        {/* View Switcher Pills */}
-        <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 self-stretch md:self-auto justify-center">
-          {isManager ? (
-            <>
-              <button
-                onClick={() => setActiveTab('allocation')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'allocation'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <Briefcase className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Service Allocation Hub</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-indigo-50 text-indigo-700">
-                  {allServices.filter((s) => s.status !== 'COMPLETED').length}
-                </span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('team')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'team'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <Users className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Team & Expertise Capacity</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-50 text-emerald-700">
-                  {teamWorkload.length}
-                </span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('dossier')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'dossier'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <FileCheck className="w-3.5 h-3.5 text-cyan-600" />
-                <span>Deal Dossier & Dispatch</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-cyan-50 text-cyan-700">
-                  {myServices.filter((s) => s.status !== 'COMPLETED').length}
-                </span>
-              </button>
-            </>
-          ) : (
-            <>
+        <div className="flex flex-wrap items-center gap-2 self-stretch md:self-auto justify-end">
+          {/* View Switcher Pills (Only for dual-role non-OPERATIONS users; OPERATIONS tabs live in left sidebar) */}
+          {!isManager && currentUser?.role !== 'OPERATIONS' && (
+            <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 self-stretch md:self-auto justify-center">
               <button
                 onClick={() => setActiveTab('my_tasks')}
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${activeTab === 'my_tasks'
@@ -1838,8 +2009,34 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                   {poolServices.length}
                 </span>
               </button>
-            </>
+            </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              const list = activeTab === 'pool'
+                ? poolServices
+                : isManager
+                  ? services
+                  : myServices;
+              if (!list || list.length === 0) {
+                toast.warning('No operations services available to export.');
+                return;
+              }
+              const filename = activeTab === 'pool'
+                ? 'Operations_General_Pool.xlsx'
+                : isManager
+                  ? 'Operations_Services_Allocation_Report.xlsx'
+                  : 'My_Operations_Tasks.xlsx';
+              exportOpsServicesToCsv(list, filename);
+              toast.success('Operations report exported!');
+            }}
+            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow-sm cursor-pointer shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export Report</span>
+          </button>
         </div>
       </div>
 
@@ -1961,6 +2158,7 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                 <option value="PENDING">Pending</option>
                 <option value="IN_PROGRESS">Working on it</option>
                 <option value="DRAFT_SHARED">Draft shared</option>
+                <option value="HOLD">Hold</option>
                 <option value="COMPLETED">Completed</option>
                 <option value="ALL">All Statuses</option>
               </select>
@@ -2040,43 +2238,63 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                       const isSelected = activeTask?.id === svc.id;
                       const svcDeal = svc.deal || deals.find((d) => d.id === svc.dealId);
                       const docCount = svcDeal?.documents?.length || 0;
+                      const isPreCrmSvc = Boolean(svc.isPreCrm || svcDeal?.payments?.some((p) => p.trancheNumber === 0));
+                      const preCrmAmt = Number(svc.preCrmAmount || svcDeal?.payments?.find((p) => p.trancheNumber === 0)?.amount || 0);
 
                       return (
                         <div
                           key={svc.id}
                           onClick={() => setSelectedTaskId(svc.id)}
-                          className={`p-3 rounded-xl cursor-pointer transition border text-left ${isSelected
-                              ? 'bg-slate-50 border-slate-900 shadow-xs ring-1 ring-slate-900/20'
-                              : 'bg-white border-slate-200/70 hover:bg-slate-50 hover:border-slate-300'
+                          className={`p-3 rounded-xl cursor-pointer transition border text-left ${isPreCrmSvc
+                              ? isSelected
+                                ? 'bg-amber-50 border-amber-500 border-l-4 shadow-xs ring-1 ring-amber-500/40'
+                                : 'bg-amber-50/70 border-amber-300 border-l-4 border-l-amber-500 hover:bg-amber-50'
+                              : isSelected
+                                ? 'bg-slate-50 border-slate-900 shadow-xs ring-1 ring-slate-900/20'
+                                : 'bg-white border-slate-200/70 hover:bg-slate-50 hover:border-slate-300'
                             }`}
                         >
                           <div className="flex items-center justify-between gap-1.5">
-                            <span className="font-mono text-[11px] font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                              {svc.dealCode}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                              <span className="font-mono text-[11px] font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                                {svc.dealCode}
+                              </span>
+                              {isPreCrmSvc && (
+                                <span
+                                  className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                  title={`Remaining Payment • Already Collected: ₹${Math.round(preCrmAmt).toLocaleString('en-IN')}`}
+                                >
+                                  Remaining Payment
+                                </span>
+                              )}
+                            </div>
                             <span
                               className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${svc.status === 'COMPLETED' || svc.status === 'APPROVED'
                                   ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                  : svc.status === 'DRAFT_SHARED'
-                                    ? 'bg-sky-50 text-sky-800 border-sky-200'
-                                    : svc.status === 'GOVT_SUBMITTED'
-                                      ? 'bg-blue-50 text-blue-800 border-blue-200'
-                                      : svc.status === 'QUERY_RAISED'
-                                        ? 'bg-rose-50 text-rose-800 border-rose-200'
-                                        : svc.status === 'IN_PROGRESS'
-                                          ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                                  : svc.status === 'HOLD'
+                                    ? 'bg-orange-50 text-orange-800 border-orange-200'
+                                    : svc.status === 'DRAFT_SHARED'
+                                      ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                      : svc.status === 'GOVT_SUBMITTED'
+                                        ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                        : svc.status === 'QUERY_RAISED'
+                                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                          : svc.status === 'IN_PROGRESS'
+                                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                            : 'bg-slate-100 text-slate-700 border-slate-200'
                                 }`}
                             >
                               {svc.status === 'IN_PROGRESS'
                                 ? 'Working on it'
-                                : svc.status === 'DRAFT_SHARED'
-                                  ? 'Draft shared'
-                                  : svc.status === 'COMPLETED'
-                                    ? 'Completed'
-                                    : svc.status === 'PENDING'
-                                      ? 'Pending'
-                                      : svc.status?.replace(/_/g, ' ')}
+                                : svc.status === 'HOLD'
+                                  ? 'Hold'
+                                  : svc.status === 'DRAFT_SHARED'
+                                    ? 'Draft shared'
+                                    : svc.status === 'COMPLETED'
+                                      ? 'Completed'
+                                      : svc.status === 'PENDING'
+                                        ? 'Pending'
+                                        : svc.status?.replace(/_/g, ' ')}
                             </span>
                           </div>
 
@@ -2121,12 +2339,26 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                 {activeTask && activeDeal ? (
                   <div className="flex-1 overflow-y-auto p-5 space-y-5">
                     {/* WORKSPACE HEADER */}
-                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between pb-3.5 border-b border-slate-200 gap-3">
+                    <div
+                      className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
+                        activeDeal.payments?.some((p) => p.trancheNumber === 0)
+                          ? 'p-3.5 rounded-xl bg-amber-50/80 border border-amber-300 border-l-4 border-l-amber-500'
+                          : 'pb-3.5 border-b border-slate-200'
+                      }`}
+                    >
                       <div>
-                        <div className="flex items-center space-x-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-xs font-bold text-slate-800 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200">
                             {activeDeal.dealCode}
                           </span>
+                          {activeDeal.payments?.some((p) => p.trancheNumber === 0) && (
+                            <span
+                              className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                              title={`Remaining Payment • Already Collected: ₹${Math.round(Number(activeDeal.payments.find((p) => p.trancheNumber === 0)?.amount || 0)).toLocaleString('en-IN')}`}
+                            >
+                              Remaining Payment
+                            </span>
+                          )}
                           <h3 className="text-base font-bold text-slate-900">{activeDeal.client?.companyName || activeTask.companyName}</h3>
                           <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${activeTask.sectorBadge}`}>
                             {activeTask.sectorName}
@@ -2188,7 +2420,9 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                         const receivedDealAmt = Math.round(Number(activeDeal.amountReceived || 0));
                         const pendingDealAmt = Math.max(0, Math.round(Number(activeDeal.pendingAmount ?? (totalDealAmt - receivedDealAmt))));
                         const hasUnverifiedPymts = (activeDeal.payments || []).some((p) => p.status !== 'VERIFIED');
-                        const isPaymentPending = pendingDealAmt > 0 || hasUnverifiedPymts || !activeDeal.isAccountsVerified;
+                        const isPaymentPending =
+                          !isCurrentUserKinjal &&
+                          (pendingDealAmt > 0 || hasUnverifiedPymts || !activeDeal.isAccountsVerified);
                         const activeDealDocs = activeDeal.documents || [];
                         const hasDeliverableUploaded = activeDealDocs.some(
                           (d) =>
@@ -2225,22 +2459,25 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                                     ? 'bg-emerald-50 text-emerald-800 border-emerald-300 cursor-not-allowed opacity-90'
                                     : currentMilestone === 'COMPLETED'
                                       ? 'bg-emerald-50 text-emerald-800 border-emerald-300 ring-2 ring-emerald-400'
-                                      : currentMilestone === 'DRAFT_SHARED'
-                                        ? 'bg-sky-50 text-sky-800 border-sky-300'
-                                        : currentMilestone === 'APPROVED'
-                                        ? 'bg-teal-50 text-teal-800 border-teal-300'
-                                        : currentMilestone === 'GOVT_SUBMITTED'
-                                          ? 'bg-blue-50 text-blue-800 border-blue-300'
-                                          : currentMilestone === 'QUERY_RAISED'
-                                            ? 'bg-rose-50 text-rose-800 border-rose-300'
-                                            : currentMilestone === 'IN_PROGRESS'
-                                              ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                              : 'bg-white text-slate-700 border-slate-300'
+                                      : currentMilestone === 'HOLD'
+                                        ? 'bg-orange-50 text-orange-800 border-orange-300'
+                                        : currentMilestone === 'DRAFT_SHARED'
+                                          ? 'bg-sky-50 text-sky-800 border-sky-300'
+                                          : currentMilestone === 'APPROVED'
+                                          ? 'bg-teal-50 text-teal-800 border-teal-300'
+                                          : currentMilestone === 'GOVT_SUBMITTED'
+                                            ? 'bg-blue-50 text-blue-800 border-blue-300'
+                                            : currentMilestone === 'QUERY_RAISED'
+                                              ? 'bg-rose-50 text-rose-800 border-rose-300'
+                                              : currentMilestone === 'IN_PROGRESS'
+                                                ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                                : 'bg-white text-slate-700 border-slate-300'
                                   }`}
                               >
                                 <option value="PENDING">Pending</option>
                                 <option value="IN_PROGRESS">Working on it</option>
                                 <option value="DRAFT_SHARED">Draft shared</option>
+                                <option value="HOLD">Hold</option>
                                 <option
                                   value="COMPLETED"
                                   disabled={isPaymentPending && !isServiceLocked}
@@ -2433,6 +2670,61 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
 
                     {/* 4. FILING DELIVERABLE(S) SUBMISSION GATE */}
                     <div className="bg-white border border-slate-200 rounded-xl p-4.5 space-y-3.5 shadow-xs">
+                      {isDscOnlyService(activeTask?.serviceName) ? (
+                        <>
+                          <div>
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                              <FileCheck className="w-4 h-4 text-emerald-600" /> DSC Completion
+                            </h4>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              No deliverable upload is required for DSC. Mark it as completed and sent once done.
+                            </p>
+                          </div>
+
+                          {isServiceLocked ? (
+                            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900 flex items-start gap-2.5">
+                              <Lock className="w-4 h-4 text-emerald-700 mt-0.5 flex-shrink-0" />
+                              <div className="leading-relaxed">
+                                <strong>Service Completed & Locked:</strong> This DSC service has been completed and sent.
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="pt-2 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                              <span className="text-xs text-slate-500 font-medium">
+                                {!isMilestoneSetToComplete
+                                  ? 'Set Milestone Status to COMPLETED above to enable the Completed & Sent button.'
+                                  : 'Click the button below to mark this DSC service as completed and sent.'}
+                              </span>
+
+                              <button
+                                type="button"
+                                onClick={() => handleCompleteDscService(activeDeal.id, activeTask.id)}
+                                disabled={!isMilestoneSetToComplete || isUploadingDoc}
+                                className={`w-full sm:w-auto px-5 py-2.5 rounded-lg text-xs font-bold shadow-xs flex items-center justify-center gap-2 transition ${
+                                  !isMilestoneSetToComplete || isUploadingDoc
+                                    ? 'bg-slate-200 text-slate-400 border border-slate-300 cursor-not-allowed opacity-60'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                                }`}
+                                title={
+                                  !isMilestoneSetToComplete
+                                    ? 'Blocked: Set Milestone Status to COMPLETED above to unlock'
+                                    : 'Mark DSC service as completed and sent'
+                                }
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                                <span>
+                                  {isUploadingDoc
+                                    ? 'Completing...'
+                                    : !isMilestoneSetToComplete
+                                      ? 'Blocked (Set Milestone to COMPLETED)'
+                                      : 'Completed & Sent'}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
                       <div className="flex items-center justify-between">
                         <div>
                           <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
@@ -2583,6 +2875,8 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                           </button>
                         </div>
                       )}
+                        </>
+                      )}
                     </div>
                   </div>
                 ) : (
@@ -2631,15 +2925,33 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                         const isExpanded = expandedTaskId === svc.id;
                         const svcDeal = svc.deal || deals.find((d) => d.id === svc.dealId);
                         const docCount = svcDeal?.documents?.length || 0;
+                        const isPreCrmSvc = Boolean(svc.isPreCrm || svcDeal?.payments?.some((p) => p.trancheNumber === 0));
+                        const preCrmAmt = Number(svc.preCrmAmount || svcDeal?.payments?.find((p) => p.trancheNumber === 0)?.amount || 0);
 
                         return (
                           <React.Fragment key={svc.id}>
-                            <tr className={`hover:bg-slate-50/70 transition ${isExpanded ? 'bg-indigo-50/20' : ''}`}>
+                            <tr
+                              className={`transition ${
+                                isPreCrmSvc
+                                  ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                                  : isExpanded
+                                    ? 'bg-indigo-50/20 hover:bg-slate-50/70'
+                                    : 'hover:bg-slate-50/70'
+                              }`}
+                            >
                               <td className="py-3 px-4">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 text-[11px]">
                                     {svc.dealCode}
                                   </span>
+                                  {isPreCrmSvc && (
+                                    <span
+                                      className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                      title={`Remaining Payment • Already Collected: ₹${Math.round(preCrmAmt).toLocaleString('en-IN')}`}
+                                    >
+                                      Remaining Payment
+                                    </span>
+                                  )}
                                   <button
                                     onClick={() => onOpenDossier(svc.dealId)}
                                     title="Open Deal Dossier Modal"
@@ -2672,7 +2984,9 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                                   const svcMilestone = milestoneStatusMap[svc.id] || svc.status || 'NOT_STARTED';
                                   const svcPendingAmt = Math.max(0, Math.round(Number(svcDeal?.pendingAmount ?? (Number(svcDeal?.totalAmount || 0) - Number(svcDeal?.amountReceived || 0)))));
                                   const svcHasUnverifiedPymts = (svcDeal?.payments || []).some((p) => p.status !== 'VERIFIED');
-                                  const isSvcPaymentPending = svcPendingAmt > 0 || svcHasUnverifiedPymts || !svcDeal?.isAccountsVerified;
+                                  const isSvcPaymentPending =
+                                    !isCurrentUserKinjal &&
+                                    (svcPendingAmt > 0 || svcHasUnverifiedPymts || !svcDeal?.isAccountsVerified);
 
                                   return (
                                     <div>
@@ -2686,20 +3000,23 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                                             ? 'bg-emerald-50 text-emerald-800 border-emerald-300 cursor-not-allowed opacity-90'
                                             : svcMilestone === 'COMPLETED'
                                               ? 'bg-emerald-50 text-emerald-800 border-emerald-300 ring-2 ring-emerald-400'
-                                              : svcMilestone === 'APPROVED'
-                                                ? 'bg-teal-50 text-teal-800 border-teal-300'
-                                                : svcMilestone === 'GOVT_SUBMITTED'
-                                                  ? 'bg-blue-50 text-blue-800 border-blue-300'
-                                                  : svcMilestone === 'QUERY_RAISED'
-                                                    ? 'bg-rose-50 text-rose-800 border-rose-300'
-                                                    : svcMilestone === 'IN_PROGRESS'
-                                                      ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                                      : 'bg-slate-50 text-slate-700 border-slate-300'
+                                              : svcMilestone === 'HOLD'
+                                                ? 'bg-orange-50 text-orange-800 border-orange-300'
+                                                : svcMilestone === 'APPROVED'
+                                                  ? 'bg-teal-50 text-teal-800 border-teal-300'
+                                                  : svcMilestone === 'GOVT_SUBMITTED'
+                                                    ? 'bg-blue-50 text-blue-800 border-blue-300'
+                                                    : svcMilestone === 'QUERY_RAISED'
+                                                      ? 'bg-rose-50 text-rose-800 border-rose-300'
+                                                      : svcMilestone === 'IN_PROGRESS'
+                                                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                                        : 'bg-slate-50 text-slate-700 border-slate-300'
                                           }`}
                                       >
                                         <option value="PENDING">Pending</option>
                                         <option value="IN_PROGRESS">Working on it</option>
                                         <option value="DRAFT_SHARED">Draft shared</option>
+                                        <option value="HOLD">Hold</option>
                                         <option
                                           value="COMPLETED"
                                           disabled={isSvcPaymentPending && !isTableSvcLocked}
@@ -2956,12 +3273,32 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                   ) : (
                     poolServices.map((svc) => {
                       const isRecommendedForMe = specialistSector && svc.sectorId === specialistSector.id;
+                      const isPreCrmSvc = Boolean(svc.isPreCrm || svc.deal?.payments?.some((p) => p.trancheNumber === 0));
                       return (
-                        <tr key={svc.id} className={`hover:bg-slate-50/70 transition ${isRecommendedForMe ? 'bg-indigo-50/30' : ''}`}>
+                        <tr
+                          key={svc.id}
+                          className={`transition ${
+                            isPreCrmSvc
+                              ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                              : isRecommendedForMe
+                                ? 'bg-indigo-50/30 hover:bg-slate-50/70'
+                                : 'hover:bg-slate-50/70'
+                          }`}
+                        >
                           <td className="py-3 px-4">
-                            <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 text-[11px]">
-                              {svc.dealCode}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 text-[11px]">
+                                {svc.dealCode}
+                              </span>
+                              {isPreCrmSvc && (
+                                <span
+                                  className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                  title={`Remaining Payment • Already Collected: ₹${Math.round(Number(svc.preCrmAmount || 0)).toLocaleString('en-IN')}`}
+                                >
+                                  Remaining Payment
+                                </span>
+                              )}
+                            </div>
                             <div className="font-bold text-slate-900 mt-1 truncate max-w-[200px]">
                               {svc.companyName}
                             </div>
@@ -3156,6 +3493,7 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                 <option value="PENDING">Pending</option>
                 <option value="IN_PROGRESS">Working on it</option>
                 <option value="DRAFT_SHARED">Draft shared</option>
+                <option value="HOLD">Hold</option>
                 <option value="COMPLETED">Completed</option>
               </select>
 
@@ -3242,15 +3580,31 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                     filteredServices.map((svc) => {
                       const isAssignedToMe = svc.assignedOpsUserId === currentUser?.id;
                       const sectorMeta = EXPERTISE_SECTORS.find((s) => s.id === svc.sectorId) || EXPERTISE_SECTORS.find((s) => s.id === 'OTHER') || EXPERTISE_SECTORS[0];
+                      const isPreCrmSvc = Boolean(svc.isPreCrm || svc.deal?.payments?.some((p) => p.trancheNumber === 0));
 
                       return (
-                        <tr key={svc.id} className="hover:bg-slate-50/70 transition">
+                        <tr
+                          key={svc.id}
+                          className={`transition ${
+                            isPreCrmSvc
+                              ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                              : 'hover:bg-slate-50/70'
+                          }`}
+                        >
                           {/* Deal / Client */}
                           <td className="py-3.5 px-4">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 text-[11px]">
                                 {svc.dealCode}
                               </span>
+                              {isPreCrmSvc && (
+                                <span
+                                  className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                  title={`Remaining Payment • Already Collected: ₹${Math.round(Number(svc.preCrmAmount || 0)).toLocaleString('en-IN')}`}
+                                >
+                                  Remaining Payment
+                                </span>
+                              )}
                               <button
                                 onClick={() => onOpenDossier(svc.dealId)}
                                 title="Open Deal Dossier Modal"
@@ -3381,6 +3735,11 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                                       minute: '2-digit',
                                       hour12: true,
                                     })}
+                                  </div>
+                                )}
+                                {isManager && extractOverdueReason(svc.notes) && (
+                                  <div className="text-[10px] text-rose-800 bg-rose-50 border border-rose-200 rounded px-2 py-1">
+                                    <span className="font-bold">Overdue Reason:</span> {extractOverdueReason(svc.notes)}
                                   </div>
                                 )}
                                 {svc.status !== 'COMPLETED' && isKinjalHandoverService(svc) && (
@@ -3551,10 +3910,21 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                       member.tasks.map((t) => (
                         <div
                           key={t.id}
-                          className="text-[11px] bg-slate-50 px-2 py-1 rounded border border-slate-200/60 flex items-center justify-between gap-1"
+                          className={`text-[11px] px-2 py-1 rounded border flex items-center justify-between gap-1 ${
+                            t.isPreCrm
+                              ? 'bg-amber-50/80 border-amber-300 border-l-2 border-l-amber-500'
+                              : 'bg-slate-50 border-slate-200/60'
+                          }`}
                         >
                           <span className="truncate font-medium text-slate-800">{t.serviceName}</span>
-                          <span className="text-[10px] font-bold text-slate-500 font-mono">{t.dealCode}</span>
+                          <span className="flex items-center gap-1 shrink-0">
+                            {t.isPreCrm && (
+                              <span className="text-[8px] font-bold uppercase px-1 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                                Remaining Payment
+                              </span>
+                            )}
+                            <span className="text-[10px] font-bold text-slate-500 font-mono">{t.dealCode}</span>
+                          </span>
                         </div>
                       ))
                     )}
@@ -3596,7 +3966,10 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                   </p>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('allocation')}
+                    onClick={() => {
+                      setActiveTab('allocation');
+                      onOpsTabChange?.('allocation');
+                    }}
                     className="mt-3 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5"
                   >
                     <Briefcase className="w-3.5 h-3.5" /> Go to Service Allocation Hub
@@ -3630,16 +4003,28 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                     <div
                       key={d.id}
                       onClick={() => setSelectedDeal(d)}
-                      className={`p-3.5 rounded-lg cursor-pointer transition border text-left ${isSelected
-                          ? 'bg-slate-50 border-slate-800 shadow-xs ring-1 ring-slate-800/20'
-                          : 'bg-white border-slate-200/70 hover:bg-slate-50 hover:border-slate-300'
+                      className={`p-3.5 rounded-lg cursor-pointer transition border text-left ${d.payments?.some((p) => p.trancheNumber === 0)
+                          ? isSelected
+                            ? 'bg-amber-50 border-amber-500 border-l-4 shadow-xs ring-1 ring-amber-500/40'
+                            : 'bg-amber-50/70 border-amber-300 border-l-4 border-l-amber-500 hover:bg-amber-50'
+                          : isSelected
+                            ? 'bg-slate-50 border-slate-800 shadow-xs ring-1 ring-slate-800/20'
+                            : 'bg-white border-slate-200/70 hover:bg-slate-50 hover:border-slate-300'
                         }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                           <span className="font-mono text-xs font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
                             {d.dealCode}
                           </span>
+                          {d.payments?.some((p) => p.trancheNumber === 0) && (
+                            <span
+                              className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                              title={`Remaining Payment • Already Collected: ₹${Math.round(Number(d.payments.find((p) => p.trancheNumber === 0)?.amount || 0)).toLocaleString('en-IN')}`}
+                            >
+                              Remaining Payment
+                            </span>
+                          )}
                           <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
                             ⭐ My Task ({myDealServices.length})
                           </span>
@@ -3671,12 +4056,26 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
             {activeDossierDeal ? (
               <div className="flex-1 overflow-y-auto p-5 space-y-5">
                 {/* Header */}
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between pb-3.5 border-b border-slate-200 gap-3">
+                <div
+                  className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
+                    activeDossierDeal.payments?.some((p) => p.trancheNumber === 0)
+                      ? 'p-3.5 rounded-xl bg-amber-50/80 border border-amber-300 border-l-4 border-l-amber-500'
+                      : 'pb-3.5 border-b border-slate-200'
+                  }`}
+                >
                   <div>
-                    <div className="flex items-center space-x-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-bold text-slate-800 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200">
                         {activeDossierDeal.dealCode}
                       </span>
+                      {activeDossierDeal.payments?.some((p) => p.trancheNumber === 0) && (
+                        <span
+                          className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                          title={`Remaining Payment • Already Collected: ₹${Math.round(Number(activeDossierDeal.payments.find((p) => p.trancheNumber === 0)?.amount || 0)).toLocaleString('en-IN')}`}
+                        >
+                          Remaining Payment
+                        </span>
+                      )}
                       <h3 className="text-base font-bold text-slate-900">{activeDossierDeal.client?.companyName || 'N/A'}</h3>
                     </div>
                     <p className="text-xs text-slate-600 mt-1">
@@ -3762,6 +4161,16 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                                 </span>
                               </div>
 
+                              {isManager && extractOverdueReason(svc.notes) && (
+                                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-start gap-2">
+                                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                                  <div>
+                                    <span className="font-bold">Overdue Completion Reason:</span>{' '}
+                                    <span>{extractOverdueReason(svc.notes)}</span>
+                                  </div>
+                                </div>
+                              )}
+
                               {/* Execution Controls Grid */}
                               {(() => {
                                 const isModalSvcLocked = svc.status === 'COMPLETED';
@@ -3769,7 +4178,9 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                                 const dReceived = Math.round(Number(activeDossierDeal?.amountReceived || 0));
                                 const dPending = Math.max(0, Math.round(Number(activeDossierDeal?.pendingAmount ?? (dTotal - dReceived))));
                                 const dHasUnverified = (activeDossierDeal?.payments || []).some((p) => p.status !== 'VERIFIED');
-                                const dIsPaymentPending = dPending > 0 || dHasUnverified || !activeDossierDeal?.isAccountsVerified;
+                                const dIsPaymentPending =
+                                  !isCurrentUserKinjal &&
+                                  (dPending > 0 || dHasUnverified || !activeDossierDeal?.isAccountsVerified);
                                 const dHasDeliverable = (activeDossierDeal?.documents || []).some(
                                   (d) =>
                                     d.documentType === 'FINAL_DELIVERABLE_CERTIFICATE' ||
@@ -3850,6 +4261,7 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                                         <option value="PENDING">Pending</option>
                                         <option value="IN_PROGRESS">Working on it</option>
                                         <option value="DRAFT_SHARED">Draft shared</option>
+                                        <option value="HOLD">Hold</option>
                                         <option
                                           value="COMPLETED"
                                           disabled={dIsPaymentPending && !isModalSvcLocked}
@@ -3865,6 +4277,23 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                                     </div>
 
                                     {milestoneStatusMap[svc.id] === 'COMPLETED' && !isModalSvcLocked && (
+                                      isDscOnlyService(svc.serviceName) ? (
+                                        <div className="col-span-1 sm:col-span-3 mt-2 p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                          <span className="text-xs font-semibold text-emerald-900 flex items-center gap-1.5">
+                                            <FileCheck className="w-4 h-4 text-emerald-600" />
+                                            No deliverable upload required for {svc.serviceName}.
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleCompleteDscService(activeDossierDeal.id, svc.id)}
+                                            disabled={isUploadingDoc}
+                                            className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold flex items-center gap-1.5 transition shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                                          >
+                                            <CheckCircle2 className="w-3.5 h-3.5" />
+                                            <span>{isUploadingDoc ? 'Completing...' : 'Completed & Sent'}</span>
+                                          </button>
+                                        </div>
+                                      ) : (
                                       <div className="col-span-1 sm:col-span-3 mt-2 p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg space-y-2.5">
                                         <div className="flex items-center justify-between">
                                           <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
@@ -3920,6 +4349,7 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
                                           </button>
                                         </div>
                                       </div>
+                                      )
                                     )}
                                   </div>
                                 );
@@ -4092,7 +4522,7 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
         </div>
       )}
 
-      {showOverduePopup && (
+      {!isManager && showOverduePopup && (
         <OverdueServicePopup
           services={overdueMyServices}
           isManager={isManager}
@@ -4100,9 +4530,11 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
           onSelectService={(svc) => {
             if (isManager) {
               setActiveTab('dossier');
+              onOpsTabChange?.('dossier');
               if (svc.deal) setSelectedDeal(svc.deal);
             } else {
               setActiveTab('my_tasks');
+              onOpsTabChange?.('my_tasks');
               setViewMode('workspace');
               setSelectedStatusFilter('ACTIVE');
               setSelectedTaskId(svc.id);
@@ -4112,9 +4544,11 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
           onViewAllOverdue={(firstSvc) => {
             if (isManager) {
               setActiveTab('dossier');
+              onOpsTabChange?.('dossier');
               if (firstSvc?.deal) setSelectedDeal(firstSvc.deal);
             } else {
               setActiveTab('my_tasks');
+              onOpsTabChange?.('my_tasks');
               setSelectedStatusFilter('ACTIVE');
               setSelectedUrgencyFilter('OVERDUE');
               if (firstSvc?.id) setSelectedTaskId(firstSvc.id);
@@ -4123,6 +4557,163 @@ export default function OperationsWorkbench({ currentUser, onRefreshParent, onOp
           }}
         />
       )}
+
+      {/* OVERDUE COMPLETION REASON MODAL (before selecting COMPLETED on an overdue service) */}
+      {overdueReasonModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-rose-50 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600" />
+                <h3 className="text-sm font-bold text-slate-900">Overdue Service Completion Reason</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOverdueReasonModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                <div>
+                  <span className="text-slate-500">Deal:</span>{' '}
+                  <strong className="font-mono text-slate-900">{overdueReasonModal.dealCode}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">Service:</span>{' '}
+                  <strong className="text-slate-900">{overdueReasonModal.serviceName}</strong>
+                </div>
+                {overdueReasonModal.deadline && (
+                  <div>
+                    <span className="text-slate-500">Deadline Was:</span>{' '}
+                    <strong className="text-rose-700">
+                      {new Date(overdueReasonModal.deadline).toLocaleDateString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </strong>
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">
+                  Reason for Delay <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={overdueReasonInput}
+                  onChange={(e) => setOverdueReasonInput(e.target.value)}
+                  placeholder="Explain why this service was completed after the deadline..."
+                  className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-xs text-slate-800 focus:outline-none focus:border-slate-800"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setOverdueReasonModal(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const trimmed = overdueReasonInput.trim();
+                  if (!trimmed) {
+                    toast.warning('Please enter the reason for overdue completion.');
+                    return;
+                  }
+                  const { serviceId } = overdueReasonModal;
+                  setOverdueReasonMap((prev) => ({ ...prev, [serviceId]: trimmed }));
+                  setMilestoneStatusMap((prev) => ({ ...prev, [serviceId]: 'COMPLETED' }));
+                  setOverdueReasonModal(null);
+                  toast.info(
+                    'Reason recorded & Milestone set to COMPLETED! Please attach/submit deliverable(s) to finalize.',
+                    'Deliverables Unlocked'
+                  );
+                }}
+                className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                Submit & Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* OPERATION MANAGER SMALL POPUP FOR OVERDUE-COMPLETED SERVICES */}
+      {isManager && (() => {
+        const overdueCompletedWithReason = (allServices || []).filter(
+          (s) =>
+            s.status === 'COMPLETED' &&
+            extractOverdueReason(s.notes) &&
+            !dismissedOverdueReasonIds.includes(s.id)
+        );
+        if (overdueCompletedWithReason.length === 0) return null;
+
+        const handleDismissReasons = () => {
+          const updated = Array.from(
+            new Set([...dismissedOverdueReasonIds, ...overdueCompletedWithReason.map((s) => s.id)])
+          );
+          setDismissedOverdueReasonIds(updated);
+          try {
+            localStorage.setItem('cm_ops_mgr_seen_overdue_reasons', JSON.stringify(updated));
+          } catch {
+            // ignore storage errors
+          }
+        };
+
+        return (
+          <div className="fixed bottom-5 right-5 z-50 w-96 max-w-[calc(100vw-2rem)] bg-white border border-rose-300 rounded-xl shadow-2xl overflow-hidden">
+            <div className="px-3.5 py-2.5 bg-rose-50 border-b border-rose-200 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-bold text-rose-900">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>Overdue Service Completed ({overdueCompletedWithReason.length})</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleDismissReasons}
+                className="text-rose-500 hover:text-rose-800 text-xs font-bold px-1 cursor-pointer"
+                title="Dismiss notification"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 p-2.5 space-y-2 text-xs">
+              {overdueCompletedWithReason.slice(0, 5).map((svc) => (
+                <div key={svc.id} className="pt-2 first:pt-0 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-slate-900">{svc.deal?.dealCode}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('dossier');
+                        onOpsTabChange?.('dossier');
+                        if (svc.deal) setSelectedDeal(svc.deal);
+                        handleDismissReasons();
+                      }}
+                      className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                    >
+                      View Deal →
+                    </button>
+                  </div>
+                  <div className="font-semibold text-slate-800 truncate">{svc.serviceName}</div>
+                  <div className="text-[11px] text-slate-500">
+                    By: <strong className="text-slate-700">{svc.assignedOpsUser?.fullName || 'Ops Member'}</strong>
+                  </div>
+                  <div className="text-[11px] text-rose-800 bg-rose-50/70 border border-rose-200 rounded px-2 py-1">
+                    <strong>Reason:</strong> {extractOverdueReason(svc.notes)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

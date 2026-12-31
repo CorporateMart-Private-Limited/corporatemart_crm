@@ -41,8 +41,10 @@ export default function MeetingNotificationDropdown({
   const fetchNotifications = async () => {
     try {
       const res = await api.get('/leads/notifications/my');
-      setNotifications(res.data.notifications || []);
+      const nextList = res.data.notifications || [];
+      setNotifications(nextList);
       setUnreadCount(res.data.unreadCount || 0);
+      window.dispatchEvent(new CustomEvent('lead_notifications_synced', { detail: { notifications: nextList } }));
       // Auto-switch to alerts tab if there are unread alerts
       if (res.data.unreadCount > 0) {
         setActiveTab('ALERTS');
@@ -63,12 +65,12 @@ export default function MeetingNotificationDropdown({
     window.addEventListener('lms_leads_changed', handleLeadsChanged);
     window.addEventListener('lead_notifications_changed', handleLeadsChanged);
 
-    // 60s auto-refresh, paused when browser tab is inactive to protect DB connection pool
+    // 3m auto-refresh, paused when browser tab is inactive to protect DB egress & connection pool
     const interval = setInterval(() => {
       if (!document.hidden) {
         fetchNotifications();
       }
-    }, 60000);
+    }, 180000);
 
     return () => {
       window.removeEventListener('lms_leads_changed', handleLeadsChanged);

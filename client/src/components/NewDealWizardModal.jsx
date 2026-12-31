@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   X,
   Plus,
@@ -45,7 +45,53 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
   const isRejectedEdit = isEditMode && Boolean(dealToEdit?.stage?.includes('REJECTED'));
   const [existingDocs, setExistingDocs] = useState([]);
   const [deletedDocIds, setDeletedDocIds] = useState([]);
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(false);
   const modalBodyRef = useRef(null);
+  const draftStorageKey = `cm_new_deal_draft_${loggedInUser?.id || 'anon'}`;
+
+  const createEmptyForm = () => ({
+    companyName: '',
+    clientName: '',
+    clientEmail: '',
+    clientPhone: '',
+    coBdmIds: [],
+    panNumber: '',
+    gstStatus: false,
+    gstin: '',
+    consultantName: '',
+    industry: '',
+    sector: '',
+    billingAddress: '',
+    city: '',
+    state: '',
+    pincode: '',
+    remarks: '',
+    accountName: RECEIVING_ACCOUNTS[0],
+    cashCollectorName: '',
+    directors: [{ name: '', din: '', pan: '', email: '', phone: '' }],
+    services: [{ serviceName: '', standardAmount: '', dealAmount: '', gstAmount: 0 }],
+    standardAmount: '0',
+    totalAmount: '0',
+    amountReceived: '',
+    paymentType: 'PART_PAYMENT',
+    paymentMode: 'UPI',
+    transactionReference: '',
+    paymentDate: new Date().toISOString().split('T')[0],
+    hasDisbursement: '',
+    disbursementPercentage: '',
+  });
+
+  const handleDiscardDraft = () => {
+    try {
+      localStorage.removeItem(draftStorageKey);
+    } catch {
+      // ignore storage errors
+    }
+    setHasRestoredDraft(false);
+    setForm(createEmptyForm());
+    setStep(1);
+    setError(null);
+  };
 
   useEffect(() => {
     if (isOpen && modalBodyRef.current) {
@@ -112,11 +158,26 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
               ],
           standardAmount: String(dealToEdit.standardAmount || ''),
           totalAmount: String(dealToEdit.totalAmount || ''),
-          amountReceived: String(dealToEdit.payments?.[0]?.amount || dealToEdit.amountReceived || ''),
+          amountReceived: String(
+            (dealToEdit.payments?.find((p) => p.trancheNumber === 1) || dealToEdit.payments?.[0])?.amount ||
+              dealToEdit.amountReceived ||
+              ''
+          ),
+          hasPriorPayment: Boolean(dealToEdit.payments?.some((p) => p.trancheNumber === 0)),
+          priorAmountReceived: (() => {
+            const t0 = dealToEdit.payments?.find((p) => p.trancheNumber === 0);
+            return t0 ? String(t0.amount || '') : '';
+          })(),
           paymentType: dealToEdit.paymentType || 'PART_PAYMENT',
-          paymentMode: dealToEdit.payments?.[0]?.paymentMode || 'UPI',
-          transactionReference: dealToEdit.payments?.[0]?.transactionReference || '',
-          paymentDate: dealToEdit.payments?.[0]?.paymentDate ? dealToEdit.payments[0].paymentDate.split('T')[0] : new Date().toISOString().split('T')[0],
+          paymentMode: (dealToEdit.payments?.find((p) => p.trancheNumber === 1) || dealToEdit.payments?.[0])?.paymentMode || 'UPI',
+          transactionReference: (dealToEdit.payments?.find((p) => p.trancheNumber === 1) || dealToEdit.payments?.[0])?.transactionReference || '',
+          paymentDate: (() => {
+            if (dealToEdit.isAccountsVerified) {
+              return new Date().toISOString().split('T')[0];
+            }
+            const t1 = dealToEdit.payments?.find((p) => p.trancheNumber === 1) || dealToEdit.payments?.[0];
+            return t1?.paymentDate ? t1.paymentDate.split('T')[0] : new Date().toISOString().split('T')[0];
+          })(),
           hasDisbursement:
             dealToEdit.disbursementPercentage !== null && dealToEdit.disbursementPercentage !== undefined
               ? 'YES'
@@ -161,46 +222,30 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
         setPaymentProofFiles([]);
         setKycFiles([]);
       } else {
-        setForm({
-          companyName: '',
-          clientName: '',
-          clientEmail: '',
-          clientPhone: '',
-          coBdmIds: [],
-          panNumber: '',
-          gstStatus: false,
-          gstin: '',
-          consultantName: '',
-          industry: '',
-          sector: '',
-          billingAddress: '',
-          city: '',
-          state: '',
-          pincode: '',
-          remarks: '',
-          accountName: RECEIVING_ACCOUNTS[0],
-          cashCollectorName: '',
-          directors: [
-            { name: '', din: '', pan: '', email: '', phone: '' },
-          ],
-          services: [
-            {
-              serviceName: '',
-              standardAmount: '',
-              dealAmount: '',
-              gstAmount: 0,
-            },
-          ],
-          standardAmount: '0',
-          totalAmount: '0',
-          amountReceived: '',
-          paymentType: 'PART_PAYMENT',
-          paymentMode: 'UPI',
-          transactionReference: '',
-          paymentDate: new Date().toISOString().split('T')[0],
-          hasDisbursement: '',
-          disbursementPercentage: '',
-        });
+        let restored = false;
+        try {
+          const rawDraft = localStorage.getItem(draftStorageKey);
+          if (rawDraft) {
+            const parsed = JSON.parse(rawDraft);
+            if (parsed?.form && typeof parsed.form === 'object') {
+              setForm({ ...createEmptyForm(), ...parsed.form });
+              if ([1, 2, 3].includes(Number(parsed.step))) {
+                setStep(Number(parsed.step));
+              } else {
+                setStep(1);
+              }
+              setHasRestoredDraft(true);
+              restored = true;
+            }
+          }
+        } catch {
+          // ignore malformed draft
+        }
+        if (!restored) {
+          setForm(createEmptyForm());
+          setStep(1);
+          setHasRestoredDraft(false);
+        }
         setExistingDocs([]);
         setDeletedDocIds([]);
         setCompanyPanFile(null);
@@ -209,11 +254,47 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
         setDirectorPanFiles({});
         setPaymentProofFiles([]);
         setKycFiles([]);
+        setError(null);
+        return;
       }
+      setHasRestoredDraft(false);
       setStep(1);
       setError(null);
     }
   }, [dealToEdit, initialData, isOpen]);
+
+  const [activeReceivingAccounts, setActiveReceivingAccounts] = useState(RECEIVING_ACCOUNTS);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let mounted = true;
+    api
+      .get('/dashboard/receiving-accounts')
+      .then((res) => {
+        if (!mounted) return;
+        const rows = Array.isArray(res.data?.accounts) ? res.data.accounts : [];
+        if (rows.length > 0) {
+          const activeNames = rows.filter((a) => a.isActive).map((a) => a.name);
+          if (activeNames.length > 0) {
+            setActiveReceivingAccounts(activeNames);
+            if (!isEditMode) {
+              setForm((prev) => {
+                const stillActive = activeNames.some(
+                  (name) => name.toLowerCase() === String(prev.accountName || '').toLowerCase()
+                );
+                return stillActive ? prev : { ...prev, accountName: activeNames[0] };
+              });
+            }
+          }
+        }
+      })
+      .catch(() => {
+        // Fallback to static RECEIVING_ACCOUNTS
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [isOpen, isEditMode]);
 
   // Form State
   const [form, setForm] = useState({
@@ -256,17 +337,140 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
     standardAmount: '0',
     totalAmount: '0',
     amountReceived: '',
+    hasPriorPayment: false,
+    priorAmountReceived: '',
     paymentType: 'PART_PAYMENT',
     paymentMode: 'UPI',
     transactionReference: '',
     paymentDate: new Date().toISOString().split('T')[0],
   });
 
+  // Auto-save New Deal draft to localStorage so filled details are never lost on error/refresh
+  useEffect(() => {
+    if (!isOpen || isEditMode || initialData) return;
+    const hasMeaningfulData = Boolean(
+      form.companyName?.trim() ||
+      form.clientName?.trim() ||
+      form.clientEmail?.trim() ||
+      form.clientPhone?.trim() ||
+      form.panNumber?.trim() ||
+      form.gstin?.trim() ||
+      form.transactionReference?.trim() ||
+      Number(form.totalAmount) > 0 ||
+      Number(form.amountReceived) > 0 ||
+      (form.services || []).some((s) => s.serviceName?.trim()) ||
+      (form.directors || []).some((d) => d.name?.trim() || d.pan?.trim())
+    );
+    if (!hasMeaningfulData) return;
+
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(
+          draftStorageKey,
+          JSON.stringify({ form, step, savedAt: Date.now() })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [form, step, isOpen, isEditMode, initialData, draftStorageKey]);
+
   const [companyPanFile, setCompanyPanFile] = useState(null);
   const [coiFile, setCoiFile] = useState(null);
   const [directorAadhaarFiles, setDirectorAadhaarFiles] = useState({});
   const [directorPanFiles, setDirectorPanFiles] = useState({});
   const [paymentProofFiles, setPaymentProofFiles] = useState([]);
+
+  // Repeat / Existing Client Lookup State
+  const [clientSearchQuery, setClientSearchQuery] = useState('');
+  const [clientSearchResults, setClientSearchResults] = useState([]);
+  const [clientSearchLoading, setClientSearchLoading] = useState(false);
+  const [existingClient, setExistingClient] = useState(null);
+  const [selectedReusedDocIds, setSelectedReusedDocIds] = useState([]);
+
+  useEffect(() => {
+    if (!isOpen || isEditMode) {
+      setClientSearchQuery('');
+      setClientSearchResults([]);
+      setExistingClient(null);
+      setSelectedReusedDocIds([]);
+    }
+  }, [isOpen, isEditMode]);
+
+  useEffect(() => {
+    if (!isOpen || isEditMode) return;
+    const q = clientSearchQuery.trim();
+    if (q.length < 2) {
+      setClientSearchResults([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        setClientSearchLoading(true);
+        const res = await api.get('/deals/clients/search', { params: { q } });
+        if (!cancelled) {
+          setClientSearchResults(res.data?.clients || []);
+        }
+      } catch {
+        if (!cancelled) setClientSearchResults([]);
+      } finally {
+        if (!cancelled) setClientSearchLoading(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [clientSearchQuery, isOpen, isEditMode]);
+
+  const handleSelectExistingClient = (client) => {
+    setExistingClient(client);
+    const docs = Array.isArray(client.kycDocuments) ? client.kycDocuments : [];
+    setSelectedReusedDocIds(docs.map((d) => d.id));
+    setClientSearchQuery('');
+    setClientSearchResults([]);
+    setForm((prev) => ({
+      ...prev,
+      companyName: client.companyName || prev.companyName,
+      clientName: client.clientName || prev.clientName,
+      clientEmail: client.email || prev.clientEmail,
+      clientPhone: client.phone || prev.clientPhone,
+      panNumber: client.panNumber || prev.panNumber,
+      gstStatus: Boolean(client.gstStatus),
+      gstin: client.gstin || '',
+      consultantName: client.consultantName || '',
+      industry: client.industry || '',
+      sector: client.sector || '',
+      billingAddress: client.billingAddress || '',
+      city: client.city || '',
+      state: client.state || '',
+      pincode: client.pincode || '',
+      directors:
+        Array.isArray(client.directors) && client.directors.length > 0
+          ? client.directors.map((d) => ({
+              name: d.name || '',
+              din: d.din || '',
+              pan: d.pan || '',
+              email: d.email || '',
+              phone: d.phone || '',
+            }))
+          : prev.directors,
+    }));
+    toast.success(
+      `Auto-filled "${client.companyName}" (${docs.length} reusable KYC doc(s) selected). Existing Client Portal login will be preserved.`,
+      'Existing Client Linked'
+    );
+  };
+
+  const handleClearExistingClient = () => {
+    setExistingClient(null);
+    setSelectedReusedDocIds([]);
+    setClientSearchQuery('');
+    setClientSearchResults([]);
+  };
   const [kycFiles, setKycFiles] = useState([]);
   const [bdmList, setBdmList] = useState([]);
   const [servicesCatalog, setServicesCatalog] = useState(CORPORATEMART_SERVICES_CATALOG);
@@ -361,8 +565,26 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
 
   const standardVal = parseFloat(form.standardAmount) || 0;
   const totalVal = parseFloat(form.totalAmount) || 0;
+  const priorVal = form.hasPriorPayment ? Math.max(0, parseFloat(form.priorAmountReceived) || 0) : 0;
   const receivedVal = parseFloat(form.amountReceived) || 0;
-  const pendingVal = Math.max(0, totalVal - receivedVal);
+
+  const verifiedPaymentsTotal = useMemo(() => {
+    if (!dealToEdit) return 0;
+    const payments = dealToEdit.payments || [];
+    if (payments.length > 0) {
+      return payments
+        .filter((p) => p.status === 'VERIFIED' || (p.trancheNumber === 1 && dealToEdit.isAccountsVerified && p.status !== 'REJECTED'))
+        .reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+    }
+    return dealToEdit.isAccountsVerified ? (parseFloat(dealToEdit.amountReceived) || 0) : 0;
+  }, [dealToEdit]);
+
+  const isVerifiedDealEdit = Boolean(dealToEdit && verifiedPaymentsTotal > 0);
+  const extraAmountAdded = isVerifiedDealEdit ? Math.max(0, totalVal - verifiedPaymentsTotal) : 0;
+  const effectiveDisplayReceived = isVerifiedDealEdit ? verifiedPaymentsTotal + extraAmountAdded : receivedVal;
+  const pendingVal = isVerifiedDealEdit
+    ? Math.max(0, totalVal - effectiveDisplayReceived)
+    : Math.max(0, totalVal - priorVal - receivedVal);
 
   const totalServiceFee = form.services.reduce(
     (sum, s) => sum + (parseFloat(s.dealAmount !== undefined ? s.dealAmount : s.serviceFee) || 0),
@@ -644,6 +866,12 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
         return false;
       }
     }
+    if (!nonGstAccount && !String(form.gstin || '').trim()) {
+      const msg = 'GSTIN Number is mandatory for GST receiving accounts. Enter the 15-character GSTIN or type "NA" if not available.';
+      setError(msg);
+      toast.warning(msg, 'GSTIN Required');
+      return false;
+    }
     if (!form.hasDisbursement) {
       const msg = 'Disbursement Percentage: Please select Yes or No.';
       setError(msg);
@@ -683,8 +911,16 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
   const validateStep3 = () => {
     const activeExistingDocs = existingDocs.filter((d) => !deletedDocIds.includes(d.id));
 
+    const reusedDocs = !isEditMode && existingClient
+      ? (existingClient.kycDocuments || []).filter((d) => selectedReusedDocIds.includes(d.id))
+      : [];
+
     if (!isIncorporationDeal) {
-      const hasCoi = Boolean(coiFile || (isEditMode && activeExistingDocs.some((d) => d.documentType === 'INCORPORATION_FORM')));
+      const hasCoi = Boolean(
+        coiFile ||
+          (isEditMode && activeExistingDocs.some((d) => d.documentType === 'INCORPORATION_FORM')) ||
+          reusedDocs.some((d) => d.documentType === 'INCORPORATION_FORM')
+      );
       if (!hasCoi) {
         const msg = 'Certificate of Incorporation (COI) is mandatory for non-incorporation services.';
         setError(msg);
@@ -693,7 +929,11 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       }
     }
 
-    const hasCompanyPan = Boolean(companyPanFile || (isEditMode && activeExistingDocs.some((d) => d.documentType === 'COMPANY_PAN')));
+    const hasCompanyPan = Boolean(
+      companyPanFile ||
+        (isEditMode && activeExistingDocs.some((d) => d.documentType === 'COMPANY_PAN')) ||
+        reusedDocs.some((d) => d.documentType === 'COMPANY_PAN')
+    );
     if (!hasCompanyPan) {
       const msg = 'Company PAN Card document is mandatory.';
       setError(msg);
@@ -701,15 +941,19 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       return false;
     }
 
-    const existingAadhaarDocs = activeExistingDocs.filter((d) => d.documentType === 'KYC_AADHAAR');
-    const existingPanDocs = activeExistingDocs.filter((d) => d.documentType === 'KYC_PAN');
+    const existingAadhaarDocs = isEditMode
+      ? activeExistingDocs.filter((d) => d.documentType === 'KYC_AADHAAR')
+      : reusedDocs.filter((d) => d.documentType === 'KYC_AADHAAR');
+    const existingPanDocs = isEditMode
+      ? activeExistingDocs.filter((d) => d.documentType === 'KYC_PAN')
+      : reusedDocs.filter((d) => d.documentType === 'KYC_PAN');
 
     for (let idx = 0; idx < form.directors.length; idx++) {
       const dirLabel = form.directors[idx]?.name?.trim()
         ? `Director ${idx + 1} (${form.directors[idx].name.trim()})`
         : `Director ${idx + 1}`;
 
-      const hasAadhaar = Boolean(directorAadhaarFiles[idx] || (isEditMode && existingAadhaarDocs.length > idx));
+      const hasAadhaar = Boolean(directorAadhaarFiles[idx] || existingAadhaarDocs.length > idx);
       if (!hasAadhaar) {
         const msg = `Aadhaar Card for ${dirLabel} is mandatory.`;
         setError(msg);
@@ -717,7 +961,7 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
         return false;
       }
 
-      const hasPan = Boolean(directorPanFiles[idx] || (isEditMode && existingPanDocs.length > idx));
+      const hasPan = Boolean(directorPanFiles[idx] || existingPanDocs.length > idx);
       if (!hasPan) {
         const msg = `PAN Card for ${dirLabel} is mandatory.`;
         setError(msg);
@@ -746,12 +990,15 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
     }
     setSubmitting(true);
 
+    let createdNewDealId = null;
+
     try {
       const payload = {
         ...form,
         standardAmount: standardVal,
         totalAmount: totalVal,
         amountReceived: receivedVal,
+        priorAmountReceived: priorVal,
         paymentType: pendingVal > 0 ? 'PART_PAYMENT' : 'FULL_PAYMENT',
         hasDisbursement: form.hasDisbursement,
         disbursementPercentage:
@@ -759,6 +1006,11 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
             ? String(form.disbursementPercentage).trim()
             : null,
         lmsLeadId: !isEditMode && initialData?.lmsLeadId ? initialData.lmsLeadId : undefined,
+        existingClientId: !isEditMode && existingClient?.id ? existingClient.id : undefined,
+        reusedDocumentIds:
+          !isEditMode && existingClient?.id && selectedReusedDocIds.length > 0
+            ? selectedReusedDocIds
+            : undefined,
         services: form.services.map((s) => {
           const dealFee = parseFloat(s.dealAmount !== undefined ? s.dealAmount : s.serviceFee) || 0;
           const gstFee = calculateGst(dealFee, form.accountName);
@@ -780,6 +1032,8 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
         await api.put(`/deals/${targetDealId}`, {
           ...payload,
           resubmit: isRejectedEdit,
+          isExtraTrancheEdit: isVerifiedDealEdit,
+          extraTrancheAmount: extraAmountAdded,
         });
 
         // Delete any documents marked for removal
@@ -791,8 +1045,12 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
           }
         }
       } else {
-        const dealRes = await api.post('/deals', payload);
+        const dealRes = await api.post('/deals', {
+          ...payload,
+          deferNotification: true,
+        });
         targetDealId = dealRes.data.dealId;
+        createdNewDealId = targetDealId;
       }
 
       const dealId = targetDealId;
@@ -871,6 +1129,15 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       } else if (isEditMode) {
         toast.success(`Deal #${dealToEdit.dealCode} details updated successfully!`);
       } else {
+        try {
+          localStorage.removeItem(draftStorageKey);
+        } catch {
+          // ignore storage errors
+        }
+        setHasRestoredDraft(false);
+        await api.post(`/deals/${dealId}/notify-created`, {
+          lmsLeadId: initialData?.lmsLeadId || undefined,
+        }).catch(() => {});
         toast.success('New deal created successfully! Dispatched to Accounts Desk.');
         if (initialData?.lmsLeadId) {
           window.dispatchEvent(new CustomEvent('app_refresh_all'));
@@ -880,11 +1147,21 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       onClose();
     } catch (err) {
       console.error('Submit deal error:', err);
+      if (createdNewDealId) {
+        try {
+          await api.delete(`/deals/${createdNewDealId}?rollback=true`);
+        } catch (rollbackErr) {
+          console.warn('Failed to rollback incomplete deal:', createdNewDealId, rollbackErr);
+        }
+      }
       const errMsg = typeof err.response?.data?.error === 'string'
         ? err.response.data.error
         : (err.response?.data?.message || err.message || 'Failed to submit deal.');
-      setError(String(errMsg));
-      toast.error(String(errMsg));
+      const finalMsg = createdNewDealId
+        ? `Document upload failed (${errMsg}). The incomplete deal was rolled back—please try submitting again.`
+        : String(errMsg);
+      setError(finalMsg);
+      toast.error(finalMsg);
     } finally {
       setSubmitting(false);
     }
@@ -919,6 +1196,22 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Restored Draft Banner */}
+        {!isEditMode && hasRestoredDraft && (
+          <div className="bg-amber-50 border-b border-amber-200 px-6 py-2 flex items-center justify-between gap-3 text-xs text-amber-900">
+            <span>
+              <strong>Draft restored:</strong> Your previously filled details were preserved. (Please re-attach files if the page was refreshed.)
+            </span>
+            <button
+              type="button"
+              onClick={handleDiscardDraft}
+              className="px-2.5 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 font-semibold text-[11px] shrink-0 cursor-pointer"
+            >
+              Discard Draft
+            </button>
+          </div>
+        )}
 
         {/* Rejection Discrepancy Banner if editing rejected deal */}
         {isEditMode && dealToEdit.currentDiscrepancy && (
@@ -988,6 +1281,134 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
           {/* STEP 1: Client & Directors */}
           {step === 1 && (
             <div className="space-y-6">
+              {/* Repeat / Existing Client Lookup (New Deal mode only) */}
+              {!isEditMode && (
+                <div className="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-indigo-900 uppercase tracking-wider flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-indigo-600" />
+                      Returning Client? Lookup Existing Profile & KYC
+                    </span>
+                    {existingClient && (
+                      <button
+                        type="button"
+                        onClick={handleClearExistingClient}
+                        className="text-[11px] font-semibold text-rose-700 hover:text-rose-900 underline cursor-pointer"
+                      >
+                        Clear / New Client
+                      </button>
+                    )}
+                  </div>
+
+                  {!existingClient ? (
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={clientSearchQuery}
+                        onChange={(e) => setClientSearchQuery(e.target.value)}
+                        placeholder="Search by company name, phone, email, PAN, or GSTIN..."
+                        className="w-full bg-white border border-indigo-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                      />
+                      {clientSearchLoading && (
+                        <span className="absolute right-3 top-2 text-[11px] text-indigo-500 font-medium">
+                          Searching...
+                        </span>
+                      )}
+                      {clientSearchResults.length > 0 && (
+                        <div className="mt-1.5 max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-lg divide-y divide-slate-100">
+                          {clientSearchResults.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => handleSelectExistingClient(c)}
+                              className="w-full text-left px-3 py-2.5 hover:bg-indigo-50/60 transition flex items-start justify-between gap-2 cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-slate-900 truncate">
+                                  {c.companyName}
+                                </div>
+                                <div className="text-[11px] text-slate-600 truncate">
+                                  {c.clientName} • {c.phone} • {c.email}
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                                  PAN: {c.panNumber || 'N/A'} {c.gstin ? `• GST: ${c.gstin}` : ''}
+                                </div>
+                              </div>
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                                  {c.previousDealsCount} Deal{c.previousDealsCount === 1 ? '' : 's'}
+                                </span>
+                                {c.hasVerifiedKyc && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                    ✓ KYC Verified
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="p-3 bg-white border border-emerald-200 rounded-lg space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="font-bold text-emerald-900">
+                          Linked: {existingClient.companyName} ({existingClient.previousDealsCount} previous deal{existingClient.previousDealsCount === 1 ? '' : 's'})
+                        </div>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                          Existing Client Portal Login Preserved
+                        </span>
+                      </div>
+                      {(existingClient.kycDocuments || []).length > 0 ? (
+                        <div className="space-y-1 pt-1 border-t border-slate-100">
+                          <div className="text-[11px] font-semibold text-slate-700">
+                            Reuse Existing KYC Documents ({selectedReusedDocIds.length}/{existingClient.kycDocuments.length} selected):
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {existingClient.kycDocuments.map((doc) => {
+                              const checked = selectedReusedDocIds.includes(doc.id);
+                              return (
+                                <label
+                                  key={doc.id}
+                                  className={`flex items-start gap-2 p-2 rounded-md border text-[11px] cursor-pointer ${
+                                    checked
+                                      ? 'bg-emerald-50/70 border-emerald-300 text-emerald-900'
+                                      : 'bg-slate-50 border-slate-200 text-slate-600'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      setSelectedReusedDocIds((prev) =>
+                                        e.target.checked
+                                          ? [...prev, doc.id]
+                                          : prev.filter((id) => id !== doc.id)
+                                      );
+                                    }}
+                                    className="mt-0.5 rounded border-slate-300"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="font-semibold truncate">{doc.title || doc.fileName}</div>
+                                    <div className="text-[10px] text-slate-500">
+                                      {doc.sourceDealCode} • {doc.isVerified ? 'Verified' : 'On file'}
+                                    </div>
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">
+                          No previous KYC documents found on file — upload fresh documents in Step 3.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Card 1: Company & Primary Contact */}
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
                 <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
@@ -1213,20 +1634,9 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
                       GST Billing Applicable?
                     </label>
                   </div>
-
-                  {form.gstStatus && (
-                    <div>
-                      <label className="text-xs text-slate-700 font-semibold block mb-1">GSTIN Number</label>
-                      <input
-                        type="text"
-                        value={form.gstin}
-                        onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })}
-                        placeholder="27ABCDE1234F1Z5"
-                        maxLength={15}
-                        className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono text-slate-900 focus:border-slate-800 focus:outline-none"
-                      />
-                    </div>
-                  )}
+                  <p className="text-[11px] text-slate-500">
+                    GSTIN is captured in <strong>Step 2</strong> after selecting the payment receiving account.
+                  </p>
                 </div>
               </div>
 
@@ -1414,17 +1824,56 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
                   onChange={(e) => handleAccountNameChange(e.target.value)}
                   className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-800"
                 >
-                  {RECEIVING_ACCOUNTS.map((acc) => (
+                  {activeReceivingAccounts.map((acc) => (
                     <option key={acc} value={acc}>
                       {acc}
                     </option>
                   ))}
+                  {isEditMode &&
+                    form.accountName &&
+                    !activeReceivingAccounts.some(
+                      (a) => a.toLowerCase() === String(form.accountName || '').toLowerCase()
+                    ) && (
+                      <option value={form.accountName}>
+                        {form.accountName} (Inactive)
+                      </option>
+                    )}
                 </select>
                 {nonGstAccount && (
                   <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
                     Non-GST Account selected: 0% GST applies — Deal Amount equals total payable without GST.
                   </p>
                 )}
+
+                {/* GSTIN Number (moved from Step 1 — mandatory for GST accounts, optional for Non-GST) */}
+                <div className="pt-2 border-t border-slate-200/80 space-y-1">
+                  <label className="text-xs text-slate-700 font-semibold block">
+                    GSTIN Number{' '}
+                    {nonGstAccount ? (
+                      <span className="text-slate-400 font-normal">(Optional for Non-GST account)</span>
+                    ) : (
+                      <span className="text-rose-500">*</span>
+                    )}
+                  </label>
+                  <input
+                    type="text"
+                    required={!nonGstAccount}
+                    value={form.gstin}
+                    onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })}
+                    placeholder={nonGstAccount ? 'Optional (leave blank if Non-GST)' : '24ABCDE1234F1Z5 or NA'}
+                    maxLength={15}
+                    className={`w-full bg-white border rounded-lg px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none ${
+                      !nonGstAccount && !form.gstin.trim()
+                        ? 'border-amber-300 focus:border-slate-800'
+                        : 'border-slate-300 focus:border-slate-800'
+                    }`}
+                  />
+                  {!nonGstAccount && (
+                    <p className="text-[11px] text-slate-500">
+                      Mandatory for GST account. Enter 15-character GSTIN, or type <strong>NA</strong> if not available (Accounts can update it later).
+                    </p>
+                  )}
+                </div>
               </div>
 
               {/* 2. Services Scope & Bifurcation */}
@@ -1598,7 +2047,7 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
                 <DealFinancialMetrics
                   standardAmount={standardVal}
                   dealAmount={totalVal}
-                  receivedAmount={receivedVal}
+                  receivedAmount={effectiveDisplayReceived}
                   pendingAmount={pendingVal}
                   receivingAccount={form.accountName}
                   gstAmount={totalGst}
@@ -1612,21 +2061,87 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
                   <Wallet className="w-4 h-4 text-slate-600" /> Initial Payment Tranche & Proof
                 </h3>
 
+                <div className="p-3 bg-white border border-indigo-200 rounded-lg space-y-2.5">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.hasPriorPayment)}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          hasPriorPayment: e.target.checked,
+                          priorAmountReceived: e.target.checked ? prev.priorAmountReceived : '',
+                        }))
+                      }
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>Pre-CRM / Prior-Month Deal (Some amount was already collected before CRM)</span>
+                  </label>
+
+                  {form.hasPriorPayment && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="text-xs text-slate-700 font-semibold block mb-1">
+                          Amount Already Collected Before CRM (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={totalVal}
+                          value={form.priorAmountReceived}
+                          placeholder="e.g. 20000"
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const num = Math.min(totalVal, Math.max(0, parseFloat(raw) || 0));
+                            setForm((prev) => ({
+                              ...prev,
+                              priorAmountReceived: raw === '' ? '' : String(num),
+                            }));
+                          }}
+                          onWheel={(e) => e.target.blur()}
+                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs text-slate-900 font-bold font-mono focus:bg-white focus:outline-none focus:border-indigo-600"
+                        />
+                      </div>
+                      <div className="flex items-center text-[11px] text-slate-600 bg-indigo-50/70 border border-indigo-100 rounded-lg px-3 py-2">
+                        <span>
+                          Only the remaining payment entered in <strong className="text-slate-800">Amount Received (₹)</strong> below will be counted in current month achievement (after GST &amp; Co-BDM split).
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
                   <div>
                     <label className="text-xs text-slate-700 font-semibold block mb-1">
-                      Amount Received (₹) * <span className="text-[10px] text-slate-400 font-normal">(Max: ₹{totalVal.toLocaleString('en-IN')})</span>
+                      {isVerifiedDealEdit ? 'Extra Amount / Next Tranche (₹)' : 'Amount Received (₹) *'}{' '}
+                      <span className="text-[10px] text-slate-400 font-normal">(Max: ₹{totalVal.toLocaleString('en-IN')})</span>
                     </label>
                     <input
                       type="number"
                       min={0}
                       max={totalVal}
-                      value={form.amountReceived}
+                      value={isVerifiedDealEdit ? extraAmountAdded : form.amountReceived}
+                      readOnly={isVerifiedDealEdit}
                       placeholder={`Max ₹${totalVal.toLocaleString('en-IN')}`}
-                      onChange={(e) => handleAmountReceivedChange(e.target.value)}
+                      onChange={(e) => {
+                        if (!isVerifiedDealEdit) handleAmountReceivedChange(e.target.value);
+                      }}
                       onWheel={(e) => e.target.blur()}
-                      className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs text-emerald-700 font-bold font-mono focus:outline-none focus:border-slate-800"
+                      className={`w-full border rounded-lg px-3 py-2 text-xs font-bold font-mono focus:outline-none ${
+                        isVerifiedDealEdit
+                          ? 'bg-slate-100 border-slate-200 text-indigo-700 cursor-not-allowed'
+                          : 'bg-white border-slate-300 text-emerald-700 focus:border-slate-800'
+                      }`}
                     />
+                    {isVerifiedDealEdit && (
+                      <p className="text-[10px] font-semibold text-indigo-700 mt-1">
+                        Already Verified: ₹{verifiedPaymentsTotal.toLocaleString('en-IN')}
+                        {extraAmountAdded > 0
+                          ? ` • Extra ₹${extraAmountAdded.toLocaleString('en-IN')} will be sent as next tranche`
+                          : ' • Increase Deal Amount to log extra tranche'}
+                      </p>
+                    )}
                   </div>
 
                   <div>

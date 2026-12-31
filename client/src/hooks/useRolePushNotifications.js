@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import api from '../lib/api';
 import { toast } from '../context/ToastContext';
 
-const POLL_INTERVAL_MS = 15000;
+const POLL_INTERVAL_MS = 180000; // 3 min poll to minimize DB egress
 const PUSH_ELIGIBLE_ROLES = ['ACCOUNTS', 'LEGAL', 'OPERATIONS'];
 
 function isOpsManagerUser(user) {
@@ -74,88 +74,12 @@ export function useRolePushNotifications(currentUser) {
 
     const checkQueueUpdates = async () => {
       if (inFlightRef.current) return;
+      if (typeof document !== 'undefined' && document.hidden && initializedRef.current) return;
       inFlightRef.current = true;
 
       try {
-        const nextItems = [];
-        const role = currentUser.role;
-
-        if (role === 'ACCOUNTS') {
-          const [accRes, opsRes] = await Promise.all([
-            api.get('/deals', { params: { roleFilter: 'ACCOUNTS', limit: 'all' } }),
-            api.get('/deals', { params: { roleFilter: 'OPERATIONS', limit: 'all' } }).catch(() => ({ data: { deals: [] } })),
-          ]);
-
-          const accDeals = accRes.data?.deals || [];
-          accDeals.forEach((d) => {
-            if (d.stage === 'STAGE_04_ACCOUNTS_VERIFICATION') {
-              nextItems.push({
-                key: `acc-deal:${d.id}`,
-                title: 'New Deal for Accounts Verification',
-                body: `${d.dealCode} — ${d.client?.companyName || 'Client'} (₹${Number(d.amountReceived || 0).toLocaleString('en-IN')})`,
-              });
-            }
-            (d.payments || []).forEach((p) => {
-              if (p.status === 'PENDING_VERIFICATION' && p.trancheNumber > 1) {
-                nextItems.push({
-                  key: `acc-pay:${p.id}`,
-                  title: 'Balance Payment Awaiting Verification',
-                  body: `${d.dealCode} — Tranche #${p.trancheNumber} (₹${Number(p.amount || 0).toLocaleString('en-IN')})`,
-                });
-              }
-            });
-          });
-
-          // Accounts user (e.g. Akash Prajapati) may also have assigned Operations services
-          const opsDeals = opsRes.data?.deals || [];
-          opsDeals.forEach((d) => {
-            (d.services || []).forEach((s) => {
-              if (s.assignedOpsUserId === currentUser.id && s.status !== 'COMPLETED') {
-                nextItems.push({
-                  key: `ops-svc:${s.id}`,
-                  title: 'New Service Assigned to You',
-                  body: `${d.dealCode} — ${s.serviceName} (${d.client?.companyName || 'Client'})`,
-                });
-              }
-            });
-          });
-        } else if (role === 'LEGAL') {
-          const legalRes = await api.get('/deals', { params: { roleFilter: 'LEGAL', limit: 'all' } });
-          const legalDeals = legalRes.data?.deals || [];
-          legalDeals.forEach((d) => {
-            if (d.stage === 'STAGE_05_LEGAL_VERIFICATION') {
-              nextItems.push({
-                key: `legal-deal:${d.id}`,
-                title: 'New Deal for Legal Scrutiny',
-                body: `${d.dealCode} — ${d.client?.companyName || 'Client'}`,
-              });
-            }
-          });
-        } else if (role === 'OPERATIONS') {
-          const opsRes = await api.get('/deals', { params: { roleFilter: 'OPERATIONS', limit: 'all' } });
-          const opsDeals = opsRes.data?.deals || [];
-          const isManager = isOpsManagerUser(currentUser);
-
-          opsDeals.forEach((d) => {
-            if (isManager && d.stage === 'STAGE_06_OPERATIONS_PROCESSING') {
-              nextItems.push({
-                key: `ops-mgr-deal:${d.id}`,
-                title: 'New Deal Forwarded to Operations',
-                body: `${d.dealCode} — ${d.client?.companyName || 'Client'} (${d.services?.length || 0} service(s))`,
-              });
-            }
-
-            (d.services || []).forEach((s) => {
-              if (s.assignedOpsUserId === currentUser.id && s.status !== 'COMPLETED') {
-                nextItems.push({
-                  key: `ops-svc:${s.id}`,
-                  title: 'New Service Assigned to You',
-                  body: `${d.dealCode} — ${s.serviceName} (${d.client?.companyName || 'Client'})`,
-                });
-              }
-            });
-          });
-        }
+        const res = await api.get('/deals/queue-alerts');
+        const nextItems = Array.isArray(res.data?.items) ? res.data.items : [];
 
         const currentKeys = new Set(nextItems.map((item) => item.key));
 

@@ -1,19 +1,47 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import Navbar from './components/Navbar';
 import DashboardStats from './components/DashboardStats';
 import DealsTable from './components/DealsTable';
-import NewDealWizardModal from './components/NewDealWizardModal';
-import DealDetailModal from './components/DealDetailModal';
-import CollectBalanceModal from './components/CollectBalanceModal';
-import AccountsWorkbench from './components/AccountsWorkbench';
-import LegalWorkbench from './components/LegalWorkbench';
-import OperationsWorkbench from './components/OperationsWorkbench';
-import RmWorkbench from './components/RmWorkbench';
-import AdminDashboard from './components/AdminDashboard';
-import LeadManagementWorkbench from './components/LeadManagementWorkbench';
 import PortalLoader from './components/PortalLoader';
 import MeetingTodayPopup from './components/MeetingTodayPopup';
 import LeadAlertPopup from './components/LeadAlertPopup';
+import UserProfileModal from './components/UserProfileModal';
+
+const lazyWithRetry = (importer) =>
+  lazy(() =>
+    importer().catch((err) => {
+      const msg = String(err?.message || err || '');
+      const isChunkError =
+        msg.includes('Failed to fetch dynamically imported module') ||
+        msg.includes('Importing a module script failed') ||
+        msg.includes('Loading chunk') ||
+        msg.includes('ChunkLoadError');
+      if (isChunkError && typeof window !== 'undefined') {
+        try {
+          const last = Number(sessionStorage.getItem('cm_chunk_reload_at') || 0);
+          if (Date.now() - last >= 15000) {
+            sessionStorage.setItem('cm_chunk_reload_at', String(Date.now()));
+            window.location.reload();
+            return new Promise(() => {});
+          }
+        } catch {
+          // ignore storage errors and rethrow
+        }
+      }
+      throw err;
+    })
+  );
+
+const NewDealWizardModal = lazyWithRetry(() => import('./components/NewDealWizardModal'));
+const DealDetailModal = lazyWithRetry(() => import('./components/DealDetailModal'));
+const CollectBalanceModal = lazyWithRetry(() => import('./components/CollectBalanceModal'));
+const AccountsWorkbench = lazyWithRetry(() => import('./components/AccountsWorkbench'));
+const LegalWorkbench = lazyWithRetry(() => import('./components/LegalWorkbench'));
+const OperationsWorkbench = lazyWithRetry(() => import('./components/OperationsWorkbench'));
+const RmWorkbench = lazyWithRetry(() => import('./components/RmWorkbench'));
+const AdminDashboard = lazyWithRetry(() => import('./components/AdminDashboard'));
+const LeadManagementWorkbench = lazyWithRetry(() => import('./components/LeadManagementWorkbench'));
+const SectorDashboard = lazyWithRetry(() => import('./components/SectorDashboard'));
 import { filterTodayMeetings } from './lib/meetingUtils';
 import api from './lib/api';
 import { toast } from './context/ToastContext';
@@ -37,16 +65,30 @@ import {
   Download,
   Calendar,
   X,
+  LayoutDashboard,
+  PanelLeftClose,
+  PanelLeftOpen,
+  TrendingUp,
+  ClipboardList,
+  Users,
+  LogOut,
+  User,
+  Trash2,
+  LifeBuoy,
 } from 'lucide-react';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
-  const [activeTab, setActiveTab] = useState('lms');
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
+  );
   const [stats, setStats] = useState(null);
   const [deals, setDeals] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedDealId, setSelectedDealId] = useState(null);
   const [isNewDealOpen, setIsNewDealOpen] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [balanceModalDeal, setBalanceModalDeal] = useState(null);
   const [newDealInitialData, setNewDealInitialData] = useState(null);
   const [dealToEdit, setDealToEdit] = useState(null);
@@ -67,12 +109,68 @@ export default function App() {
   const [showMonthYearPicker, setShowMonthYearPicker] = useState(false);
   const [pickerYear, setPickerYear] = useState(() => Math.max(2026, new Date().getFullYear()));
   const [dealsPage, setDealsPage] = useState(1);
+  const [bdmDealsPage, setBdmDealsPage] = useState(1);
   const [dealsLimit, setDealsLimit] = useState(10);
   const [dealsPagination, setDealsPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 1 });
   const [previousCrmTab, setPreviousCrmTab] = useState('pipeline');
   const [isLeadAlertShowing, setIsLeadAlertShowing] = useState(false);
+  const [openTicketsCount, setOpenTicketsCount] = useState(0);
+  const [unseenTicketsPopup, setUnseenTicketsPopup] = useState([]);
   const currentMode = activeTab === 'lms' ? 'LMS' : 'CRM';
   const pushNotificationState = useRolePushNotifications(currentUser);
+
+  // Admin: poll /api/tickets for badge count & new-ticket popup
+  useEffect(() => {
+    if (currentUser?.role !== 'ADMIN') {
+      setOpenTicketsCount(0);
+      setUnseenTicketsPopup([]);
+      return;
+    }
+
+    const fetchAdminTickets = async () => {
+      try {
+        const res = await api.get('/tickets');
+        const list = res.data?.tickets || [];
+        const openList = list.filter((t) => t.status === 'OPEN');
+        setOpenTicketsCount(openList.length);
+
+        let seenIds = [];
+        try {
+          const raw = localStorage.getItem('cm_admin_seen_ticket_ids');
+          seenIds = raw ? JSON.parse(raw) : [];
+          if (!Array.isArray(seenIds)) seenIds = [];
+        } catch {
+          seenIds = [];
+        }
+        const unseen = openList.filter((t) => !seenIds.includes(t.id));
+        setUnseenTicketsPopup(unseen);
+      } catch {
+        // silent
+      }
+    };
+
+    fetchAdminTickets();
+    const timer = setInterval(fetchAdminTickets, 30000);
+    window.addEventListener('app_refresh_all', fetchAdminTickets);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('app_refresh_all', fetchAdminTickets);
+    };
+  }, [currentUser?.id, currentUser?.role]);
+
+  const handleDismissTicketsPopup = () => {
+    try {
+      const raw = localStorage.getItem('cm_admin_seen_ticket_ids');
+      const existing = raw ? JSON.parse(raw) : [];
+      const merged = Array.from(
+        new Set([...(Array.isArray(existing) ? existing : []), ...unseenTicketsPopup.map((t) => t.id)])
+      );
+      localStorage.setItem('cm_admin_seen_ticket_ids', JSON.stringify(merged));
+    } catch {
+      // ignore
+    }
+    setUnseenTicketsPopup([]);
+  };
 
   // 350ms Debounce search input to prevent query hammering
   useEffect(() => {
@@ -89,7 +187,7 @@ export default function App() {
       }
       setActiveTab('lms');
     } else {
-      const fallback = currentUser?.role === 'ADMIN' ? 'admin' : 'pipeline';
+      const fallback = currentUser?.role === 'ADMIN' ? 'deals' : 'pipeline';
       setActiveTab(previousCrmTab && previousCrmTab !== 'lms' ? previousCrmTab : fallback);
     }
   };
@@ -130,12 +228,7 @@ export default function App() {
   }, []);
 
   const setDefaultTabForRole = (role) => {
-    if (role === 'ADMIN') setActiveTab('admin');
-    else if (role === 'ACCOUNTS') setActiveTab('accounts');
-    else if (role === 'LEGAL') setActiveTab('legal');
-    else if (role === 'OPERATIONS') setActiveTab('operations');
-    else if (role === 'RM') setActiveTab('rm');
-    else setActiveTab('lms');
+    setActiveTab('dashboard');
   };
 
   const handleDirectLogin = async (email, password) => {
@@ -254,7 +347,7 @@ export default function App() {
       fetchData(dealsPage, dealsLimit);
       fetchTodayMeetings();
     }
-
+//added comment 4
     const handleLeadsChanged = () => {
       fetchTodayMeetings();
     };
@@ -263,7 +356,7 @@ export default function App() {
     return () => {
       window.removeEventListener('lms_leads_changed', handleLeadsChanged);
     };
-  }, [currentUser]);
+  }, [currentUser?.id, currentUser?.role]);
 
   // Global desktop hard refresh shortcut handler
   useEffect(() => {
@@ -297,6 +390,7 @@ export default function App() {
 
   // Re-fetch deals when stage filter or debounced search changes
   useEffect(() => {
+    setBdmDealsPage(1);
     if (currentUser) {
       setDealsPage(1);
       fetchData(1, dealsLimit);
@@ -318,7 +412,12 @@ export default function App() {
 
   const isBdmRole = currentUser?.role === 'BDM';
   const bdmPersonalDeals = isBdmRole
-    ? deals.filter((d) => d.bdmId === currentUser.id || d.coBdms?.some((b) => b.id === currentUser.id))
+    ? deals.filter(
+        (d) =>
+          d.bdmId === currentUser.id ||
+          d.coBdms?.some((b) => b.id === currentUser.id) ||
+          d.payments?.some((p) => p.coBdmId === currentUser.id)
+      )
     : deals;
 
   const matchesDateFilterValue = (rawDate) => {
@@ -352,13 +451,18 @@ export default function App() {
 
         if (role === 'ADMIN') {
       return [
-        { id: 'admin', label: 'Admin Command Center', icon: ShieldCheck },
-        { id: 'pipeline', label: 'Master Pipeline', icon: Layers, badge: stats?.counts?.totalDeals },
-        { id: 'lms', label: 'LMS', icon: UserPlus },
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+        { id: 'lms', label: 'Lead Management (LMS)', icon: UserPlus },
+        { id: 'deals', label: 'Deals Monitor', icon: Briefcase, badge: stats?.counts?.totalDeals },
+        { id: 'bdm', label: 'BDM Team', icon: TrendingUp },
         { id: 'accounts', label: 'Accounts Desk', icon: CreditCard, badge: stats?.counts?.pendingAccounts },
         { id: 'legal', label: 'Legal Scrutiny', icon: Scale, badge: stats?.counts?.pendingLegal },
         { id: 'operations', label: 'Operations Desk', icon: Cog, badge: stats?.counts?.inOperations },
-        { id: 'rm', label: 'RM Handover', icon: Send, badge: stats?.counts?.pendingRmHandover },
+        { id: 'ops_manager', label: 'Operations Manager', icon: ClipboardList },
+        { id: 'rm', label: 'RM & Renewals', icon: Send, badge: stats?.counts?.pendingRmHandover },
+        { id: 'clients', label: 'Client Directory', icon: Building2 },
+        { id: 'tickets', label: 'Tickets', icon: LifeBuoy, badge: openTicketsCount > 0 ? openTicketsCount : undefined },
+        { id: 'deleted', label: 'Deleted Records', icon: Trash2 },
       ];
     }
 
@@ -370,6 +474,7 @@ export default function App() {
 
     if (role === 'BDM') {
       const tabs = [
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
         { id: 'lms', label: 'LMS', icon: UserPlus },
         { id: 'pipeline', label: 'CRM', icon: Layers, badge: dateFilteredBdmDeals.length },
       ];
@@ -381,14 +486,17 @@ export default function App() {
 
     if (role === 'ACCOUNTS') {
       return [
-        { id: 'accounts', label: 'Accounts Verification Queue', icon: CreditCard, badge: stats?.counts?.pendingAccounts },
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+        { id: 'accounts-pending', label: 'Pending', icon: CreditCard, badge: stats?.counts?.pendingAccounts },
+        { id: 'accounts-forwarded', label: 'Forwarded', icon: Send },
         { id: 'operations', label: 'Operations', icon: Cog, badge: stats?.counts?.myOpsTasks ?? 0 },
       ];
     }
 
     if (role === 'LEGAL') {
       return [
-        { id: 'legal', label: 'Legal Scrutiny Queue', icon: Scale, badge: stats?.counts?.pendingLegal },
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+        { id: 'legal', label: 'Workbench', icon: Scale, badge: stats?.counts?.pendingLegal },
       ];
     }
 
@@ -396,18 +504,24 @@ export default function App() {
       const isOpsManager =
         currentUser?.email === 'ops@corporatemart.com' ||
         (currentUser?.fullName || '').toLowerCase().includes('manager');
+      if (isOpsManager) {
+        return [
+          { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+          { id: 'operations-allocation', label: 'Service Allocation Hub', icon: Briefcase, badge: stats?.counts?.inOperations },
+          { id: 'operations-team', label: 'Team & Expertise Capacity', icon: Users },
+          { id: 'operations-dossier', label: 'Deal Dossier & Dispatch', icon: ShieldCheck, badge: stats?.counts?.myOpsTasks ?? 0 },
+        ];
+      }
       return [
-        {
-          id: 'operations',
-          label: 'Operations Processing Desk',
-          icon: Cog,
-          badge: isOpsManager ? stats?.counts?.inOperations : (stats?.counts?.myOpsTasks ?? 0),
-        },
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+        { id: 'operations-my_tasks', label: 'My Assigned Tasks & Deal Dossier', icon: Briefcase, badge: stats?.counts?.myOpsTasks ?? 0 },
+        { id: 'operations-pool', label: 'General Task Pool', icon: Layers },
       ];
     }
 
     if (role === 'RM') {
       return [
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
         { id: 'rm', label: 'RM Handover & Renewals', icon: Send, badge: stats?.counts?.pendingRmHandover },
       ];
     }
@@ -526,30 +640,111 @@ export default function App() {
         />
       )}
 
-      {/* Main Container */}
-      <main className="flex-1 px-4 sm:px-6 py-5 max-w-7xl mx-auto w-full space-y-5">
-        {/* WORKBENCH SEGMENTED CONTROL BAR (Hidden for Admin as Admin uses the Command Center Navigation) */}
-        {currentUser?.role !== 'ADMIN' && (
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between border-b border-slate-200 pb-3 gap-3">
-            <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-slate-200/90 shadow-xs">
+      {/* ADMIN NEW SUPPORT TICKET POPUP */}
+      {currentUser?.role === 'ADMIN' && unseenTicketsPopup.length > 0 && (
+        <div className="fixed bottom-5 right-5 z-50 w-96 max-w-[calc(100vw-2rem)] bg-white border border-indigo-300 rounded-2xl shadow-2xl overflow-hidden">
+          <div className="px-4 py-2.5 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-bold text-indigo-900">
+              <LifeBuoy className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>New Support Ticket ({unseenTicketsPopup.length})</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissTicketsPopup}
+              className="text-indigo-500 hover:text-indigo-800 text-xs font-bold px-1 cursor-pointer"
+              title="Dismiss"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 p-3 space-y-2 text-xs">
+            {unseenTicketsPopup.slice(0, 4).map((t) => (
+              <div key={t.id} className="pt-2 first:pt-0 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-slate-900">{t.ticketCode}</span>
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    {t.module}
+                  </span>
+                </div>
+                <div className="font-bold text-slate-900 truncate">{t.subject}</div>
+                <div className="text-[11px] text-slate-500">
+                  From: <strong className="text-slate-700">{t.userName}</strong> ({t.userRole})
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleDismissTicketsPopup}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+            >
+              Dismiss
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('tickets');
+                handleDismissTicketsPopup();
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+            >
+              Open Tickets
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Left Sidebar + Right Main Workspace Shell (800px–1300px+ Desktop Responsive) */}
+      <div className="flex-1 flex min-w-0">
+        {/* LEFT SIDEBAR */}
+        <aside
+          className={`${
+            sidebarCollapsed ? 'w-16' : 'w-56 xl:w-60'
+          } shrink-0 bg-white border-r border-slate-200 flex flex-col justify-between sticky top-16 h-[calc(100vh-4rem)] transition-all duration-200`}
+        >
+          <div className="p-2.5 space-y-1.5 flex-1 overflow-y-auto">
+            <div className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'justify-between px-2'} pb-2 mb-1 border-b border-slate-100`}>
+              {!sidebarCollapsed && (
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                  {currentUser?.role} Navigation
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed((prev) => !prev)}
+                title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition cursor-pointer"
+              >
+                {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+              </button>
+            </div>
+
+            <nav className="space-y-1">
               {visibleTabs.map((tab) => {
                 const Icon = tab.icon;
                 const isActive = activeTab === tab.id;
                 return (
                   <button
                     key={tab.id}
+                    type="button"
                     onClick={() => setActiveTab(tab.id)}
-                    className={`flex items-center space-x-2 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-lg text-xs sm:text-sm transition-all ${
+                    title={sidebarCollapsed ? tab.label : undefined}
+                    className={`w-full flex items-center ${
+                      sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between px-3 py-2.5'
+                    } rounded-xl text-xs transition-all cursor-pointer ${
                       isActive
                         ? 'bg-slate-900 text-white shadow-xs font-bold'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 font-medium'
                     }`}
                   >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{tab.label}</span>
-                    {tab.badge !== undefined && tab.badge > 0 && (
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      {!sidebarCollapsed && <span className="truncate">{tab.label}</span>}
+                    </span>
+                    {!sidebarCollapsed && tab.badge !== undefined && tab.badge > 0 && (
                       <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-extrabold ${
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-extrabold shrink-0 ${
                           isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
                         }`}
                       >
@@ -559,55 +754,129 @@ export default function App() {
                   </button>
                 );
               })}
-            </div>
+            </nav>
 
-            {/* New Deal Entry Trigger: ONLY VISIBLE TO BDM WHEN NOT ON LMS */}
-            {canCreateDeals && activeTab !== 'lms' && (
-              <button
-                onClick={() => setIsNewDealOpen(true)}
-                className="h-10 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 shadow-xs transition-all self-stretch sm:self-auto justify-center"
-              >
-                <Plus className="w-4 h-4" strokeWidth={3} />
-                <span>New Deal Entry (BDM Stage 01-03)</span>
-              </button>
+            {canCreateDeals && (
+              <div className="pt-3 mt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsNewDealOpen(true)}
+                  title={sidebarCollapsed ? 'New Deal Entry (BDM Stage 01-03)' : undefined}
+                  className={`w-full ${
+                    sidebarCollapsed ? 'h-10 px-0 justify-center' : 'h-10 px-3 justify-center gap-2'
+                  } bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center shadow-xs transition-all cursor-pointer`}
+                >
+                  <Plus className="w-4 h-4 shrink-0" strokeWidth={3} />
+                  {!sidebarCollapsed && <span className="truncate">New Deal Entry</span>}
+                </button>
+              </div>
             )}
           </div>
-        )}
 
-        {/* 0. ADMIN COMMAND CENTER */}
-        {currentUser?.role === 'ADMIN' && (
-          <AdminDashboard
-            currentUser={currentUser}
-            onOpenDossier={(id) => setSelectedDealId(id)}
-            onRefreshParent={fetchData}
-            initialDeals={deals}
-            initialStats={stats}
-            stats={stats}
-            onConvertToDeal={(leadData) => {
-              setNewDealInitialData(leadData);
-              setIsNewDealOpen(true);
-            }}
-            onCollectBalance={(deal) => setBalanceModalDeal(deal)}
-            onEditDeal={(deal) => setDealToEdit(deal)}
-            highlightLeadId={highlightLeadId}
-          />
-        )}
+          {/* Sidebar Bottom: User Profile & Logout (All Portals) */}
+          {currentUser && (
+            <div className="p-2.5 border-t border-slate-200 bg-slate-50/70 space-y-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsProfileOpen(true)}
+                title={sidebarCollapsed ? `${currentUser.fullName} — View Profile` : 'Click to view Profile & Change Password'}
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center p-1.5' : 'gap-2.5 px-2.5 py-2'
+                } rounded-xl hover:bg-white border border-transparent hover:border-slate-200 transition-all group cursor-pointer text-left`}
+              >
+                <div className="relative shrink-0">
+                  <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-indigo-600 to-indigo-500 text-white font-bold text-xs flex items-center justify-center ring-2 ring-indigo-100 shadow-xs group-hover:ring-indigo-300 transition-all">
+                    {currentUser.fullName
+                      ? currentUser.fullName
+                          .trim()
+                          .split(/\s+/)
+                          .map((n) => n[0])
+                          .slice(0, 2)
+                          .join('')
+                          .toUpperCase()
+                      : <User className="w-4 h-4" />}
+                  </div>
+                  <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-emerald-500 rounded-full border-2 border-white" title="Active" />
+                </div>
+                {!sidebarCollapsed && (
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold text-slate-900 leading-tight truncate group-hover:text-indigo-600 transition-colors">
+                      {currentUser.fullName}
+                    </div>
+                    <div className="text-[10px] uppercase font-bold tracking-wider text-slate-500 truncate mt-0.5">
+                      {currentUser.role} PORTAL
+                    </div>
+                  </div>
+                )}
+              </button>
 
+              <button
+                type="button"
+                onClick={() => {
+                  localStorage.removeItem('cm_crm_token');
+                  localStorage.removeItem('cm_crm_user');
+                  handleUserChange(null);
+                }}
+                title="Sign out"
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center h-9 px-0' : 'justify-center gap-2 h-9 px-3'
+                } rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 text-slate-600 hover:text-rose-600 text-xs font-semibold transition-colors cursor-pointer`}
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+                {!sidebarCollapsed && <span>Sign Out</span>}
+              </button>
+            </div>
+          )}
+        </aside>
 
-        {/* LMS: LEAD MANAGEMENT SYSTEM (For BDM) */}
-        {currentUser?.role !== 'ADMIN' && activeTab === 'lms' && currentUser?.role === 'BDM' && (
-          <LeadManagementWorkbench
-            currentUser={currentUser}
-            highlightLeadId={highlightLeadId}
-            onConvertToDeal={(leadData) => {
-              setNewDealInitialData(leadData);
-              setIsNewDealOpen(true);
+        {/* RIGHT MAIN SECTION */}
+        <main className="flex-1 min-w-0 px-4 sm:px-6 py-5 overflow-x-hidden space-y-5">
+          <Suspense fallback={<PortalLoader label="Loading module..." />}>
+          {/* 0. ADMIN PORTAL (Command Center header + dynamic KPIs on every tab) */}
+          {currentUser?.role === 'ADMIN' && (
+            <AdminDashboard
+              currentUser={currentUser}
+              onOpenDossier={(id) => setSelectedDealId(id)}
+              onRefreshParent={fetchData}
+              initialDeals={deals}
+              initialStats={stats}
+              stats={stats}
+              onConvertToDeal={(leadData) => {
+                setNewDealInitialData(leadData);
+                setIsNewDealOpen(true);
+              }}
+              onCollectBalance={(deal) => setBalanceModalDeal(deal)}
+              onEditDeal={(deal) => setDealToEdit(deal)}
+              highlightLeadId={highlightLeadId}
+              controlledTab={activeTab}
+              onTabChange={(tabId) => setActiveTab(tabId)}
+              hideSubTabs={true}
+            />
+          )}
+
+          {/* SECTOR DASHBOARD (BDM, ACCOUNTS, LEGAL, OPERATIONS, RM) */}
+          {currentUser?.role !== 'ADMIN' && activeTab === 'dashboard' && (
+            <SectorDashboard
+              currentUser={currentUser}
+              onNavigateTab={(tabId) => setActiveTab(tabId)}
+              onOpenDossier={(id) => setSelectedDealId(id)}
+            />
+          )}
+
+          {/* LMS: LEAD MANAGEMENT SYSTEM (For BDM) */}
+          {currentUser?.role !== 'ADMIN' && activeTab === 'lms' && currentUser?.role === 'BDM' && (
+            <LeadManagementWorkbench
+              currentUser={currentUser}
+              highlightLeadId={highlightLeadId}
+              onConvertToDeal={(leadData) => {
+                setNewDealInitialData(leadData);
+                setIsNewDealOpen(true);
             }}
           />
         )}
 
         {/* 1. MASTER / MY DEALS PIPELINE VIEW */}
-        {currentUser?.role !== 'ADMIN' && activeTab === 'pipeline' && (() => {
+        {activeTab === 'pipeline' && (() => {
           const isBdmUser = isBdmRole;
           const baseDeals = bdmPersonalDeals;
 
@@ -655,11 +924,35 @@ export default function App() {
                     const splitCount = 1 + (Array.isArray(d.coBdms) ? d.coBdms.length : 0);
                     const splitFactor = 1 / splitCount;
 
-                    let dealVerifiedCollected = 0;
+                    const getAccountGstDivisor = (acc) =>
+                      ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(acc || '').trim().toLowerCase()) ? 1 : 1.18;
+                    const gstDivisor = getAccountGstDivisor(d.receivingAccount);
+                    const primaryId = d.bdm?.id || d.bdmId;
+                    const dealCoIds = (Array.isArray(d.coBdms) ? d.coBdms : [])
+                      .map((cb) => (typeof cb === 'string' ? cb : cb.id))
+                      .filter(Boolean);
+                    const dealParticipants = Array.from(new Set([primaryId, ...dealCoIds].filter(Boolean)));
+                    const myId = currentUser?.id;
+
+                    let myCollected = 0;
                     if (Array.isArray(d.payments) && d.payments.length > 0) {
-                      dealVerifiedCollected = d.payments
-                        .filter((p) => p.status === 'VERIFIED')
-                        .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+                      d.payments
+                        .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+                        .forEach((p) => {
+                          const exGst =
+                            Number(p.amount || 0) / getAccountGstDivisor(p.accountName || d.receivingAccount);
+                          let participants;
+                          if (p.splitWithCoBdm === false) {
+                            participants = primaryId ? [primaryId] : [];
+                          } else if (p.coBdmId) {
+                            participants = Array.from(new Set([primaryId, p.coBdmId].filter(Boolean)));
+                          } else {
+                            participants = dealParticipants;
+                          }
+                          if (!myId || participants.includes(myId)) {
+                            myCollected += exGst / (participants.length || 1);
+                          }
+                        });
                     } else if (
                       matchesDateFilterValue(d.createdAt) &&
                       (d.isAccountsVerified ||
@@ -670,21 +963,15 @@ export default function App() {
                           'STAGE_04_ACCOUNTS_REJECTED',
                         ].includes(d.stage))
                     ) {
-                      dealVerifiedCollected = Number(d.amountReceived || 0);
+                      myCollected = (Number(d.amountReceived || 0) / gstDivisor) * splitFactor;
                     }
-
-                    const gstDivisor =
-                      String(d.receivingAccount || '').trim().toLowerCase() === 'tendermart private limited'
-                        ? 1
-                        : 1.18;
 
                     const baseTotalRevenue = matchesDateFilterValue(d.createdAt)
                       ? Number(d.totalAmount || 0) / gstDivisor
                       : 0;
-                    const baseVerifiedCollected = dealVerifiedCollected / gstDivisor;
 
                     acc.totalDealValue += baseTotalRevenue * splitFactor;
-                    acc.totalCollected += baseVerifiedCollected * splitFactor;
+                    acc.totalCollected += myCollected;
                     return acc;
                   },
                   { totalDealValue: 0, totalCollected: 0 }
@@ -947,16 +1234,36 @@ export default function App() {
             </div>
 
             <DealsTable
-              deals={bdmFilteredDeals}
+              deals={
+                isBdmUser
+                  ? bdmFilteredDeals.slice(
+                      (Math.min(bdmDealsPage, Math.max(1, Math.ceil(bdmFilteredDeals.length / 10))) - 1) * 10,
+                      Math.min(bdmDealsPage, Math.max(1, Math.ceil(bdmFilteredDeals.length / 10))) * 10
+                    )
+                  : bdmFilteredDeals
+              }
               loading={loading}
               currentUser={currentUser}
               onSelectDeal={(id) => setSelectedDealId(id)}
               onCollectBalance={(deal) => setBalanceModalDeal(deal)}
               onEditDeal={(deal) => setDealToEdit(deal)}
-              pagination={isBdmUser ? null : dealsPagination}
+              pagination={
+                isBdmUser
+                  ? {
+                      page: Math.min(bdmDealsPage, Math.max(1, Math.ceil(bdmFilteredDeals.length / 10))),
+                      limit: 10,
+                      total: bdmFilteredDeals.length,
+                      totalPages: Math.max(1, Math.ceil(bdmFilteredDeals.length / 10)),
+                    }
+                  : dealsPagination
+              }
               onPageChange={(p) => {
-                setDealsPage(p);
-                fetchData(p, dealsLimit);
+                if (isBdmUser) {
+                  setBdmDealsPage(p);
+                } else {
+                  setDealsPage(p);
+                  fetchData(p, dealsLimit);
+                }
               }}
               onLimitChange={(l) => {
                 setDealsLimit(l);
@@ -970,18 +1277,27 @@ export default function App() {
         })()}
 
         {/* 2. ACCOUNTS WORKBENCH (Only Accounts) */}
-        {currentUser?.role !== 'ADMIN' && activeTab === 'accounts' && currentUser?.role === 'ACCOUNTS' && (
+        {currentUser?.role !== 'ADMIN' &&
+          (activeTab === 'accounts' || activeTab === 'accounts-pending' || activeTab === 'accounts-forwarded') &&
+          currentUser?.role === 'ACCOUNTS' && (
           <AccountsWorkbench
             currentUser={currentUser}
+            queueTab={activeTab === 'accounts-forwarded' ? 'forwarded' : 'pending'}
+            onQueueTabChange={(nextTab) =>
+              setActiveTab(nextTab === 'forwarded' ? 'accounts-forwarded' : 'accounts-pending')
+            }
             onRefreshParent={fetchData}
             onOpenDossier={(id) => setSelectedDealId(id)}
           />
         )}
 
         {/* 3. LEGAL WORKBENCH (Only Legal) */}
-        {currentUser?.role !== 'ADMIN' && activeTab === 'legal' && currentUser?.role === 'LEGAL' && (
+        {currentUser?.role !== 'ADMIN' &&
+          (activeTab === 'legal' || activeTab === 'legal-pending' || activeTab === 'legal-forwarded' || activeTab === 'legal-signed') &&
+          currentUser?.role === 'LEGAL' && (
           <LegalWorkbench
             currentUser={currentUser}
+            queueTab={activeTab.startsWith('legal-') ? activeTab.replace('legal-', '') : undefined}
             onRefreshParent={fetchData}
             onOpenDossier={(id) => setSelectedDealId(id)}
           />
@@ -989,7 +1305,12 @@ export default function App() {
 
         {/* 4. OPERATIONS WORKBENCH (Operations, Accounts MSME/GST Filing & Dual-Role BDM M MahaLakshmi) */}
         {currentUser?.role !== 'ADMIN' &&
-          activeTab === 'operations' &&
+          (activeTab === 'operations' ||
+            activeTab === 'operations-allocation' ||
+            activeTab === 'operations-team' ||
+            activeTab === 'operations-dossier' ||
+            activeTab === 'operations-my_tasks' ||
+            activeTab === 'operations-pool') &&
           (currentUser?.role === 'OPERATIONS' ||
             currentUser?.role === 'ACCOUNTS' ||
             (currentUser?.role === 'BDM' &&
@@ -997,6 +1318,18 @@ export default function App() {
                 (currentUser?.fullName || '').toLowerCase().trim() === 'm mahalakshmi'))) && (
           <OperationsWorkbench
             currentUser={currentUser}
+            opsTab={activeTab.startsWith('operations-') ? activeTab.replace('operations-', '') : undefined}
+            onOpsTabChange={(nextTab) => {
+              if (currentUser?.role !== 'OPERATIONS') return;
+              const isOpsManager =
+                currentUser?.email === 'ops@corporatemart.com' ||
+                (currentUser?.fullName || '').toLowerCase().includes('manager');
+              if (isOpsManager && ['allocation', 'team', 'dossier'].includes(nextTab)) {
+                setActiveTab(`operations-${nextTab}`);
+              } else if (!isOpsManager && ['my_tasks', 'pool'].includes(nextTab)) {
+                setActiveTab(`operations-${nextTab}`);
+              }
+            }}
             onRefreshParent={fetchData}
             onOpenDossier={(id) => setSelectedDealId(id)}
           />
@@ -1010,9 +1343,13 @@ export default function App() {
             onOpenDossier={(id) => setSelectedDealId(id)}
           />
         )}
-      </main>
+          </Suspense>
+        </main>
+      </div>
 
-      {/* MODALS */}
+      {/* MODALS (lazy-loaded only when opened to reduce initial bundle egress) */}
+      <Suspense fallback={null}>
+      {(isNewDealOpen || Boolean(dealToEdit)) && (
       <NewDealWizardModal
         isOpen={isNewDealOpen || Boolean(dealToEdit)}
         initialData={newDealInitialData}
@@ -1031,7 +1368,9 @@ export default function App() {
           setDealToEdit(null);
         }}
       />
+      )}
 
+      {Boolean(selectedDealId) && (
       <DealDetailModal
         dealId={selectedDealId}
         isOpen={Boolean(selectedDealId)}
@@ -1043,7 +1382,9 @@ export default function App() {
           setDealToEdit(deal);
         }}
       />
+      )}
 
+      {Boolean(balanceModalDeal) && (
       <CollectBalanceModal
         deal={balanceModalDeal}
         isOpen={Boolean(balanceModalDeal)}
@@ -1051,6 +1392,17 @@ export default function App() {
         onSuccess={() => {
           fetchData();
           setBalanceModalDeal(null);
+        }}
+      />
+      )}
+      </Suspense>
+
+      <UserProfileModal
+        isOpen={isProfileOpen}
+        onClose={() => setIsProfileOpen(false)}
+        currentUser={currentUser}
+        onUserUpdated={(updatedUser) => {
+          handleUserChange(updatedUser);
         }}
       />
     </div>

@@ -4,6 +4,9 @@ const bcrypt = require('bcryptjs');
 const prisma = require('../lib/prisma');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
 
+const normalizeBranch = (val) =>
+  String(val || '').trim().toLowerCase() === 'chennai' ? 'Chennai' : 'Ahmedabad';
+
 /**
  * GET /api/users
  * Returns list of active users, optionally filtered by role
@@ -18,24 +21,37 @@ router.get('/', authenticateToken, async (req, res) => {
       where.role = role;
     }
 
-    const users = await prisma.user.findMany({
-      where,
-      select: {
-        id: true,
-        email: true,
-        workEmail: true,
-        fullName: true,
-        role: true,
-        phone: true,
-        leaderName: true,
-        salesTarget: true,
-        isActive: true,
-        createdAt: true,
-      },
-      orderBy: { fullName: 'asc' },
-    });
+    const [users, branchRows] = await Promise.all([
+      prisma.user.findMany({
+        where,
+        select: {
+          id: true,
+          email: true,
+          workEmail: true,
+          fullName: true,
+          role: true,
+          phone: true,
+          leaderName: true,
+          salesTarget: true,
+          isActive: true,
+          createdAt: true,
+        },
+        orderBy: { fullName: 'asc' },
+      }),
+      prisma.$queryRawUnsafe(`SELECT "id", COALESCE("branch", 'Ahmedabad') AS "branch", "salary" FROM "users"`).catch(() => []),
+    ]);
 
-    return res.json({ users });
+    const metaById = new Map((branchRows || []).map((r) => [r.id, r]));
+    return res.json({
+      users: users.map((u) => {
+        const meta = metaById.get(u.id);
+        return {
+          ...u,
+          branch: meta?.branch || 'Ahmedabad',
+          salary: meta?.salary !== null && meta?.salary !== undefined ? Number(meta.salary) : null,
+        };
+      }),
+    });
   } catch (error) {
     console.error('Fetch users error:', error);
     return res.status(500).json({ error: 'Failed to retrieve users.' });
@@ -53,6 +69,8 @@ router.post('/', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
       email,
       workEmail,
       phone,
+      branch,
+      salary,
       password,
       salesTarget,
       role = 'BDM',
@@ -127,6 +145,17 @@ router.post('/', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
       },
     });
 
+    const normalizedBranch = normalizeBranch(branch);
+    const parsedSalary = salary !== undefined && salary !== null && salary !== '' && !isNaN(parseFloat(salary))
+      ? parseFloat(salary)
+      : null;
+    await prisma.$executeRawUnsafe(
+      `UPDATE "users" SET "branch" = $1, "salary" = $2 WHERE "id" = $3`,
+      normalizedBranch,
+      parsedSalary,
+      newUser.id
+    ).catch(() => {});
+
     // If newly created user is a leader and memberIds are specified, assign those members to this leader
     if (isLeader && Array.isArray(memberIds) && memberIds.length > 0) {
       await prisma.user.updateMany({
@@ -137,7 +166,7 @@ router.post('/', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
 
     return res.status(201).json({
       message: 'New employee created successfully.',
-      user: newUser,
+      user: { ...newUser, branch: normalizedBranch, salary: parsedSalary },
     });
   } catch (error) {
     console.error('Create user error:', error);
@@ -157,6 +186,8 @@ router.put('/:id', authenticateToken, requireRoles('ADMIN'), async (req, res) =>
       email,
       workEmail,
       phone,
+      branch,
+      salary,
       password,
       salesTarget,
       isLeader = false,
@@ -289,9 +320,39 @@ router.put('/:id', authenticateToken, requireRoles('ADMIN'), async (req, res) =>
       },
     });
 
+    if (branch !== undefined || salary !== undefined) {
+      const sets = [];
+      const vals = [];
+      if (branch !== undefined) {
+        vals.push(normalizeBranch(branch));
+        sets.push(`"branch" = $${vals.length}`);
+      }
+      if (salary !== undefined) {
+        const parsedSalary = salary !== null && salary !== '' && !isNaN(parseFloat(salary))
+          ? parseFloat(salary)
+          : null;
+        vals.push(parsedSalary);
+        sets.push(`"salary" = $${vals.length}`);
+      }
+      vals.push(id);
+      await prisma.$executeRawUnsafe(
+        `UPDATE "users" SET ${sets.join(', ')} WHERE "id" = $${vals.length}`,
+        ...vals
+      ).catch(() => {});
+    }
+
+    const branchRow = await prisma.$queryRawUnsafe(
+      `SELECT COALESCE("branch", 'Ahmedabad') AS "branch", "salary" FROM "users" WHERE "id" = $1`,
+      id
+    ).catch(() => []);
+
     return res.json({
       message: 'Employee updated successfully.',
-      user: updatedUser,
+      user: {
+        ...updatedUser,
+        branch: branchRow?.[0]?.branch || 'Ahmedabad',
+        salary: branchRow?.[0]?.salary !== null && branchRow?.[0]?.salary !== undefined ? Number(branchRow[0].salary) : null,
+      },
     });
   } catch (error) {
     console.error('Update user error:', error);

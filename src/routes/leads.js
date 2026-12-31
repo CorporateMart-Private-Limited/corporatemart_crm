@@ -6,6 +6,7 @@ const fs = require('fs');
 const multer = require('multer');
 const ExcelJS = require('exceljs');
 const prisma = require('../lib/prisma');
+const { archiveDeletedRecord } = require('../lib/deletedRecords');
 const { uploadFile, getSignedUrl, BUCKET_NAME, supabase } = require('../lib/storage');
 const { authenticateToken, requireRoles } = require('../middleware/auth');
 const { sendLmsEnquiryEmail, sendLmsFollowUpEmail, sendLmsLostEmail } = require('../lib/emailService');
@@ -32,7 +33,6 @@ const upload = multer({
 // -----------------------------------------------------------------------------
 const LEADERS_LIST = [
   'Jayesh Rohit',
-  'Vishishta Dixit',
   'Yash Rathod',
   'Management',
 ];
@@ -65,7 +65,7 @@ const BDM_LEADER_MAP = {
   'Neel Boda': 'Management',
   'Krishna Parmar': 'Vishishta Dixit',
   'Mauli Koshti': 'Management',
-  'Vishishta Dixit': 'Vishishta Dixit',
+  'Vishishta Dixit': 'Management',
   'Mitali Shah': 'Management',
   'Akash Rawal': 'Jayesh Rohit',
   'Darshak Fichadiya': 'Jayesh Rohit',
@@ -287,9 +287,17 @@ function isBeforeToday(dateInput) {
 }
 
 // -----------------------------------------------------------------------------
-// AUTOMATIC TABLE INITIALIZATION (PostgreSQL)
+// AUTOMATIC TABLE INITIALIZATION (PostgreSQL) & SHORT-TTL RESPONSE CACHES
 // -----------------------------------------------------------------------------
 let tableReady = false; // Ensures columns & partial unique index are verified once per cold start
+const leadsCache = new Map();
+const LEADS_CACHE_TTL_MS = 15000;
+const leadNotifCache = new Map();
+const LEAD_NOTIF_CACHE_TTL_MS = 15000;
+function invalidateLeadsCaches() {
+  leadsCache.clear();
+  leadNotifCache.clear();
+}
 async function ensureLeadsTable() {
   if (tableReady) return;
   try {
@@ -334,6 +342,27 @@ async function ensureLeadsTable() {
         EXCEPTION WHEN duplicate_column THEN END;
         BEGIN
           ALTER TABLE "leads" ADD COLUMN "quotationFileSize" INTEGER;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "meetingProofUrl" TEXT;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "meetingProofName" TEXT;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "meetingProofSize" INTEGER;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "documentReceived" TEXT DEFAULT 'NO';
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "receivedDocUrl" TEXT;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "receivedDocName" TEXT;
+        EXCEPTION WHEN duplicate_column THEN END;
+        BEGIN
+          ALTER TABLE "leads" ADD COLUMN "receivedDocSize" INTEGER;
         EXCEPTION WHEN duplicate_column THEN END;
         BEGIN
           ALTER TABLE "leads" ADD COLUMN "clientStatus" TEXT DEFAULT 'Warm';
@@ -751,6 +780,12 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
     const isAdmin = req.user.role === 'ADMIN';
     const isBdmOnly = req.user.role === 'BDM';
 
+    const cacheKey = `${req.user.id}:${req.user.role}:${req.originalUrl}`;
+    const cached = leadsCache.get(cacheKey);
+    if (!req.query.refresh && cached && Date.now() - cached.timestamp < LEADS_CACHE_TTL_MS) {
+      return res.json(cached.data);
+    }
+
     // Compute calendar bounds for This Month and Next Month
     const now = new Date();
     const currentYear = now.getFullYear();
@@ -934,7 +969,15 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       hotFunnelValue: 0,
       warmFunnelValue: 0,
       lostFunnelValue: 0,
+      pendingFollowupsFunnelValue: 0,
       convertedFunnelValue: 0,
+      weeklyLeadCounts: (() => {
+        const curYm = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
+        const [y, m] = curYm.split('-').map(Number);
+        const firstDow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
+        const daysInM = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        return Array(Math.ceil((firstDow + daysInM) / 7)).fill(0);
+      })(),
       bdmFunnel: {},
       monthMeta: {
         thisMonthLabel: startOfThisMonth.toLocaleString('en-US', { month: 'short', year: 'numeric' }),
@@ -1149,11 +1192,12 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
           matchesTableFilter = false;
         }
       }
+      let isClosedHidden = false;
       if (!showClosedLeads) {
         const ls = (l.leadStatus || '').toUpperCase();
         const cs = (l.clientStatus || '').toLowerCase().trim();
         if (ls === 'CLOSED_WON' || ls === 'CLOSED_LOST' || cs === 'lost' || cs === 'closed') {
-          matchesTableFilter = false;
+          isClosedHidden = true;
         }
       }
       if (teamMember && teamMember !== 'ALL') {
@@ -1182,7 +1226,27 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
         }
       }
 
-      if (matchesActiveMonth && matchesTableFilter) {
+      // Count weekly leads created in the current IST month (real calendar weeks Sun-Sat, incl. closed/won)
+      if (l.createdAt) {
+        const createdIst = toIstDateStr(l.createdAt);
+        const curYm = toIstDateStr(new Date()).slice(0, 7);
+        if (createdIst && createdIst.slice(0, 7) === curYm) {
+          const [y, m] = curYm.split('-').map(Number);
+          const firstDow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
+          const day = Number(createdIst.slice(8, 10)) || 1;
+          const wIdx = Math.min(analytics.weeklyLeadCounts.length - 1, Math.floor((firstDow + day - 1) / 7));
+          analytics.weeklyLeadCounts[wIdx] += 1;
+        }
+      }
+      if (matchesActiveMonth && matchesTableFilter && isClosedHidden && val > 0) {
+        if (stage === 'CLOSED_WON' || rawCs === 'closed') {
+          analytics.convertedFunnelValue += val;
+        } else if (stage === 'CLOSED_LOST' || rawCs === 'lost') {
+          analytics.lostFunnelValue += val;
+        }
+      }
+
+      if (matchesActiveMonth && matchesTableFilter && !isClosedHidden) {
         activeSummaryRows.push(l);
 
         // Client status for active month
@@ -1225,9 +1289,10 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
           analytics.totalEstimatedValue += val;
           if (rawCs === 'hot') analytics.hotFunnelValue += val;
           else if (rawCs === 'warm') analytics.warmFunnelValue += val;
-          else if (rawCs === 'lost') analytics.lostFunnelValue += val;
+          else if (rawCs === 'lost' || stage === 'CLOSED_LOST') analytics.lostFunnelValue += val;
+          if (isOverdue) analytics.pendingFollowupsFunnelValue += val;
 
-          if (stage === 'CLOSED_WON') {
+          if (stage === 'CLOSED_WON' || rawCs === 'closed') {
             analytics.convertedFunnelValue += val;
           } else if (stage !== 'CLOSED_LOST') {
             analytics.activeFunnelValue += val;
@@ -1284,7 +1349,7 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
 
       const isSharedWithMeAsLeader = !isOwnLead && isTeamLeadUnderMe;
 
-      if (isSharedWithMeAsLeader && matchesActiveMonth && matchesTableFilter) {
+      if (isSharedWithMeAsLeader && matchesActiveMonth && matchesTableFilter && !isClosedHidden) {
         mySharedTeamCount++;
         let memberName = (l.bdmName1 || '').trim();
         if (!memberName || memberName.toLowerCase() === leaderKey || memberName === '-- None (Single BDM) --') {
@@ -1642,13 +1707,17 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
           sourcingStatus: l.sourcingStatus,
           meetingStatus: l.meetingStatus,
           meetingDate: l.meetingDate,
+          meetingProofUrl: l.meetingProofUrl || null,
+          meetingProofName: l.meetingProofName || null,
+          documentReceived: l.documentReceived || 'NO',
+          receivedDocUrl: l.receivedDocUrl || null,
+          receivedDocName: l.receivedDocName || null,
           clientStatus: l.clientStatus,
           leadStatus: l.leadStatus,
           dealValue: l.dealValue,
           expectedDateOfCloser: l.expectedDateOfCloser,
           nextFollowUpDate: l.nextFollowUpDate,
           followUps: l.followUps,
-          reassignmentHistory: l.reassignmentHistory,
           bdmName1: l.bdmName1,
           bdmName2: l.bdmName2,
           leaderName: l.leaderName,
@@ -1656,6 +1725,63 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
           isOverdue,
           overdueDays,
         };
+      });
+
+      const entryKey = (entry.name || '').toLowerCase().trim();
+      let selfNotSharingCount = 0;
+      let selfSharingCount = 0;
+      let selfSharingFunnel = 0;
+      let sharedByOtherCount = 0;
+      let sharedByOtherFunnel = 0;
+      let selfNotSharingActive = 0;
+      let selfNotSharingHot = 0;
+      let selfNotSharingWarm = 0;
+      let selfNotSharingWon = 0;
+      let selfNotSharingLost = 0;
+      let selfNotSharingOverdue = 0;
+      let selfNotSharingFunnel = 0;
+
+      mLeads.forEach((l) => {
+        const b1 = getCanonicalBdmName(l.bdmName1).toLowerCase().trim();
+        const b2Raw = getCanonicalBdmName(l.bdmName2).toLowerCase().trim();
+        const b2 = b2Raw && b2Raw !== 'management' ? b2Raw : '';
+        const ldrRaw = getCanonicalBdmName(l.leaderName).toLowerCase().trim();
+        const ldr = ldrRaw && ldrRaw !== 'management' ? ldrRaw : '';
+        const isLeadSharingFlag = String(l.closerStatus || '').toUpperCase().includes('LEAD SHARING');
+        const isSharedLead = isLeadSharingFlag || Boolean(b2 && b2 !== b1);
+
+        if (b1 === entryKey) {
+          if (isSharedLead) {
+            selfSharingCount++;
+            if (isActiveLead(l)) {
+              selfSharingFunnel += parseFloat(l.dealValue) || 0;
+            }
+          } else {
+            selfNotSharingCount++;
+            if (isWonLead(l)) {
+              selfNotSharingWon++;
+            } else if (isLostLead(l)) {
+              selfNotSharingLost++;
+            } else {
+              selfNotSharingActive++;
+              const csLower = (l.clientStatus || 'warm').toLowerCase().trim();
+              if (csLower === 'hot') selfNotSharingHot++;
+              else selfNotSharingWarm++;
+              selfNotSharingFunnel += parseFloat(l.dealValue) || 0;
+            }
+            const { isOverdue: snsOverdue } = getLeadOverdueStatus(l, todayStr);
+            if (snsOverdue) selfNotSharingOverdue++;
+          }
+        } else {
+          const isExplicitShare = b2 === entryKey;
+          const isImplicitLeaderShare = !b2 && isLeadSharingFlag && ldr === entryKey;
+          if (isExplicitShare || isImplicitLeaderShare) {
+            sharedByOtherCount++;
+            if (isActiveLead(l)) {
+              sharedByOtherFunnel += parseFloat(l.dealValue) || 0;
+            }
+          }
+        }
       });
 
       return {
@@ -1679,6 +1805,18 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
         totalFunnel,
         pendingFollowupsCount,
         maxDaysOverdue,
+        selfNotSharingCount,
+        selfSharingCount,
+        selfSharingFunnel,
+        sharedByOtherCount,
+        sharedByOtherFunnel,
+        selfNotSharingActive,
+        selfNotSharingHot,
+        selfNotSharingWarm,
+        selfNotSharingWon,
+        selfNotSharingLost,
+        selfNotSharingOverdue,
+        selfNotSharingFunnel,
         leads: modalLeads,
       };
     });
@@ -1689,9 +1827,10 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       return (b.totalFunnel || 0) - (a.totalFunnel || 0) || (b.totalLeads || 0) - (a.totalLeads || 0);
     });
 
-    analytics.allBdmPerformance = allBdmPerformance;
+    // Only send allBdmPerformance to Admin users (non-Admin BDMs don't render the Admin BDM Cockpit)
+    analytics.allBdmPerformance = isAdmin ? allBdmPerformance : [];
 
-    return res.json({
+    const responsePayload = {
       leads,
       pagination: {
         page: isAll ? 1 : page,
@@ -1702,7 +1841,9 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       analytics,
       userRole: req.user.role,
       userName: req.user.fullName,
-    });
+    };
+    leadsCache.set(cacheKey, { timestamp: Date.now(), data: responsePayload });
+    return res.json(responsePayload);
   } catch (error) {
     console.error('[LMS] Fetch leads error:', error);
     return res.status(500).json({ error: 'Failed to retrieve LMS leads: ' + error.message });
@@ -1737,6 +1878,13 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
       quotationFilePath,
       quotationFileName: bodyQuotationFileName,
       quotationFileSize: bodyQuotationFileSize,
+      meetingProofPath,
+      meetingProofName: bodyMeetingProofName,
+      meetingProofSize: bodyMeetingProofSize,
+      documentReceived: bodyDocumentReceived,
+      receivedDocPath,
+      receivedDocName: bodyReceivedDocName,
+      receivedDocSize: bodyReceivedDocSize,
     } = req.body;
 
     const cleanParentLeadId = parentLeadId && String(parentLeadId).trim() ? String(parentLeadId).trim() : null;
@@ -1841,6 +1989,26 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
       });
     }
 
+    if (!meetingDate || !String(meetingDate).trim()) {
+      return res.status(400).json({
+        error: 'Meeting Date (First Follow-Up) is mandatory.',
+      });
+    }
+
+    const isMeetingStatus = String(meetingStatus || '').trim().toLowerCase() === 'meeting';
+    if (isMeetingStatus && (!meetingProofPath || !String(meetingProofPath).trim())) {
+      return res.status(400).json({
+        error: 'Meeting proof image is mandatory when Meeting is selected.',
+      });
+    }
+
+    const normalizedDocReceived = String(bodyDocumentReceived || 'NO').trim().toUpperCase() === 'YES' ? 'YES' : 'NO';
+    if (normalizedDocReceived === 'YES' && (!receivedDocPath || !String(receivedDocPath).trim())) {
+      return res.status(400).json({
+        error: 'Please upload the received document when Document Received is set to Yes.',
+      });
+    }
+
     if (meetingDate && isBeforeToday(meetingDate)) {
       return res.status(400).json({
         error: 'Meeting date cannot be in the past. Please select today or an upcoming date.',
@@ -1938,8 +2106,10 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
         "leaderName", "bdmName1", "bdmName2", "closerStatus", "sourcingStatus",
         "meetingStatus", "meetingDate", "clientStatus", "expectedDateOfCloser", "leadStatus", "dealValue",
         "remarks", "quotationFileUrl", "quotationFileName", "quotationFileSize",
+        "meetingProofUrl", "meetingProofName", "meetingProofSize",
+        "documentReceived", "receivedDocUrl", "receivedDocName", "receivedDocSize",
         "createdById", "nextFollowUpDate", "parentLeadId", "createdAt", "updatedAt"
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, NOW(), NOW())`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, NOW(), NOW())`,
       id,
       companyName.trim().toUpperCase(),
       directorName ? directorName.trim().toUpperCase() : null,
@@ -1960,12 +2130,20 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
       quotationFileUrl,
       quotationFileName,
       quotationFileSize,
+      meetingProofPath ? String(meetingProofPath).trim() : null,
+      bodyMeetingProofName ? String(bodyMeetingProofName).trim() : null,
+      bodyMeetingProofSize ? parseInt(bodyMeetingProofSize, 10) || null : null,
+      normalizedDocReceived,
+      receivedDocPath ? String(receivedDocPath).trim() : null,
+      bodyReceivedDocName ? String(bodyReceivedDocName).trim() : null,
+      bodyReceivedDocSize ? parseInt(bodyReceivedDocSize, 10) || null : null,
       req.user.id,
       initialFollowUpDate,
       cleanParentLeadId
     );
 
     const [created] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
+    invalidateLeadsCaches();
 
     // Send LMS initial email: Lost feedback email if created as Lost, otherwise Enquiry confirmation email
     try {
@@ -2064,6 +2242,56 @@ router.get('/:id/quotation', authenticateToken, async (req, res) => {
   } catch (error) {
     console.error('[LMS] Quotation retrieval error:', error);
     return res.status(500).json({ error: 'Failed to retrieve quotation: ' + error.message });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// GET /api/leads/:id/meeting-proof - Signed URL for Meeting Proof image
+// -----------------------------------------------------------------------------
+router.get('/:id/meeting-proof', authenticateToken, async (req, res) => {
+  try {
+    await ensureLeadsTable();
+    const { id } = req.params;
+    const [lead] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
+    if (!lead || !lead.meetingProofUrl) {
+      return res.status(404).json({ error: 'Meeting proof not found for this lead.' });
+    }
+    if (!userCanAccessLead(lead, req.user)) {
+      return res.status(403).json({ error: 'Not authorized to view this meeting proof.' });
+    }
+    const signedUrl = await getSignedUrl(lead.meetingProofUrl);
+    if (req.query.inline === 'true' && req.headers.accept?.includes('application/json')) {
+      return res.json({ signedUrl, fileName: lead.meetingProofName || 'meeting-proof' });
+    }
+    return res.redirect(signedUrl);
+  } catch (error) {
+    console.error('[LMS] Meeting proof retrieval error:', error);
+    return res.status(500).json({ error: 'Failed to retrieve meeting proof: ' + error.message });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// GET /api/leads/:id/received-doc - Signed URL for Received Document
+// -----------------------------------------------------------------------------
+router.get('/:id/received-doc', authenticateToken, async (req, res) => {
+  try {
+    await ensureLeadsTable();
+    const { id } = req.params;
+    const [lead] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
+    if (!lead || !lead.receivedDocUrl) {
+      return res.status(404).json({ error: 'Received document not found for this lead.' });
+    }
+    if (!userCanAccessLead(lead, req.user)) {
+      return res.status(403).json({ error: 'Not authorized to view this received document.' });
+    }
+    const signedUrl = await getSignedUrl(lead.receivedDocUrl);
+    if (req.query.inline === 'true' && req.headers.accept?.includes('application/json')) {
+      return res.json({ signedUrl, fileName: lead.receivedDocName || 'received-document' });
+    }
+    return res.redirect(signedUrl);
+  } catch (error) {
+    console.error('[LMS] Received document retrieval error:', error);
+    return res.status(500).json({ error: 'Failed to retrieve received document: ' + error.message });
   }
 });
 
@@ -2238,6 +2466,7 @@ router.patch('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req
     const updateSql = `UPDATE "leads" SET ${updates.join(', ')} WHERE "id" = $${pIdx} RETURNING *`;
 
     const [updated] = await prisma.$queryRawUnsafe(updateSql, ...params);
+    invalidateLeadsCaches();
 
     if (!isLeadLostStatus(existing) && isLeadLostStatus(updated)) {
       await dispatchInitialLostEmailIfNeeded({
@@ -2381,6 +2610,7 @@ router.post('/:id/follow-up', authenticateToken, requireRoles('BDM', 'ADMIN'), a
 
     const [updated] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
     const updatedFollowUps = typeof updated.followUps === 'string' ? JSON.parse(updated.followUps) : (updated.followUps || []);
+    invalidateLeadsCaches();
 
     return res.status(200).json({
       message: `Follow-up on ${date} (${matchedStatus}) recorded and frozen successfully.`,
@@ -2395,9 +2625,9 @@ router.post('/:id/follow-up', authenticateToken, requireRoles('BDM', 'ADMIN'), a
 });
 
 // -----------------------------------------------------------------------------
-// DELETE /api/leads/:id - Delete a Lead
+// DELETE /api/leads/:id - Delete a Lead (Admin only)
 // -----------------------------------------------------------------------------
-router.delete('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res) => {
+router.delete('/:id', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
   try {
     await ensureLeadsTable();
     const { id } = req.params;
@@ -2407,12 +2637,18 @@ router.delete('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (re
       return res.status(404).json({ error: 'Lead not found.' });
     }
 
-    // RBAC: BDM can only delete their own leads; Admin can delete any
-    if (req.user.role === 'BDM' && existing[0].createdById !== req.user.id) {
-      return res.status(403).json({ error: 'You are only authorized to delete leads you created.' });
-    }
+    const leadSnapshot = existing[0];
+    await archiveDeletedRecord({
+      recordType: 'LEAD',
+      originalId: id,
+      recordCode: leadSnapshot.leadCode || id.slice(0, 8).toUpperCase(),
+      title: leadSnapshot.companyName || leadSnapshot.clientName || leadSnapshot.contactName || 'Deleted Lead',
+      deletedByUser: req.user,
+      snapshot: leadSnapshot,
+    });
 
     await prisma.$executeRawUnsafe(`DELETE FROM "leads" WHERE "id" = $1`, id);
+    invalidateLeadsCaches();
 
     return res.json({ message: 'Lead deleted successfully.', id });
   } catch (error) {
@@ -2426,7 +2662,12 @@ router.delete('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (re
 // -----------------------------------------------------------------------------
 router.get('/notifications/my', authenticateToken, async (req, res) => {
   try {
-    await ensureLeadsTable();
+    const cacheKey = `${req.user.id}:${req.user.role}`;
+    const cached = leadNotifCache.get(cacheKey);
+    if (!req.query.refresh && cached && Date.now() - cached.timestamp < LEAD_NOTIF_CACHE_TTL_MS) {
+      return res.json(cached.data);
+    }
+
     const rawName = req.user.fullName || '';
     const cleanName = rawName.replace(/\s*\([^)]*\)/g, '').trim().toUpperCase();
     const isAdmin = req.user.role === 'ADMIN';
@@ -2450,11 +2691,10 @@ router.get('/notifications/my', authenticateToken, async (req, res) => {
     }
 
     const unreadCount = notifications.filter((n) => !n.isRead).length;
+    const payload = { notifications, unreadCount };
+    leadNotifCache.set(cacheKey, { timestamp: Date.now(), data: payload });
 
-    return res.json({
-      notifications,
-      unreadCount,
-    });
+    return res.json(payload);
   } catch (error) {
     console.error('[LMS] Fetch notifications error:', error);
     return res.status(500).json({ error: 'Failed to fetch notifications: ' + error.message });
@@ -2489,6 +2729,7 @@ router.post('/notifications/mark-read', authenticateToken, async (req, res) => {
       );
     }
 
+    leadNotifCache.clear();
     return res.json({ success: true });
   } catch (error) {
     console.error('[LMS] Mark read notifications error:', error);
@@ -2604,6 +2845,7 @@ router.post('/:id/revoke-reassign', authenticateToken, requireRoles('ADMIN'), as
     );
 
     const [updated] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
+    invalidateLeadsCaches();
 
     return res.json({
       message: `Lead "${lead.companyName}" was successfully revoked from ${previousBdm} and assigned to ${targetNewBdm}. Both BDMs have been notified.`,

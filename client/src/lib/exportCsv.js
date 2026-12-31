@@ -512,11 +512,15 @@ export function exportAccountsPaymentsToCsv(
 ) {
   const headers = [
     { key: 'dealCode', label: 'Deal Code' },
+    { key: 'dealCreatedDate', label: 'Deal Created Date' },
     { key: 'companyName', label: 'Client / Company' },
     { key: 'clientName', label: 'Contact Person' },
     { key: 'phone', label: 'Phone' },
     { key: 'email', label: 'Email' },
+    { key: 'services', label: 'Services' },
     { key: 'bdm', label: 'Primary BDM' },
+    { key: 'coBdms', label: 'Co-BDM(s)' },
+    { key: 'operationsNames', label: 'Operations Member(s)' },
     { key: 'stage', label: 'Workflow Stage' },
     { key: 'trancheNumber', label: 'Tranche #' },
     { key: 'trancheAmount', label: 'Tranche Amount (₹)' },
@@ -552,13 +556,32 @@ export function exportAccountsPaymentsToCsv(
   };
 
   const rows = (deals || []).flatMap((d) => {
+    const serviceNames = (d.services || [])
+      .map((s) => s.serviceName)
+      .filter(Boolean)
+      .join(', ');
+    const coBdmNames = (d.coBdms || [])
+      .map((cb) => cb.fullName)
+      .filter(Boolean)
+      .join(', ');
+    const opsNameSet = new Set();
+    if (d.assignedOpsUser?.fullName) opsNameSet.add(d.assignedOpsUser.fullName);
+    (d.services || []).forEach((s) => {
+      if (s.assignedOpsUser?.fullName) opsNameSet.add(s.assignedOpsUser.fullName);
+    });
+    const operationsNames = Array.from(opsNameSet).join(', ') || 'Unassigned';
+
     const baseRow = {
       dealCode: d.dealCode || 'N/A',
+      dealCreatedDate: d.createdAt ? new Date(d.createdAt).toLocaleDateString('en-IN') : 'N/A',
       companyName: d.client?.companyName || 'N/A',
       clientName: d.client?.clientName || 'N/A',
       phone: formatPhone10Digits(d.client?.phone),
       email: d.client?.email || 'N/A',
+      services: serviceNames || 'N/A',
       bdm: d.bdm?.fullName || 'N/A',
+      coBdms: coBdmNames || '-',
+      operationsNames,
       stage: formatStageName(d.stage),
       totalAmount: Number(d.totalAmount || 0).toLocaleString('en-IN'),
       amountReceived: Number(d.amountReceived || 0).toLocaleString('en-IN'),

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   X,
+  RotateCcw,
   CreditCard,
   FileText,
   Clock,
@@ -32,7 +33,7 @@ import { uploadDealDocument } from '../lib/upload';
 import { toast } from '../context/ToastContext';
 import { STAGE_CONFIG } from './DealsTable';
 import CollectBalanceModal from './CollectBalanceModal';
-import DealFinancialMetrics from './DealFinancialMetrics';
+import DealFinancialMetrics, { RECEIVING_ACCOUNTS } from './DealFinancialMetrics';
 
 const STAGES_LIST = [
   { key: 'STAGE_01_PAYMENT_RECEIVED', label: '01. Payment' },
@@ -52,6 +53,7 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('overview');
   const [actionLoading, setActionLoading] = useState(false);
+  const [deletingPaymentId, setDeletingPaymentId] = useState(null);
 
   const [queryModal, setQueryModal] = useState({ open: false, type: '', notes: '' });
   const [previewDoc, setPreviewDoc] = useState(null);
@@ -61,6 +63,9 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
   const [editingServiceFee, setEditingServiceFee] = useState('');
   const [isEditingTotalDeal, setIsEditingTotalDeal] = useState(false);
   const [editingTotalAmount, setEditingTotalAmount] = useState('');
+  const [isEditingReceivingAccount, setIsEditingReceivingAccount] = useState(false);
+  const [selectedReceivingAccount, setSelectedReceivingAccount] = useState('');
+  const [savingReceivingAccount, setSavingReceivingAccount] = useState(false);
   const [renewalForm, setRenewalForm] = useState({
     serviceName: 'Annual ROC Compliance & Filing',
     dueDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
@@ -68,6 +73,9 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
   });
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deletingDeal, setDeletingDeal] = useState(false);
+  const [returnToBdmOpen, setReturnToBdmOpen] = useState(false);
+  const [returnToBdmReason, setReturnToBdmReason] = useState('');
+  const [returningToBdm, setReturningToBdm] = useState(false);
 
   // Manual Customer Email Update State
   const [emailModalOpen, setEmailModalOpen] = useState(false);
@@ -375,6 +383,25 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
     }
   };
 
+  const handleDeleteTranche = async (payment) => {
+    const confirmed = window.confirm(
+      `Are you sure you want to delete Tranche #${payment.trancheNumber} (₹${Number(payment.amount).toLocaleString('en-IN')})?\n\nThis will permanently remove the tranche and recalculate received/pending amounts for deal ${deal.dealCode}.`
+    );
+    if (!confirmed) return;
+
+    try {
+      setDeletingPaymentId(payment.id);
+      const res = await api.delete(`/deals/${deal.id}/payments/${payment.id}`);
+      toast.success(res.data?.message || `Tranche #${payment.trancheNumber} deleted.`);
+      await fetchDealDetails();
+      onDealUpdated?.();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to delete payment tranche.');
+    } finally {
+      setDeletingPaymentId(null);
+    }
+  };
+
   const handlePreviewDocument = async (docId) => {
     try {
       const res = await api.get(`/documents/${docId}/signed-url`);
@@ -402,16 +429,36 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
   const companyPanDoc = deal.documents?.find(
     (d) => d.documentType === 'COMPANY_PAN' || (d.documentType === 'KYC_PAN' && d.title?.toLowerCase().includes('pan'))
   );
+  const preCrmPayment = Array.isArray(deal.payments)
+    ? deal.payments.find((p) => p.trancheNumber === 0)
+    : null;
+  const isPreCrmDeal = Boolean(preCrmPayment);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto">
       <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-6xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Dossier Header */}
-        <div className="px-6 py-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
+        <div
+          className={`px-6 py-4 border-b flex items-center justify-between ${
+            isPreCrmDeal
+              ? 'bg-amber-50/80 border-amber-300 border-l-4 border-l-amber-500'
+              : 'border-slate-200 bg-slate-50/70'
+          }`}
+        >
           <div className="flex items-center space-x-3">
-            <span className="font-mono text-xs font-bold text-slate-800 px-2.5 py-1 rounded bg-white border border-slate-300 shadow-xs">
-              {deal.dealCode}
-            </span>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+              <span className="font-mono text-xs font-bold text-slate-800 px-2.5 py-1 rounded bg-white border border-slate-300 shadow-xs">
+                {deal.dealCode}
+              </span>
+              {isPreCrmDeal && (
+                <span
+                  className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-center"
+                  title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                >
+                  Remaining Payment
+                </span>
+              )}
+            </div>
             <div>
               <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                 {deal.client.companyName}
@@ -423,14 +470,50 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                     Co-BDMs: <strong className="font-semibold">{deal.coBdms.map((b) => b.fullName).join(', ')}</strong>
                   </span>
                 )}
+                {isPreCrmDeal && (
+                  <span className="ml-2 font-semibold text-amber-800">
+                    • Already Collected: ₹{Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}
+                  </span>
+                )}
               </p>
             </div>
           </div>
 
           <div className="flex items-center space-x-2.5">
-            <span className={`text-xs px-3 py-1 rounded-full border font-semibold ${STAGE_CONFIG[deal.stage]?.color}`}>
-              {STAGE_CONFIG[deal.stage]?.label}
-            </span>
+            {(() => {
+              const isAdminRejected =
+                deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
+                deal.isAccountsVerified &&
+                deal.isLegalVerified;
+              const badgeColor = isAdminRejected
+                ? 'bg-amber-50 text-amber-800 border-amber-300'
+                : STAGE_CONFIG[deal.stage]?.color;
+              const badgeLabel = isAdminRejected
+                ? 'Admin Rejected'
+                : STAGE_CONFIG[deal.stage]?.label;
+              return (
+                <span className={`text-xs px-3 py-1 rounded-full border font-semibold ${badgeColor}`}>
+                  {badgeLabel}
+                </span>
+              );
+            })()}
+
+            {/* Return to BDM Button (Admin only — works from any stage including delivered/completed) */}
+            {currentUser?.role === 'ADMIN' && deal.stage !== 'STAGE_04_ACCOUNTS_REJECTED' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReturnToBdmReason('');
+                  setReturnToBdmOpen(true);
+                }}
+                disabled={actionLoading || deletingDeal || returningToBdm}
+                className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition shadow-2xs cursor-pointer"
+                title="Admin override: return this deal back to BDM for correction from any stage"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-700" />
+                <span>Return to BDM</span>
+              </button>
+            )}
 
             {/* Count in Last Month Button (Admin only) */}
             {currentUser?.role === 'ADMIN' && (
@@ -450,8 +533,8 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
               </button>
             )}
 
-            {/* Delete Deal Button */}
-            {(currentUser?.role === 'ADMIN' || currentUser?.role === 'BDM' || currentUser?.id === deal.bdmId) && (
+            {/* Delete Deal Button (Admin only) */}
+            {currentUser?.role === 'ADMIN' && (
               <button
                 type="button"
                 onClick={() => setDeleteConfirmOpen(true)}
@@ -743,6 +826,84 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                     setEditingTotalAmount(deal.totalAmount || 0);
                   }}
                 />
+
+                {(currentUser?.role === 'ADMIN' || currentUser?.role === 'BDM') && (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Building className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <span className="font-semibold text-slate-600">Receiving Account:</span>
+                      {isEditingReceivingAccount ? (
+                        <select
+                          value={selectedReceivingAccount}
+                          onChange={(e) => setSelectedReceivingAccount(e.target.value)}
+                          className="bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-800"
+                        >
+                          {RECEIVING_ACCOUNTS.map((acc) => (
+                            <option key={acc} value={acc}>
+                              {acc}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="font-bold text-slate-900 truncate">
+                          {deal.receivingAccount || RECEIVING_ACCOUNTS[0]}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isEditingReceivingAccount ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={savingReceivingAccount}
+                            onClick={async () => {
+                              try {
+                                setSavingReceivingAccount(true);
+                                const res = await api.patch(`/deals/${deal.id}/receiving-account`, {
+                                  receivingAccount: selectedReceivingAccount,
+                                });
+                                toast.success(res.data?.message || 'Receiving account updated.');
+                                setIsEditingReceivingAccount(false);
+                                await fetchDeal();
+                                if (onRefreshParent) onRefreshParent();
+                              } catch (err) {
+                                toast.error(err.response?.data?.error || 'Failed to update receiving account.');
+                              } finally {
+                                setSavingReceivingAccount(false);
+                              }
+                            }}
+                            className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold transition disabled:opacity-50 cursor-pointer"
+                          >
+                            {savingReceivingAccount ? 'Saving...' : 'Save'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingReceivingAccount}
+                            onClick={() => setIsEditingReceivingAccount(false)}
+                            className="px-2.5 py-1 bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-lg font-medium transition cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const matched = RECEIVING_ACCOUNTS.find(
+                              (acc) => acc.toLowerCase() === String(deal.receivingAccount || '').trim().toLowerCase()
+                            );
+                            setSelectedReceivingAccount(matched || deal.receivingAccount || RECEIVING_ACCOUNTS[0]);
+                            setIsEditingReceivingAccount(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-lg font-semibold transition cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Change Account</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {isEditingTotalDeal && (
                   <div className="p-3 bg-indigo-50/80 border border-indigo-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-xs">
@@ -1082,15 +1243,31 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
                     Payment History & Proofs ({deal.payments?.length || 0})
                   </h3>
-                  {(currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && pendingAmount > 0 && (
-                    <button
-                      onClick={() => setIsCollectBalanceOpen(true)}
-                      className="px-3.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg border border-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 transition shadow-xs"
-                    >
-                      <IndianRupee className="w-3.5 h-3.5 text-amber-700" />
-                      <span>Collect & Log Balance Payment</span>
-                    </button>
-                  )}
+                  {(() => {
+                    const pendingTranchesSum = (deal.payments || [])
+                      .filter((p) => p.trancheNumber > 1 && p.status === 'PENDING_VERIFICATION')
+                      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+                    const unsubmittedPending = Math.max(0, pendingAmount - pendingTranchesSum);
+                    if ((currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && unsubmittedPending > 0) {
+                      return (
+                        <button
+                          onClick={() => setIsCollectBalanceOpen(true)}
+                          className="px-3.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg border border-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 transition shadow-xs"
+                        >
+                          <IndianRupee className="w-3.5 h-3.5 text-amber-700" />
+                          <span>Collect & Log Balance Payment</span>
+                        </button>
+                      );
+                    }
+                    if ((currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && pendingAmount > 0 && unsubmittedPending <= 0) {
+                      return (
+                        <span className="px-3 py-1 bg-amber-50 text-amber-800 rounded-lg border border-amber-200 text-xs font-semibold">
+                          Balance Pending Accounts Verification
+                        </span>
+                      );
+                    }
+                    return null;
+                  })()}
                 </div>
                 <div className="space-y-3">
                   {deal.payments?.map((p) => {
@@ -1174,6 +1351,19 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                               className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 rounded-md text-xs font-semibold border border-slate-300 flex items-center gap-1.5 shadow-xs"
                             >
                               <Eye className="w-3.5 h-3.5" /> View Slip
+                            </button>
+                          )}
+
+                          {(currentUser?.role === 'ADMIN' || currentUser?.role === 'ACCOUNTS') && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTranche(p)}
+                              disabled={deletingPaymentId === p.id || actionLoading}
+                              title={`Delete Tranche #${p.trancheNumber}`}
+                              className="px-2.5 py-1.5 bg-white hover:bg-rose-50 text-rose-600 hover:text-rose-700 rounded-md text-xs font-semibold border border-rose-200 flex items-center gap-1 shadow-xs transition disabled:opacity-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {deletingPaymentId === p.id ? 'Deleting...' : 'Delete'}
                             </button>
                           )}
 
@@ -1567,6 +1757,76 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
             onRefreshParent();
           }}
         />
+
+      {/* ADMIN RETURN TO BDM MODAL */}
+      {returnToBdmOpen && (
+        <div className="fixed inset-0 z-[110] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Return Deal to BDM</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Send <strong className="font-mono">{deal.dealCode}</strong> back to BDM&apos;s editable Discrepancy queue
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReturnToBdmOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700 block">
+                Reason for Return <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                autoFocus
+                value={returnToBdmReason}
+                onChange={(e) => setReturnToBdmReason(e.target.value)}
+                placeholder="Explain what the BDM needs to fix (e.g. wrong service selected)..."
+                className="w-full rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-amber-500 focus:outline-none p-2.5 text-xs text-slate-900 resize-none"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReturnToBdmOpen(false)}
+                disabled={returningToBdm}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={returningToBdm || !returnToBdmReason.trim()}
+                onClick={async () => {
+                  const notes = returnToBdmReason.trim();
+                  if (!notes) return;
+                  try {
+                    setReturningToBdm(true);
+                    const res = await api.post(`/deals/${deal.id}/admin-return-bdm`, { notes });
+                    toast.success(res.data?.message || `Deal ${deal.dealCode} returned to BDM.`);
+                    setReturnToBdmOpen(false);
+                    setReturnToBdmReason('');
+                    await fetchDeal();
+                    onRefreshParent?.();
+                  } catch (err) {
+                    toast.error(err.response?.data?.error || 'Failed to return deal to BDM.');
+                  } finally {
+                    setReturningToBdm(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {returningToBdm ? 'Returning...' : 'Confirm Return to BDM'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* DELETE DEAL CONFIRMATION MODAL */}
       {deleteConfirmOpen && (

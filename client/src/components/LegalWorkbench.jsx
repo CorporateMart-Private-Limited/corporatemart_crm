@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Scale,
   CheckCircle2,
@@ -38,6 +38,7 @@ import { toast } from '../context/ToastContext';
 import DealFinancialMetrics from './DealFinancialMetrics';
 import { exportLegalDealsToExcel } from '../lib/exportCsv';
 import PortalLoader from './PortalLoader';
+import CoiExtractedCard from './CoiExtractedCard';
 
 const COMMON_LEGAL_DEFICIENCIES = [
   'Director name spelling mismatch between PAN card and Aadhaar',
@@ -59,7 +60,33 @@ const getLocalDateKey = (dateValue) => {
 const getLegalRequestDateKey = (deal) =>
   getLocalDateKey(deal?.accountsVerifiedAt || deal?.bdmHandoverAt || deal?.createdAt);
 
-export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDossier }) {
+const getLegalForwardedDateKey = (deal) =>
+  getLocalDateKey(
+    deal?.legalVerifiedAt ||
+      deal?.operationsStartedAt ||
+      deal?.updatedAt ||
+      deal?.accountsVerifiedAt ||
+      deal?.createdAt
+  );
+
+const isSignedAgreementDoc = (doc) =>
+  Boolean(
+    doc?.title?.toLowerCase().includes('signed document') ||
+      doc?.title?.toLowerCase().includes('signed agreement')
+  );
+
+const getLegalSignedDateKey = (deal) => {
+  const signedDocs = (deal?.documents || []).filter(isSignedAgreementDoc);
+  if (signedDocs.length === 0) return getLegalForwardedDateKey(deal);
+  const latestSignedDoc = [...signedDocs].sort(
+    (a, b) => new Date(b.createdAt || b.updatedAt || 0) - new Date(a.createdAt || a.updatedAt || 0)
+  )[0];
+  return getLocalDateKey(
+    latestSignedDoc?.createdAt || latestSignedDoc?.updatedAt || deal?.legalVerifiedAt || deal?.updatedAt
+  );
+};
+
+export default function LegalWorkbench({ currentUser, queueTab, onQueueTabChange, onRefreshParent, onOpenDossier }) {
   const [deals, setDeals] = useState([]);
   const [selectedDeal, setSelectedDeal] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -76,20 +103,38 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
   const [isEmailingAgreement, setIsEmailingAgreement] = useState(false);
   const [signedAgreementFile, setSignedAgreementFile] = useState(null);
   const [uploadingSignedAgreement, setUploadingSignedAgreement] = useState(false);
+  const [deletingSignedDocId, setDeletingSignedDocId] = useState(null);
 
   // Queue tabs: 'pending' | 'forwarded' | 'signed'
-  const [activeQueueTab, setActiveQueueTab] = useState('pending');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 1 });
+  const [activeQueueTab, setActiveQueueTab] = useState(queueTab || 'pending');
+  const fetchSeqRef = useRef(0);
+  const isFirstSearchRef = useRef(true);
+
+  useEffect(() => {
+    if (queueTab && queueTab !== activeQueueTab) {
+      setActiveQueueTab(queueTab);
+    }
+  }, [queueTab]);
   const [forwardedAgreementFilter, setForwardedAgreementFilter] = useState('ALL'); // 'ALL' | 'WITH_AGREEMENT' | 'WITHOUT_AGREEMENT'
   const [queueSearch, setQueueSearch] = useState('');
   const [selectedDate, setSelectedDate] = useState('');
   const [exportingExcel, setExportingExcel] = useState(false);
 
   const fetchLegalQueue = async ({ selectNextPending = false } = {}) => {
+    const seq = ++fetchSeqRef.current;
     try {
       setLoading(true);
-      const dealsRes = await api.get('/deals', { params: { roleFilter: 'LEGAL', limit: 'all' } });
+      const dealsRes = await api.get('/deals', {
+        params: { roleFilter: 'LEGAL', limit: 'all' },
+      });
+      if (seq !== fetchSeqRef.current) return;
+
       const fetchedDeals = dealsRes.data.deals || [];
       setDeals(fetchedDeals);
+      setPage(1);
+      setPagination({ page: 1, limit: fetchedDeals.length || 1, total: fetchedDeals.length, totalPages: 1 });
 
       const pendingDeals = fetchedDeals.filter(
         (d) => d.stage === 'STAGE_05_LEGAL_VERIFICATION' || d.stage === 'STAGE_05_LEGAL_REJECTED'
@@ -98,10 +143,14 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
       let targetDeal = null;
       if (selectNextPending) {
         targetDeal = pendingDeals[0] || null;
+      } else if (activeQueueTab === 'pending') {
+        targetDeal = selectedDeal
+          ? pendingDeals.find((d) => d.id === selectedDeal.id) || pendingDeals[0] || null
+          : pendingDeals[0] || null;
       } else if (fetchedDeals.length > 0) {
         targetDeal = selectedDeal
-          ? fetchedDeals.find((d) => d.id === selectedDeal.id) || pendingDeals[0] || fetchedDeals[0]
-          : pendingDeals[0] || fetchedDeals[0];
+          ? fetchedDeals.find((d) => d.id === selectedDeal.id) || fetchedDeals[0]
+          : fetchedDeals[0];
       }
 
       if (targetDeal) {
@@ -111,22 +160,17 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
           setSignedAgreementFile(null);
           setIsReplacingAgreement(false);
         }
-        // Also fetch full deal details to ensure all relations (coBdms, services, etc.) are freshest
-        try {
-          const detailRes = await api.get(`/deals/${targetDeal.id}`);
-          if (detailRes.data?.deal) {
-            setSelectedDeal(detailRes.data.deal);
-          }
-        } catch {
-          // Fall back to targetDeal
-        }
       } else {
         setSelectedDeal(null);
       }
     } catch (err) {
-      console.error('Failed to load legal queue:', err);
+      if (seq === fetchSeqRef.current) {
+        console.error('Failed to load legal queue:', err);
+      }
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -255,6 +299,32 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
     }
   };
 
+  const handleDeleteSignedAgreement = async (doc) => {
+    if (!selectedDeal || !doc?.id) return;
+    if (!window.confirm(`Delete signed agreement "${doc.fileName || doc.title}"?`)) return;
+    try {
+      setDeletingSignedDocId(doc.id);
+      setFeedback(null);
+      const res = await api.delete(`/deals/${selectedDeal.id}/signed-agreement/${doc.id}`);
+      if (res.data?.deal) {
+        setSelectedDeal(res.data.deal);
+      }
+      setFeedback({
+        type: 'success',
+        message: `Signed agreement "${doc.fileName || doc.title}" deleted successfully.`,
+      });
+      await fetchLegalQueue();
+      onRefreshParent?.();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.error || err.message || 'Failed to delete signed agreement.',
+      });
+    } finally {
+      setDeletingSignedDocId(null);
+    }
+  };
+
   const handleEmailAgreementToClient = async () => {
     if (!selectedDeal || !selectedDeal.client?.email) {
       setFeedback({ type: 'warning', message: 'No client email address configured for this deal.' });
@@ -303,18 +373,40 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
 
       const hasAgreement = Boolean(legalAgreementDoc || selectedDeal.legalAgreementUrl || agreementFile);
 
-      await api.post(`/deals/${selectedDeal.id}/legal-verify`, {
+      const forwardedDealId = selectedDeal.id;
+      const forwardedDealCode = selectedDeal.dealCode;
+      const forwardedClientEmail = selectedDeal.client?.email || 'client';
+
+      await api.post(`/deals/${forwardedDealId}/legal-verify`, {
         action: 'APPROVE',
         notes: 'Legal scrutiny passed. All KYC, statutory documents, and entity details verified.',
       });
+
+      // Immediately update local queue & select next pending deal without blocking on a full reload
+      const nextStageDeal = {
+        ...selectedDeal,
+        stage: 'STAGE_06_OPERATIONS_PROCESSING',
+        isLegalVerified: true,
+        legalVerifiedAt: new Date().toISOString(),
+      };
+      setDeals((prev) => {
+        const updatedList = prev.map((d) => (d.id === forwardedDealId ? nextStageDeal : d));
+        const remainingPending = updatedList.filter(
+          (d) =>
+            d.id !== forwardedDealId &&
+            (d.stage === 'STAGE_05_LEGAL_VERIFICATION' || d.stage === 'STAGE_05_LEGAL_REJECTED')
+        );
+        setSelectedDeal(remainingPending[0] || null);
+        return updatedList;
+      });
+
       setFeedback({
         type: 'success',
         message: hasAgreement
-          ? `Deal ${selectedDeal.dealCode} cleared and forwarded to Operations! Official agreement email dispatched to ${selectedDeal.client?.email || 'client'}.`
-          : `Deal ${selectedDeal.dealCode} cleared and forwarded to Operations!`,
+          ? `Deal ${forwardedDealCode} cleared and forwarded to Operations! Official agreement email dispatched to ${forwardedClientEmail}.`
+          : `Deal ${forwardedDealCode} cleared and forwarded to Operations!`,
       });
-      await fetchLegalQueue({ selectNextPending: true });
-      onRefreshParent();
+      onRefreshParent?.();
     } catch (err) {
       setFeedback({ type: 'error', message: err.response?.data?.error || 'Clearance failed.' });
     } finally {
@@ -368,14 +460,57 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
   };
 
   const handleToggleDocVerify = async (docId, currentStatus) => {
-    try {
-      await api.patch(`/documents/${docId}/verify`, {
-        isVerified: !currentStatus,
+    if (!selectedDeal) return;
+    const dealId = selectedDeal.id;
+    const nextStatus = !currentStatus;
+
+    const applyDocUpdate = (docPatch) => {
+      setSelectedDeal((prev) => {
+        if (!prev || prev.id !== dealId) return prev;
+        return {
+          ...prev,
+          documents: (prev.documents || []).map((doc) =>
+            doc.id === docId ? { ...doc, ...docPatch } : doc
+          ),
+        };
       });
-      const res = await api.get(`/deals/${selectedDeal.id}`);
-      setSelectedDeal(res.data.deal);
-      setDeals((prev) => prev.map((d) => (d.id === selectedDeal.id ? res.data.deal : d)));
+      setDeals((prev) =>
+        prev.map((d) =>
+          d.id !== dealId
+            ? d
+            : {
+                ...d,
+                documents: (d.documents || []).map((doc) =>
+                  doc.id === docId ? { ...doc, ...docPatch } : doc
+                ),
+              }
+        )
+      );
+    };
+
+    const previousDoc = (selectedDeal.documents || []).find((doc) => doc.id === docId);
+
+    // 1. Optimistic instant UI toggle (0ms latency)
+    applyDocUpdate({
+      isVerified: nextStatus,
+      verifiedAt: nextStatus ? new Date().toISOString() : null,
+      verifiedByUser: nextStatus ? { role: currentUser?.role || 'LEGAL' } : null,
+    });
+
+    try {
+      const res = await api.patch(`/documents/${docId}/verify`, {
+        isVerified: nextStatus,
+      });
+      if (res.data?.document) {
+        applyDocUpdate(res.data.document);
+      }
     } catch (err) {
+      // Revert on failure
+      if (previousDoc) {
+        applyDocUpdate(previousDoc);
+      } else {
+        applyDocUpdate({ isVerified: currentStatus });
+      }
       toast.error('Failed to update document status.');
     }
   };
@@ -469,9 +604,20 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
       selectedDeal.stage !== 'STAGE_05_LEGAL_VERIFICATION' &&
       selectedDeal.stage !== 'STAGE_05_LEGAL_REJECTED'
   );
-  const dateFilteredDeals = selectedDate
-    ? deals.filter((d) => getLegalRequestDateKey(d) === selectedDate)
-    : deals;
+  const isForwardedStage = (d) =>
+    d.stage !== 'STAGE_05_LEGAL_VERIFICATION' && d.stage !== 'STAGE_05_LEGAL_REJECTED';
+  const dealHasSignedAgreement = (d) => Boolean(d?.documents?.some(isSignedAgreementDoc));
+  const matchesSelectedDate = (d) => {
+    if (!selectedDate) return true;
+    if (!isForwardedStage(d)) {
+      return getLegalRequestDateKey(d) === selectedDate;
+    }
+    if (dealHasSignedAgreement(d)) {
+      return getLegalSignedDateKey(d) === selectedDate;
+    }
+    return getLegalForwardedDateKey(d) === selectedDate;
+  };
+  const dateFilteredDeals = selectedDate ? deals.filter(matchesSelectedDate) : deals;
   const dealHasAgreement = (d) =>
     Boolean(
       d?.legalAgreementUrl ||
@@ -481,16 +627,6 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
             doc.title?.toLowerCase().includes('legal service agreement')
         )
     );
-  const dealHasSignedAgreement = (d) =>
-    Boolean(
-      d?.documents?.some(
-        (doc) =>
-          doc.title?.toLowerCase().includes('signed document') ||
-          doc.title?.toLowerCase().includes('signed agreement')
-      )
-    );
-  const isForwardedStage = (d) =>
-    d.stage !== 'STAGE_05_LEGAL_VERIFICATION' && d.stage !== 'STAGE_05_LEGAL_REJECTED';
   const pendingQueueDeals = dateFilteredDeals.filter((d) => !isForwardedStage(d));
   const forwardedQueueDeals = dateFilteredDeals.filter(
     (d) => isForwardedStage(d) && !dealHasSignedAgreement(d)
@@ -518,6 +654,20 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
         ? signedAgreementsQueueDeals
         : pendingQueueDeals
   ).filter(matchesQueueSearch);
+
+  useEffect(() => {
+    if (loading) return;
+    if (visibleQueueDeals.length === 0) {
+      if (selectedDeal !== null) {
+        setSelectedDeal(null);
+      }
+      return;
+    }
+    const stillVisible = selectedDeal && visibleQueueDeals.some((d) => d.id === selectedDeal.id);
+    if (!stillVisible) {
+      handleSelectDeal(visibleQueueDeals[0]);
+    }
+  }, [activeQueueTab, loading, visibleQueueDeals.map((d) => d.id).join(','), selectedDeal?.id]);
   const paymentProofDocs = allDocs.filter((d) => d.documentType === 'PAYMENT_PROOF');
   const directorKycDocs = allDocs.filter((d) => ['KYC_PAN', 'KYC_AADHAAR', 'ADDRESS_PROOF'].includes(d.documentType));
   const statutoryDocs = allDocs.filter((d) =>
@@ -618,6 +768,38 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
               </button>
             </div>
 
+            {/* Horizontal Segmented Tabs: Pending / Forwarded / Signed with Count Badges */}
+            <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 border border-slate-200">
+              {[
+                { id: 'pending', label: 'Pending', count: pendingQueueDeals.length, badgeClass: 'bg-amber-100 text-amber-800' },
+                { id: 'forwarded', label: 'Forwarded', count: forwardedQueueDeals.length, badgeClass: 'bg-emerald-100 text-emerald-800' },
+                { id: 'signed', label: 'Signed', count: signedAgreementsQueueDeals.length, badgeClass: 'bg-indigo-100 text-indigo-800' },
+              ].map((tab) => {
+                const isActive = activeQueueTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveQueueTab(tab.id)}
+                    className={`flex-1 py-1.5 px-2 rounded-md text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      isActive
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none tabular-nums ${
+                        isActive ? tab.badgeClass : 'bg-slate-300/70 text-slate-700'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             {/* Search Company / Deal Code & Single Date Filter */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <div className="relative flex-1 min-w-0">
@@ -661,53 +843,6 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
                   </button>
                 )}
               </div>
-            </div>
-
-            {/* Pending vs Forwarded vs Signed Agreements Tabs */}
-            <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs">
-              <button
-                type="button"
-                onClick={() => setActiveQueueTab('pending')}
-                className={`py-1.5 px-1.5 rounded-md font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
-                  activeQueueTab === 'pending'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Pending</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-800">
-                  {pendingQueueDeals.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveQueueTab('forwarded')}
-                className={`py-1.5 px-1.5 rounded-md font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
-                  activeQueueTab === 'forwarded'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Forwarded</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800">
-                  {forwardedQueueDeals.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveQueueTab('signed')}
-                title="Signed Agreements"
-                className={`py-1.5 px-1.5 rounded-md font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
-                  activeQueueTab === 'signed'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Signed</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-violet-100 text-violet-800">
-                  {signedAgreementsQueueDeals.length}
-                </span>
-              </button>
             </div>
 
             {/* Sub-filter for Forwarded tab: With Agreement vs Without Agreement */}
@@ -758,21 +893,39 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
                 const isRejected = d.stage === 'STAGE_05_LEGAL_REJECTED';
                 const isForwarded = d.stage !== 'STAGE_05_LEGAL_VERIFICATION' && d.stage !== 'STAGE_05_LEGAL_REJECTED';
                 const hasAgr = dealHasAgreement(d);
+                const preCrmPayment = Array.isArray(d.payments)
+                  ? d.payments.find((p) => p.trancheNumber === 0)
+                  : null;
+                const isPreCrmDeal = Boolean(preCrmPayment);
 
                 return (
                   <div
                     key={d.id}
                     onClick={() => handleSelectDeal(d)}
                     className={`p-3.5 rounded-xl cursor-pointer transition-all border text-left ${
-                      isSelected
-                        ? 'bg-slate-50 border-slate-900 shadow-xs ring-1 ring-slate-900'
-                        : 'bg-white border-slate-200/90 hover:bg-slate-50/80 hover:border-slate-300'
+                      isPreCrmDeal
+                        ? isSelected
+                          ? 'bg-amber-50 border-amber-500 border-l-4 shadow-xs ring-1 ring-amber-500'
+                          : 'bg-amber-50/70 border-amber-300 border-l-4 border-l-amber-500 hover:bg-amber-50'
+                        : isSelected
+                          ? 'bg-slate-50 border-slate-900 shadow-xs ring-1 ring-slate-900'
+                          : 'bg-white border-slate-200/90 hover:bg-slate-50/80 hover:border-slate-300'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                        {d.dealCode}
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <span className="font-mono text-xs font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                          {d.dealCode}
+                        </span>
+                        {isPreCrmDeal && (
+                          <span
+                            className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                            title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                          >
+                            Remaining Payment
+                          </span>
+                        )}
+                      </div>
                       {isForwarded ? (
                         <span
                           className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
@@ -816,12 +969,32 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
           {selectedDeal ? (
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
               {/* Active Deal Banner */}
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between pb-3.5 border-b border-slate-200 gap-3">
+              {(() => {
+                const selectedPreCrmPayment = Array.isArray(selectedDeal.payments)
+                  ? selectedDeal.payments.find((p) => p.trancheNumber === 0)
+                  : null;
+                const isSelectedPreCrm = Boolean(selectedPreCrmPayment);
+                return (
+              <div
+                className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
+                  isSelectedPreCrm
+                    ? 'p-3.5 rounded-xl bg-amber-50/80 border border-amber-300 border-l-4 border-l-amber-500'
+                    : 'pb-3.5 border-b border-slate-200'
+                }`}
+              >
                 <div>
-                  <div className="flex items-center space-x-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-xs font-bold text-slate-800 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200">
                       {selectedDeal.dealCode}
                     </span>
+                    {isSelectedPreCrm && (
+                      <span
+                        className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                        title={`Remaining Payment • Already Collected: ₹${Math.round(Number(selectedPreCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                      >
+                        Remaining Payment
+                      </span>
+                    )}
                     <h3 className="text-base font-bold text-slate-900">{selectedDeal.client.companyName}</h3>
                   </div>
                   <div className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -839,6 +1012,14 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
                     )}
                     <span>•</span>
                     <span className="text-emerald-700 font-semibold">✓ Accounts Cleared</span>
+                    {isSelectedPreCrm && (
+                      <>
+                        <span>•</span>
+                        <span className="font-semibold text-amber-800">
+                          Already Collected: ₹{Math.round(Number(selectedPreCrmPayment?.amount || 0)).toLocaleString('en-IN')}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -849,6 +1030,8 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
                   <Eye className="w-4 h-4" /> View Full Dossier
                 </button>
               </div>
+                );
+              })()}
 
               {selectedDeal.currentDiscrepancy && (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-900 flex items-start gap-2.5">
@@ -958,6 +1141,8 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
                     <span>Pincode: <strong className="text-slate-800">{selectedDeal.client.pincode || 'N/A'}</strong></span>
                   </div>
                 </div>
+
+                <CoiExtractedCard deal={selectedDeal} enteredPan={selectedDeal.client?.panNumber} />
               </div>
 
               {/* 2. SERVICES & COMMERCIAL DETAILS (FILLED BY BDM) */}
@@ -1520,13 +1705,25 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
                               {sDoc.createdAt ? ` • Uploaded ${new Date(sDoc.createdAt).toLocaleDateString()}` : ''}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handlePreviewDoc(sDoc.id)}
-                            className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded text-xs font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" /> Preview
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handlePreviewDoc(sDoc.id)}
+                              className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> Preview
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSignedAgreement(sDoc)}
+                              disabled={deletingSignedDocId === sDoc.id}
+                              className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              title="Delete wrong signed agreement"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {deletingSignedDocId === sDoc.id ? 'Deleting...' : 'Delete'}
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1686,8 +1883,22 @@ export default function LegalWorkbench({ currentUser, onRefreshParent, onOpenDos
               )}
             </div>
           ) : (
-            <div className="flex-1 flex items-center justify-center p-8 text-center text-slate-400 text-xs">
-              Select a file from the legal queue to review compliance.
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400">
+              <CheckCircle2 className="w-10 h-10 text-slate-300 mb-3" />
+              <div className="text-sm font-semibold text-slate-600">
+                {activeQueueTab === 'pending' && visibleQueueDeals.length === 0
+                  ? 'There are no pending deals for now.'
+                  : activeQueueTab === 'forwarded' && visibleQueueDeals.length === 0
+                    ? 'No forwarded deals match this filter.'
+                    : activeQueueTab === 'signed' && visibleQueueDeals.length === 0
+                      ? 'No deals with signed agreements yet.'
+                      : 'Select a file from the legal queue to review compliance.'}
+              </div>
+              {activeQueueTab === 'pending' && visibleQueueDeals.length === 0 && (
+                <p className="text-xs text-slate-400 mt-1">
+                  All accounts-verified deals have been processed or forwarded.
+                </p>
+              )}
             </div>
           )}
         </div>

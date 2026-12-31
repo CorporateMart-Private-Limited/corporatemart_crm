@@ -28,6 +28,7 @@ import {
   FileSpreadsheet,
   FileText,
   UploadCloud,
+  Upload,
   Paperclip,
   Eye,
   X,
@@ -57,7 +58,6 @@ import QuotationGeneratorModal, {
 // -----------------------------------------------------------------------------
 export const LMS_LEADERS = [
   'Jayesh Rohit',
-  'Vishishta Dixit',
   'Yash Rathod',
   'Management',
 ];
@@ -192,10 +192,8 @@ export const LMS_SOURCING_STATUSES = [
 ];
 
 export const LMS_MEETING_STATUSES = [
-  'Google/Team Meet',
   'Conference Call',
-  'Document Received',
-  'Physical Meeting',
+  'Meeting',
 ];
 
 export const LMS_LEAD_STAGES = [
@@ -353,12 +351,22 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
   const [downloadingId, setDownloadingId] = useState(null);
   const quotationInputRef = useRef(null);
 
+  // Meeting Proof Image & Document Received State
+  const [meetingProofFile, setMeetingProofFile] = useState(null);
+  const [meetingProofError, setMeetingProofError] = useState(null);
+  const meetingProofInputRef = useRef(null);
+  const [documentReceived, setDocumentReceived] = useState('NO'); // 'NO' | 'YES'
+  const [receivedDocFile, setReceivedDocFile] = useState(null);
+  const [receivedDocError, setReceivedDocError] = useState(null);
+  const receivedDocInputRef = useRef(null);
+
   // In-app Quotation Document Preview Modal State
   const [previewQuotationDoc, setPreviewQuotationDoc] = useState(null);
   const [previewLoading, setPreviewLoading] = useState(false);
 
   // Expandable lead rows state (Set of lead IDs)
   const [expandedLeadIds, setExpandedLeadIds] = useState(new Set());
+  const [editingLeadId, setEditingLeadId] = useState(null);
 
   // Auto-expand lead when navigated from notification
   useEffect(() => {
@@ -590,6 +598,12 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
   const isManagementMember = (fetchedLeaderName || '').trim().toLowerCase() === 'management';
   const isSelfCloserOnly = isLeader || isManagementMember;
 
+  // Lost Reason Modal & Inline Deal Value Edit State
+  const [lostReasonModal, setLostReasonModal] = useState(null); // { lead, reason, submitting }
+  const [editingDealValueLeadId, setEditingDealValueLeadId] = useState(null);
+  const [editingDealValueInput, setEditingDealValueInput] = useState('');
+  const [savingDealValue, setSavingDealValue] = useState(false);
+
   // Form State (includes clientStatus default 'Warm')
   const initialFormState = {
     companyName: '',
@@ -697,21 +711,22 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
     if (digits.length < 8) return null;
     const coreDigits = digits.length >= 10 ? digits.slice(-10) : digits;
     return leads.find((l) => {
+      if (editingLeadId && l.id === editingLeadId) return false;
       const lRaw = (l.mobileNo || '').trim();
       const lDigits = lRaw.replace(/\D/g, '');
       if (lDigits === digits) return true;
       if (coreDigits.length === 10 && lDigits.slice(-10) === coreDigits) return true;
       return false;
     }) || null;
-  }, [form.mobileNo, form.parentLeadId, leads]);
+  }, [form.mobileNo, form.parentLeadId, editingLeadId, leads]);
 
   // Real-time check for duplicate company name in form (match characters only, ignore symbols/spaces)
   const duplicateCompanyLead = useMemo(() => {
     if (form.parentLeadId) return null;
     const norm = (form.companyName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     if (!norm) return null;
-    return leads.find((l) => (l.companyName || '').toLowerCase().replace(/[^a-z0-9]/g, '') === norm) || null;
-  }, [form.companyName, form.parentLeadId, leads]);
+    return leads.find((l) => (!editingLeadId || l.id !== editingLeadId) && (l.companyName || '').toLowerCase().replace(/[^a-z0-9]/g, '') === norm) || null;
+  }, [form.companyName, form.parentLeadId, editingLeadId, leads]);
 
   // Duplicate Phone Number Popup State (shows with clear message & cancel/edit option)
   const [duplicatePhonePopup, setDuplicatePhonePopup] = useState(null);
@@ -1787,13 +1802,22 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
     return list;
   }, [isAdmin, analytics, leads, getLeadOverdueInfo]);
 
+  const isQualifiedProspect = (l) => {
+    const ms = (l.meetingStatus || '').toLowerCase().trim();
+    const hasMeetingWithProof = ms === 'meeting' && Boolean(l.meetingProofUrl);
+    const hasDocWithProof =
+      String(l.documentReceived || '').toUpperCase() === 'YES' && Boolean(l.receivedDocUrl);
+    return hasMeetingWithProof || hasDocWithProof;
+  };
+
   const getMemberDailyProspectLeads = useCallback((member, dateStr) => {
     if (!dateStr || !member?.leads) return [];
     return member.leads.filter((l) => {
       if (!l.createdAt) return false;
       const parsed = new Date(l.createdAt);
       if (Number.isNaN(parsed.getTime())) return false;
-      return parsed.toLocaleDateString('en-CA') === dateStr;
+      if (parsed.toLocaleDateString('en-CA') !== dateStr) return false;
+      return isQualifiedProspect(l);
     });
   }, []);
 
@@ -1966,7 +1990,21 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
     }
 
     const currentToday = getTodayDateStr();
-    if (form.meetingDate && form.meetingDate < currentToday) {
+    if (!form.meetingDate || !form.meetingDate.trim()) {
+      toast.warning('Meeting Date (First Follow-Up) is mandatory. Please select today or an upcoming date.', 'Meeting Date Required');
+      return;
+    }
+    if (form.meetingStatus === 'Meeting' && !meetingProofFile) {
+      setMeetingProofError('Please upload a meeting proof image.');
+      toast.warning('Meeting proof image is mandatory when Meeting is selected.', 'Proof Required');
+      return;
+    }
+    if (documentReceived === 'YES' && !receivedDocFile) {
+      setReceivedDocError('Please upload the received document.');
+      toast.warning('Please upload 1 received document when Document Received is set to Yes.', 'Document Required');
+      return;
+    }
+    if (form.meetingDate < currentToday) {
       toast.warning('Scheduled meeting date cannot be in the past. Please choose today or an upcoming date.', 'Invalid Meeting Date');
       return;
     }
@@ -1996,29 +2034,82 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
         };
       }
 
-      await api.post('/leads', {
-        companyName: form.companyName.trim(),
-        directorName: form.directorName.trim(),
-        mobileNo: form.mobileNo.trim(),
-        emailId: form.emailId.trim(),
-        leaderName: targetLeader,
-        bdmName1: targetBdm,
-        bdmName2: form.bdmName2,
-        closerStatus: targetCloser,
-        clientStatus: form.clientStatus || 'Warm',
-        sourcingStatus: form.sourcingStatus,
-        meetingStatus: form.meetingStatus,
-        meetingDate: form.meetingDate || '',
-        expectedDateOfCloser: form.expectedDateOfCloser,
-        leadStatus: form.leadStatus,
-        dealValue: form.dealValue,
-        remarks: form.remarks.trim(),
-        ...(form.parentLeadId ? { parentLeadId: form.parentLeadId } : {}),
-        ...quotationMeta,
-      });
+      let meetingProofMeta = {};
+      if (form.meetingStatus === 'Meeting' && meetingProofFile) {
+        const uploadedProof = await uploadFileDirect({
+          file: meetingProofFile,
+          folder: 'leads/meeting-proofs',
+        });
+        meetingProofMeta = {
+          meetingProofPath: uploadedProof.filePath,
+          meetingProofName: uploadedProof.fileName,
+          meetingProofSize: uploadedProof.fileSize,
+        };
+      }
 
-      const addedValueMsg = form.dealValue ? ` with deal value of ₹${Number(form.dealValue).toLocaleString('en-IN')}` : '';
-      toast.success(`Lead for "${form.companyName}" successfully logged into your LMS${addedValueMsg}! Your pipeline deal funnel has been updated.`);
+      let receivedDocMeta = { documentReceived };
+      if (documentReceived === 'YES' && receivedDocFile) {
+        const uploadedDoc = await uploadFileDirect({
+          file: receivedDocFile,
+          folder: 'leads/received-docs',
+        });
+        receivedDocMeta = {
+          documentReceived: 'YES',
+          receivedDocPath: uploadedDoc.filePath,
+          receivedDocName: uploadedDoc.fileName,
+          receivedDocSize: uploadedDoc.fileSize,
+        };
+      }
+
+      if (editingLeadId) {
+        await api.patch(`/leads/${editingLeadId}`, {
+          companyName: form.companyName.trim(),
+          directorName: form.directorName.trim(),
+          mobileNo: form.mobileNo.trim(),
+          emailId: form.emailId.trim(),
+          leaderName: targetLeader,
+          bdmName1: targetBdm,
+          bdmName2: form.bdmName2,
+          closerStatus: targetCloser,
+          clientStatus: form.clientStatus || 'Warm',
+          sourcingStatus: form.sourcingStatus,
+          meetingStatus: form.meetingStatus,
+          meetingDate: form.meetingDate || '',
+          expectedDateOfCloser: form.expectedDateOfCloser,
+          leadStatus: form.leadStatus,
+          dealValue: form.dealValue,
+          remarks: form.remarks.trim(),
+        });
+        toast.success(`Lead "${form.companyName.trim()}" updated successfully!`);
+        setEditingLeadId(null);
+        setIsFormOpen(false);
+      } else {
+        await api.post('/leads', {
+          companyName: form.companyName.trim(),
+          directorName: form.directorName.trim(),
+          mobileNo: form.mobileNo.trim(),
+          emailId: form.emailId.trim(),
+          leaderName: targetLeader,
+          bdmName1: targetBdm,
+          bdmName2: form.bdmName2,
+          closerStatus: targetCloser,
+          clientStatus: form.clientStatus || 'Warm',
+          sourcingStatus: form.sourcingStatus,
+          meetingStatus: form.meetingStatus,
+          meetingDate: form.meetingDate || '',
+          expectedDateOfCloser: form.expectedDateOfCloser,
+          leadStatus: form.leadStatus,
+          dealValue: form.dealValue,
+          remarks: form.remarks.trim(),
+          ...(form.parentLeadId ? { parentLeadId: form.parentLeadId } : {}),
+          ...quotationMeta,
+          ...meetingProofMeta,
+          ...receivedDocMeta,
+        });
+
+        const addedValueMsg = form.dealValue ? ` with deal value of ₹${Number(form.dealValue).toLocaleString('en-IN')}` : '';
+        toast.success(`Lead for "${form.companyName}" successfully logged into your LMS${addedValueMsg}! Your pipeline deal funnel has been updated.`);
+      }
 
       // Reset form (keep BDM & Leader locked appropriately)
       setForm({
@@ -2030,6 +2121,13 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
       setQuotationFile(null);
       setFileError(null);
       if (quotationInputRef.current) quotationInputRef.current.value = '';
+      setMeetingProofFile(null);
+      setMeetingProofError(null);
+      if (meetingProofInputRef.current) meetingProofInputRef.current.value = '';
+      setDocumentReceived('NO');
+      setReceivedDocFile(null);
+      setReceivedDocError(null);
+      if (receivedDocInputRef.current) receivedDocInputRef.current.value = '';
       fetchLeads();
       window.dispatchEvent(new Event('lms_leads_changed'));
     } catch (err) {
@@ -2216,6 +2314,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
     : displayedLeads.length;
 
   const handleExportCsv = async () => {
+    if (!isAdmin) return;
     try {
       setExportingCsv(true);
       const params = { limit: 'all' };
@@ -2549,8 +2648,8 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
           </div>
 
           {/* Filter Tabs & Search Bar */}
-          <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
+          <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => {
@@ -2638,7 +2737,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
               </button>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
               {/* Overdue / Metric Sort Dropdown */}
               <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs">
                 <ArrowUpDown className="w-3.5 h-3.5 text-slate-500" />
@@ -2662,7 +2761,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                   value={adminCockpitSearch}
                   onChange={(e) => setAdminCockpitSearch(e.target.value)}
                   placeholder="Search by name or team..."
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-8.5 pr-8 py-1.5 text-xs text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-slate-800"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-9 pr-8 py-1.5 text-xs text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-slate-800"
                 />
                 {adminCockpitSearch && (
                   <button
@@ -2898,16 +2997,14 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                         });
                         const docsCount = monthLeads.filter(
                           (l) =>
-                            (l.meetingStatus || '').toLowerCase().trim() === 'document received' ||
-                            l.leadStatus === 'DOCUMENT_COLLECTED'
+                            String(l.documentReceived || '').toUpperCase() === 'YES' &&
+                            Boolean(l.receivedDocUrl)
                         ).length;
-                        const meetingsCount = monthLeads.filter((l) => {
-                          const ms = (l.meetingStatus || '').toLowerCase().trim();
-                          return (
-                            ['google/team meet', 'conference call', 'physical meeting'].includes(ms) ||
-                            (Boolean(l.meetingDate) && ms !== 'document received')
-                          );
-                        }).length;
+                        const meetingsCount = monthLeads.filter(
+                          (l) =>
+                            (l.meetingStatus || '').toLowerCase().trim() === 'meeting' &&
+                            Boolean(l.meetingProofUrl)
+                        ).length;
                         const dayLabel =
                           dailyProspectDate === new Date().toLocaleDateString('en-CA')
                             ? "Today's Prospects"
@@ -2952,84 +3049,26 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                         );
                       })()}
 
-                      {/* Detail Metrics: Meeting, Follow-up, EDC */}
-                      <div className="mt-3 space-y-1.5 text-xs border-t border-slate-100 pt-2.5">
-                        {/* Meeting */}
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-[10px] text-slate-400 font-medium uppercase flex items-center gap-1 shrink-0 mt-0.5">
-                            Meeting:
-                          </span>
-                          <div className="text-right">
-                            {member.nextMeetingLead ? (
-                              <div className="leading-snug">
-                                <span className="font-semibold text-slate-800 text-[11px]">
-                                  {member.nextMeetingLead.meetingDate
-                                    ? new Date(member.nextMeetingLead.meetingDate).toLocaleDateString('en-IN', {
-                                      day: '2-digit',
-                                      month: 'short',
-                                    })
-                                    : 'Scheduled'}
-                                </span>
-                                <span className="text-[10px] text-slate-500 block truncate max-w-[170px]" title={`${member.nextMeetingLead.meetingStatus} (${member.nextMeetingLead.companyName})`}>
-                                  {member.nextMeetingLead.meetingStatus} ({member.nextMeetingLead.companyName})
-                                </span>
-                              </div>
-                            ) : (
-                              <span className="text-[11px] text-slate-400 italic">None scheduled</span>
-                            )}
+                      {/* Lead Ownership Split (replaces Meeting, Follow-up, EDC Target) */}
+                      <div className="mt-3 space-y-2 text-xs border-t border-slate-100 pt-2.5">
+                        <div className="grid grid-cols-3 gap-1.5 text-center">
+                          <div className="p-2 rounded-lg bg-emerald-50/70 border border-emerald-200/70">
+                            <div className="text-[9px] font-bold uppercase text-emerald-700 leading-tight">Self (No Share)</div>
+                            <div className="text-sm font-extrabold font-mono text-emerald-900 mt-0.5">
+                              {member.selfNotSharingCount ?? 0}
+                            </div>
                           </div>
-                        </div>
-
-                        {/* Last Follow Up */}
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-[10px] text-slate-400 font-medium uppercase flex items-center gap-1 shrink-0 mt-0.5">
-                            Follow-up:
-                          </span>
-                          <div className="text-right">
-                            {member.lastFollowUp ? (
-                              <div className="leading-snug">
-                                <div className="flex items-center justify-end gap-1.5 text-[11px]">
-                                  <span className="font-semibold text-slate-800">
-                                    {new Date(member.lastFollowUp.date).toLocaleDateString('en-IN', {
-                                      day: '2-digit',
-                                      month: 'short',
-                                    })}
-                                  </span>
-                                  <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-                                    {member.lastFollowUp.status}
-                                  </span>
-                                </div>
-                                <span className="text-[10px] text-slate-500 block truncate max-w-[170px]" title={member.lastFollowUp.companyName}>
-                                  {member.lastFollowUp.companyName}
-                                </span>
-                              </div>
-                            ) : (
-                              <span className="text-[11px] text-slate-400 italic">No follow-ups yet</span>
-                            )}
+                          <div className="p-2 rounded-lg bg-amber-50/70 border border-amber-200/70">
+                            <div className="text-[9px] font-bold uppercase text-amber-700 leading-tight">Self (Sharing)</div>
+                            <div className="text-sm font-extrabold font-mono text-amber-900 mt-0.5">
+                              {member.selfSharingCount ?? 0}
+                            </div>
                           </div>
-                        </div>
-
-                        {/* EDC Target */}
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-[10px] text-slate-400 font-medium uppercase flex items-center gap-1 shrink-0 mt-0.5">
-                            EDC Target:
-                          </span>
-                          <div className="text-right">
-                            {member.nearestEdcLead?.expectedDateOfCloser ? (
-                              <div className="leading-snug">
-                                <span className="font-semibold text-slate-800 text-[11px]">
-                                  {new Date(member.nearestEdcLead.expectedDateOfCloser).toLocaleDateString('en-IN', {
-                                    day: '2-digit',
-                                    month: 'short',
-                                  })}
-                                </span>
-                                <span className="text-[10px] text-slate-500 block truncate max-w-[170px]" title={member.nearestEdcLead.companyName}>
-                                  {member.nearestEdcLead.companyName}
-                                </span>
-                              </div>
-                            ) : (
-                              <span className="text-[11px] text-slate-400 italic">Not set</span>
-                            )}
+                          <div className="p-2 rounded-lg bg-violet-50/70 border border-violet-200/70">
+                            <div className="text-[9px] font-bold uppercase text-violet-700 leading-tight">Shared by Other</div>
+                            <div className="text-sm font-extrabold font-mono text-violet-900 mt-0.5">
+                              {member.sharedByOtherCount ?? 0}
+                            </div>
                           </div>
                         </div>
 
@@ -3185,7 +3224,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-indigo-600" />
               <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                Log New Prospective Client (LMS Entry)
+                {editingLeadId ? 'Edit Lead Details (LMS)' : 'Log New Prospective Client (LMS Entry)'}
               </h2>
             </div>
             <div className="flex items-center gap-3 text-xs">
@@ -3199,6 +3238,31 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
           </div>
 
           <form onSubmit={handleCreateLead} className="p-5 space-y-4">
+            {editingLeadId && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-amber-900 font-semibold">
+                  <Edit2 className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    Editing Lead: <strong>{form.companyName}</strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingLeadId(null);
+                    setForm({
+                      ...initialFormState,
+                      leaderName: fetchedLeaderName || initialFormState.leaderName,
+                      bdmName1: loggedInBdmName || initialFormState.bdmName1,
+                    });
+                    setIsFormOpen(false);
+                  }}
+                  className="text-[11px] font-bold text-amber-800 hover:text-amber-950 bg-white border border-amber-300 px-2.5 py-1 rounded-lg transition cursor-pointer"
+                >
+                  Cancel Edit
+                </button>
+              </div>
+            )}
             {form.parentLeadId && (
               <div className="bg-indigo-50 border border-indigo-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 text-indigo-900 font-semibold">
@@ -3360,12 +3424,14 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                 >
                   <option value="">-- None (Single BDM) --</option>
                   {dynamicBdmOptions
-                    .filter(
-                      (b) =>
-                        b.toLowerCase() !== 'management' &&
-                        b.toLowerCase() !== (loggedInBdmName || '').toLowerCase() &&
-                        (isLeader || !LMS_LEADERS.some((l) => l.toLowerCase() === b.toLowerCase()))
-                    )
+                    .filter((b) => {
+                      const bLower = b.toLowerCase();
+                      const ownLeaderLower = (fetchedLeaderName || form.leaderName || '').trim().toLowerCase();
+                      if (bLower === 'management') return false;
+                      if (bLower === (loggedInBdmName || '').trim().toLowerCase()) return false;
+                      if (!isManagementMember && ownLeaderLower && bLower === ownLeaderLower) return false;
+                      return true;
+                    })
                     .map((bdm) => (
                       <option key={bdm} value={bdm}>{bdm}</option>
                     ))}
@@ -3457,7 +3523,15 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                 <select
                   required
                   value={form.meetingStatus}
-                  onChange={(e) => setForm({ ...form, meetingStatus: e.target.value })}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setForm({ ...form, meetingStatus: nextVal });
+                    if (nextVal !== 'Meeting') {
+                      setMeetingProofFile(null);
+                      setMeetingProofError(null);
+                      if (meetingProofInputRef.current) meetingProofInputRef.current.value = '';
+                    }
+                  }}
                   className="w-full h-10 bg-slate-50 border border-slate-300 rounded-xl px-3 text-xs text-slate-900 font-medium focus:bg-white focus:border-slate-800 focus:outline-none transition-colors"
                 >
                   {LMS_MEETING_STATUSES.map((ms) => (
@@ -3469,12 +3543,13 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
               {/* MEETING DATE */}
               <div>
                 <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                  Meeting Date(First Follow-Up)
+                  Meeting Date (First Follow-Up) <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
                   <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="date"
+                    required
                     min={getTodayDateStr()}
                     value={form.meetingDate}
                     onChange={(e) => setForm({ ...form, meetingDate: e.target.value })}
@@ -3482,6 +3557,155 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                   />
                 </div>
               </div>
+            </div>
+
+            {/* Row 3b: Meeting Proof (Image) + Document Received (Yes / No + 1 Document Upload) */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-3.5 bg-slate-50/80 border border-slate-200 rounded-xl">
+              {/* Meeting Proof Image (shown only when Meeting Status = Meeting) */}
+              {form.meetingStatus === 'Meeting' ? (
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                    Meeting Proof (Image) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    ref={meetingProofInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      if (f && !f.type.startsWith('image/')) {
+                        setMeetingProofError('Only image files (JPG, PNG, WEBP) are allowed.');
+                        setMeetingProofFile(null);
+                        e.target.value = '';
+                        return;
+                      }
+                      setMeetingProofError(null);
+                      setMeetingProofFile(f);
+                    }}
+                    className="hidden"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => meetingProofInputRef.current?.click()}
+                      className="flex-1 h-10 px-3 bg-white hover:bg-slate-50 border border-dashed border-slate-300 hover:border-indigo-400 rounded-xl text-xs font-semibold text-slate-700 flex items-center justify-between gap-2 transition cursor-pointer min-w-0"
+                    >
+                      <span className="truncate">
+                        {meetingProofFile ? meetingProofFile.name : 'Upload proof image...'}
+                      </span>
+                      <Upload className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    </button>
+                    {meetingProofFile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMeetingProofFile(null);
+                          if (meetingProofInputRef.current) meetingProofInputRef.current.value = '';
+                        }}
+                        className="p-2 rounded-lg bg-white border border-slate-200 text-slate-500 hover:text-rose-600 cursor-pointer"
+                        title="Remove image"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {meetingProofError && (
+                    <p className="text-[11px] text-rose-600 mt-1 font-medium">{meetingProofError}</p>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center text-[11px] text-slate-500 bg-white border border-slate-200 rounded-xl px-3 py-2">
+                  No meeting proof image required for <strong className="ml-1 text-slate-700">{form.meetingStatus}</strong>.
+                </div>
+              )}
+
+              {/* Document Received: Yes / No */}
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                  Document Received? <span className="text-rose-500">*</span>
+                </label>
+                <div className="grid grid-cols-2 gap-2 p-1 bg-white border border-slate-300 rounded-xl h-10">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDocumentReceived('NO');
+                      setReceivedDocFile(null);
+                      setReceivedDocError(null);
+                      if (receivedDocInputRef.current) receivedDocInputRef.current.value = '';
+                    }}
+                    className={`rounded-lg text-xs font-bold transition cursor-pointer ${
+                      documentReceived === 'NO'
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    No
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDocumentReceived('YES')}
+                    className={`rounded-lg text-xs font-bold transition cursor-pointer ${
+                      documentReceived === 'YES'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Yes
+                  </button>
+                </div>
+              </div>
+
+              {/* Received Document Upload (shown only when Document Received = Yes) */}
+              {documentReceived === 'YES' ? (
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                    Upload Received Document <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    ref={receivedDocInputRef}
+                    type="file"
+                    accept=".pdf,.doc,.docx,image/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      setReceivedDocError(null);
+                      setReceivedDocFile(f);
+                    }}
+                    className="hidden"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => receivedDocInputRef.current?.click()}
+                      className="flex-1 h-10 px-3 bg-white hover:bg-slate-50 border border-dashed border-emerald-300 hover:border-emerald-500 rounded-xl text-xs font-semibold text-slate-700 flex items-center justify-between gap-2 transition cursor-pointer min-w-0"
+                    >
+                      <span className="truncate">
+                        {receivedDocFile ? receivedDocFile.name : 'Upload 1 document...'}
+                      </span>
+                      <Upload className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    </button>
+                    {receivedDocFile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReceivedDocFile(null);
+                          if (receivedDocInputRef.current) receivedDocInputRef.current.value = '';
+                        }}
+                        className="p-2 rounded-lg bg-white border border-slate-200 text-slate-500 hover:text-rose-600 cursor-pointer"
+                        title="Remove document"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {receivedDocError && (
+                    <p className="text-[11px] text-rose-600 mt-1 font-medium">{receivedDocError}</p>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center text-[11px] text-slate-500 bg-white border border-slate-200 rounded-xl px-3 py-2">
+                  Select <strong className="mx-1 text-slate-700">Yes</strong> if a client document was received.
+                </div>
+              )}
             </div>
 
             {/* Row 4: EDC Closer Date, Estimated Deal Value & Real-time Funnel Preview (Spacious 4-col layout) */}
@@ -3664,7 +3888,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                   className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>{submitting ? 'Saving Lead...' : 'Submit Lead into LMS'}</span>
+                  <span>{submitting ? 'Saving Lead...' : editingLeadId ? 'Save Lead Changes' : 'Submit Lead into LMS'}</span>
                 </button>
               </div>
             </div>
@@ -4284,26 +4508,25 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
             <thead>
               <tr className="bg-slate-50/90 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[11px]">
                 <th className="py-2.5 px-2.5 w-[14%]">Company</th>
-                <th className="py-2.5 px-2 w-[11%]">Mobile</th>
-                <th className="py-2.5 px-2 w-[10%]">BDM</th>
+                <th className="py-2.5 px-2 w-[12%]">Mobile</th>
+                <th className="py-2.5 px-2 w-[11%]">BDM</th>
                 <th className="py-2.5 px-1.5 w-[9%]">Client Status</th>
-                <th className="py-2.5 px-2 w-[16%]">Meeting Status</th>
-                <th className="py-2.5 px-2 w-[8%]">Deal Value</th>
-                <th className="py-2.5 px-1 w-[6%] text-center">Quote</th>
-                <th className="py-2.5 px-2 w-[15%]">Stage</th>
-                <th className="py-2.5 px-3 w-[11%] text-right">Action</th>
+                <th className="py-2.5 px-2 w-[14%]">Meeting Status</th>
+                <th className="py-2.5 px-2 w-[10%]">Deal Value</th>
+                <th className="py-2.5 px-2 w-[13%]">Stage</th>
+                <th className="py-2.5 px-2.5 w-[17%] text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400 text-sm">
+                  <td colSpan={8} className="py-12 text-center text-slate-400 text-sm">
                     Loading LMS lead records...
                   </td>
                 </tr>
               ) : displayedLeads.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400 text-sm">
+                  <td colSpan={8} className="py-12 text-center text-slate-400 text-sm">
                     {isAdmin
                       ? 'No leads found matching current criteria.'
                       : selectedTeamMemberFilter !== 'ALL'
@@ -4434,15 +4657,18 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                           </div>
                         </td>
 
-                        {/* Mobile No */}
+                        {/* Mobile No (last 4 digits masked in table; full number in expanded drawer) */}
                         <td className="py-2.5 px-2 align-middle whitespace-nowrap">
-                          <a
-                            href={`tel:${lead.mobileNo}`}
-                            className="inline-flex items-center gap-1 text-xs font-bold text-slate-900 hover:text-indigo-600 font-mono tabular-nums"
-                          >
+                          <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-900 font-mono tabular-nums">
                             <Phone className="w-3 h-3 text-slate-400 shrink-0" />
-                            <span>{lead.mobileNo}</span>
-                          </a>
+                            <span>
+                              {(() => {
+                                const s = String(lead.mobileNo || '').trim();
+                                if (!s) return '—';
+                                return s.length <= 4 ? '.'.repeat(s.length) : `${s.slice(0, -4)}....`;
+                              })()}
+                            </span>
+                          </span>
                         </td>
 
                         {/* BDM */}
@@ -4462,30 +4688,30 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                           ) : null}
                         </td>
 
-                        {/* Client Status (Hot, Warm, Lost) */}
+                        {/* Client Status (Read-only label badge — updated via Follow-ups / Lost Reason) */}
                         <td className="py-2.5 px-1.5 align-middle">
-                          <select
-                            value={currentClientStatus}
-                            onChange={(e) => handleQuickUpdateLead(lead.id, { clientStatus: e.target.value })}
-                            className="h-8 w-full bg-white border border-slate-200 hover:border-slate-300 rounded-lg px-1 text-xs font-bold text-slate-800 focus:outline-none focus:border-slate-800 transition-colors cursor-pointer"
+                          <span
+                            className={`inline-flex items-center justify-center h-7 px-2.5 rounded-full text-[11px] font-bold border whitespace-nowrap ${
+                              currentClientStatus === 'Hot'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : currentClientStatus === 'Lost'
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : 'bg-amber-50 text-amber-700 border-amber-200'
+                            }`}
                           >
-                            <option value="Hot">🔥 Hot</option>
-                            <option value="Warm">☀️ Warm</option>
-                            <option value="Lost">❄️ Lost</option>
-                          </select>
+                            {currentClientStatus === 'Hot'
+                              ? '🔥 Hot'
+                              : currentClientStatus === 'Lost'
+                              ? '❄️ Lost'
+                              : '☀️ Warm'}
+                          </span>
                         </td>
 
-                        {/* Meeting Status */}
+                        {/* Meeting Status (Read-only — updated via Edit button) */}
                         <td className="py-2.5 px-2 align-middle">
-                          <select
-                            value={lead.meetingStatus || LMS_MEETING_STATUSES[0]}
-                            onChange={(e) => handleQuickUpdateLead(lead.id, { meetingStatus: e.target.value })}
-                            className="h-8 w-full bg-white border border-slate-200 hover:border-slate-300 rounded-lg px-1.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-slate-800 transition-colors cursor-pointer truncate"
-                          >
-                            {LMS_MEETING_STATUSES.map((ms) => (
-                              <option key={ms} value={ms}>{ms}</option>
-                            ))}
-                          </select>
+                          <div className="inline-flex items-center h-7 px-2 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-800 truncate max-w-full">
+                            {lead.meetingStatus || LMS_MEETING_STATUSES[0]}
+                          </div>
                           <div className="text-[10px] text-slate-500 font-medium mt-0.5 flex items-center gap-1 whitespace-nowrap overflow-hidden text-ellipsis flex-wrap">
                             {lead.meetingDate && (
                               <span title={`Meeting on ${new Date(lead.meetingDate).toLocaleDateString('en-IN')}`}>
@@ -4507,48 +4733,25 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                           </div>
                         </td>
 
-                        {/* Deal Value */}
+                        {/* Deal Value (Read-only — updated via Edit button) */}
                         <td className="py-2.5 px-2 align-middle whitespace-nowrap">
                           <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 tabular-nums">
                             {lead.dealValue ? `₹${Number(lead.dealValue).toLocaleString('en-IN')}` : <span className="text-slate-400 font-normal italic text-xs">—</span>}
                           </span>
                         </td>
 
-                        {/* Quotation Document */}
-                        <td className="py-2.5 px-1 text-center align-middle whitespace-nowrap">
-                          {lead.quotationFileName ? (
-                            <div className="inline-flex items-center gap-0.5 justify-center">
-                              <span className="text-[9px] font-bold uppercase px-1 py-0.2 rounded bg-slate-100 text-slate-700 border border-slate-200 font-mono">
-                                {lead.quotationFileName.split('.').pop()}
-                              </span>
-                              <button
-                                onClick={() => handleDownloadQuotation(lead)}
-                                disabled={downloadingId === lead.id}
-                                title={`Download ${lead.quotationFileName}`}
-                                className="w-5 h-5 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded transition cursor-pointer"
-                              >
-                                <Download className="w-3 h-3" />
-                              </button>
-                              {isPdf && (
-                                <button
-                                  onClick={() => handlePreviewQuotation(lead)}
-                                  title="Open PDF Preview"
-                                  className="w-5 h-5 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded transition cursor-pointer"
-                                >
-                                  <Eye className="w-3 h-3" />
-                                </button>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-xs text-slate-400 italic">—</span>
-                          )}
-                        </td>
-
                         {/* Pipeline Stage */}
                         <td className="py-2.5 px-2 align-middle">
                           <select
                             value={lead.leadStatus || 'OPEN'}
-                            onChange={(e) => handleQuickUpdateLead(lead.id, { leadStatus: e.target.value })}
+                            onChange={(e) => {
+                              const nextStage = e.target.value;
+                              if (nextStage === 'CLOSED_LOST' && lead.leadStatus !== 'CLOSED_LOST') {
+                                setLostReasonModal({ lead, reason: '', submitting: false });
+                                return;
+                              }
+                              handleQuickUpdateLead(lead.id, { leadStatus: nextStage });
+                            }}
                             className="h-8 w-full bg-white border border-slate-200 hover:border-slate-300 rounded-lg px-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:border-slate-800 transition-colors cursor-pointer truncate"
                           >
                             {LMS_LEAD_STAGES.map((stg) => (
@@ -4558,8 +4761,45 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                         </td>
 
                         {/* Action */}
-                        <td className="py-2.5 px-3 text-right align-middle whitespace-nowrap">
-                          <div className="flex items-center justify-end gap-1.5">
+                        <td className="py-2.5 px-2 text-right align-middle whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1">
+                            {/* Full Edit Lead Button */}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingLeadId(lead.id);
+                                setForm({
+                                  ...initialFormState,
+                                  parentLeadId: '',
+                                  companyName: lead.companyName || '',
+                                  directorName: lead.directorName || '',
+                                  mobileNo: lead.mobileNo || '',
+                                  emailId: lead.emailId || '',
+                                  leaderName: lead.leaderName || fetchedLeaderName || initialFormState.leaderName,
+                                  bdmName1: lead.bdmName1 || loggedInBdmName || initialFormState.bdmName1,
+                                  bdmName2: lead.bdmName2 || '',
+                                  closerStatus: lead.closerStatus || initialFormState.closerStatus,
+                                  clientStatus: normalizeClientStatus(lead.clientStatus) || 'Warm',
+                                  sourcingStatus: lead.sourcingStatus || initialFormState.sourcingStatus,
+                                  meetingStatus: lead.meetingStatus || initialFormState.meetingStatus,
+                                  meetingDate: lead.meetingDate ? new Date(lead.meetingDate).toISOString().split('T')[0] : '',
+                                  expectedDateOfCloser: lead.expectedDateOfCloser
+                                    ? new Date(lead.expectedDateOfCloser).toISOString().split('T')[0]
+                                    : '',
+                                  leadStatus: lead.leadStatus || 'OPEN',
+                                  dealValue: lead.dealValue ? String(lead.dealValue) : '',
+                                  remarks: lead.remarks || '',
+                                });
+                                setIsFormOpen(true);
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              title="Edit all lead details"
+                              className="h-7 px-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-md text-[11px] font-bold transition flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+
                             {/* Convert to Deal Button */}
                             <button
                               onClick={() => {
@@ -4578,7 +4818,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                                 }
                               }}
                               title="Convert Lead into Active Deal"
-                              className="h-8 px-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold transition shadow-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              className="h-7 px-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-md text-[11px] font-bold transition shadow-xs flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
                             >
                               <span>Deal</span>
                               <ArrowRight className="w-3 h-3" />
@@ -4601,7 +4841,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                                   });
                                 }}
                                 title="Revoke & Reassign Lead to another BDM"
-                                className={`px-2 py-1 rounded text-[11px] font-bold transition shadow-2xs flex items-center gap-0.5 cursor-pointer ${getLeadOverdueInfo(lead).isOverdue
+                                className={`h-7 px-1.5 rounded-md text-[11px] font-bold transition shadow-2xs flex items-center gap-0.5 cursor-pointer whitespace-nowrap ${getLeadOverdueInfo(lead).isOverdue
                                   ? 'bg-rose-700 hover:bg-rose-800 text-white ring-1 ring-rose-400'
                                   : 'bg-slate-800 hover:bg-slate-900 text-white'
                                   }`}
@@ -4611,8 +4851,8 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                               </button>
                             )}
 
-                            {/* Delete Lead */}
-                            {(isAdmin || lead.createdById === currentUser?.id) && (
+                            {/* Delete Lead (Admin only) */}
+                            {isAdmin && (
                               <button
                                 onClick={() => handleDeleteLead(lead.id)}
                                 title="Delete Lead"
@@ -4628,7 +4868,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                       {/* EXPANDED DOWNWARD ROW: Shows Logged Date, Director Name, Email ID, Leader Name, Source, Meeting Date, EDC */}
                       {isExpanded && (
                         <tr className="bg-slate-50/80 border-b border-indigo-100">
-                          <td colSpan={9} className="p-3.5 pl-7">
+                          <td colSpan={8} className="p-3.5 pl-7">
                             <div className="bg-white border border-indigo-100/90 rounded-xl p-3.5 shadow-2xs space-y-3">
                               {/* Header inside drawer */}
                               <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 text-xs flex-wrap gap-2">
@@ -4693,14 +4933,30 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                               </div>
 
                               {/* Responsive grid for the requested fields + follow-up timeline */}
-                              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 text-xs">
                                 {/* 1. Director Name */}
                                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200/70">
                                   <span className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
                                     <UserCheck className="w-3 h-3 text-slate-400" /> Director Name
                                   </span>
-                                  <div className="font-semibold text-slate-900 mt-1 truncate" title={lead.directorName || 'Not Specified'}>
+                                  <div className="font-semibold text-slate-900 mt-1 break-words" title={lead.directorName || 'Not Specified'}>
                                     {lead.directorName || <span className="text-slate-400 italic font-normal">Not Specified</span>}
+                                  </div>
+                                </div>
+
+                                {/* Full Mobile No */}
+                                <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200/70">
+                                  <span className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
+                                    <Phone className="w-3 h-3 text-slate-400" /> Mobile No
+                                  </span>
+                                  <div className="font-semibold text-slate-900 mt-1 break-all font-mono tabular-nums">
+                                    {lead.mobileNo ? (
+                                      <a href={`tel:${lead.mobileNo}`} className="text-indigo-600 hover:underline">
+                                        {lead.mobileNo}
+                                      </a>
+                                    ) : (
+                                      <span className="text-slate-400 italic font-normal font-sans">Not Specified</span>
+                                    )}
                                   </div>
                                 </div>
 
@@ -4709,7 +4965,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                                   <span className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
                                     <Mail className="w-3 h-3 text-slate-400" /> Email ID
                                   </span>
-                                  <div className="font-semibold text-slate-900 mt-1 truncate">
+                                  <div className="font-semibold text-slate-900 mt-1 break-all">
                                     {lead.emailId ? (
                                       <a href={`mailto:${lead.emailId}`} className="text-indigo-600 hover:underline">
                                         {lead.emailId}
@@ -4743,28 +4999,19 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                                   </div>
                                 </div>
 
-                                {/* 5. Meeting Date */}
+                                {/* 5. Meeting Date (Read-only — updated via Edit button) */}
                                 <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200/70">
                                   <span className="text-[10px] uppercase font-bold text-slate-400 flex items-center gap-1">
                                     <Calendar className="w-3 h-3 text-indigo-500" /> Meeting Date
                                   </span>
-                                  <div className="mt-1">
-                                    <input
-                                      type="date"
-                                      min={getTodayDateStr()}
-                                      value={lead.meetingDate ? new Date(lead.meetingDate).toISOString().split('T')[0] : ''}
-                                      onChange={(e) => {
-                                        const val = e.target.value;
-                                        const currentToday = getTodayDateStr();
-                                        if (val && val < currentToday) {
-                                          toast.warning('Meeting date cannot be in the past. Please select today or an upcoming date.');
-                                          return;
-                                        }
-                                        handleQuickUpdateLead(lead.id, { meetingDate: val || null });
-                                      }}
-                                      className="bg-white border border-slate-200 rounded px-2 py-1 text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-400 cursor-pointer w-full shadow-2xs"
-                                      title="Click to set or change Meeting Date"
-                                    />
+                                  <div className="mt-1 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-xs font-semibold text-slate-800 font-mono">
+                                    {lead.meetingDate
+                                      ? new Date(lead.meetingDate).toLocaleDateString('en-IN', {
+                                          day: '2-digit',
+                                          month: 'short',
+                                          year: 'numeric',
+                                        })
+                                      : 'Not Set'}
                                   </div>
                                 </div>
 
@@ -4790,6 +5037,67 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                                   </div>
                                 </div>
                               </div>
+
+                              {/* Meeting Proof & Received Document Cards inside Expanded Drawer */}
+                              {(lead.meetingProofUrl || lead.receivedDocUrl || lead.documentReceived === 'YES') && (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                  {lead.meetingProofUrl && (
+                                    <div className="bg-indigo-50/50 p-2.5 rounded-lg border border-indigo-200/70 flex items-center justify-between gap-2 text-xs">
+                                      <div className="min-w-0">
+                                        <span className="text-[10px] uppercase font-bold text-indigo-700 block">Meeting Proof</span>
+                                        <span className="font-semibold text-slate-800 truncate block" title={lead.meetingProofName}>
+                                          {lead.meetingProofName || 'Proof Image'}
+                                        </span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          try {
+                                            const res = await api.get(`/leads/${lead.id}/meeting-proof?inline=true`, {
+                                              headers: { Accept: 'application/json' },
+                                            });
+                                            if (res.data?.signedUrl) window.open(res.data.signedUrl, '_blank', 'noopener,noreferrer');
+                                          } catch (err) {
+                                            toast.error(err.response?.data?.error || 'Failed to open meeting proof.');
+                                          }
+                                        }}
+                                        className="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 rounded-md text-[11px] font-semibold border border-indigo-200 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                      >
+                                        <Eye className="w-3.5 h-3.5" /> View Image
+                                      </button>
+                                    </div>
+                                  )}
+
+                                  {(lead.receivedDocUrl || lead.documentReceived === 'YES') && (
+                                    <div className="bg-emerald-50/50 p-2.5 rounded-lg border border-emerald-200/70 flex items-center justify-between gap-2 text-xs">
+                                      <div className="min-w-0">
+                                        <span className="text-[10px] uppercase font-bold text-emerald-700 block">Document Received: Yes</span>
+                                        <span className="font-semibold text-slate-800 truncate block" title={lead.receivedDocName}>
+                                          {lead.receivedDocName || 'Received Document'}
+                                        </span>
+                                      </div>
+                                      {lead.receivedDocUrl && (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            try {
+                                              const res = await api.get(`/leads/${lead.id}/received-doc?inline=true`, {
+                                                headers: { Accept: 'application/json' },
+                                              });
+                                              if (res.data?.signedUrl) window.open(res.data.signedUrl, '_blank', 'noopener,noreferrer');
+                                            } catch (err) {
+                                              toast.error(err.response?.data?.error || 'Failed to open received document.');
+                                            }
+                                          }}
+                                          className="px-2.5 py-1 bg-white hover:bg-emerald-50 text-emerald-700 rounded-md text-[11px] font-semibold border border-emerald-200 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                        >
+                                          <Eye className="w-3.5 h-3.5" /> View Doc
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
 
                               {/* Follow-up Timeline & Quotation Generation (50/50 split) */}
                               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -6309,6 +6617,85 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                 className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition cursor-pointer"
               >
                 Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== REASON FOR CLOSED LOST MODAL ==================== */}
+      {lostReasonModal && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Mark Lead as Closed Lost</h3>
+                <p className="text-xs text-slate-500 mt-0.5 truncate max-w-[320px]">
+                  {lostReasonModal.lead?.companyName || 'Selected Lead'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLostReasonModal(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700 block">
+                Reason for Lost <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                autoFocus
+                value={lostReasonModal.reason}
+                onChange={(e) => setLostReasonModal((prev) => ({ ...prev, reason: e.target.value }))}
+                placeholder="Enter why this lead was lost (e.g. Budget issue, went with competitor, not interested)..."
+                className="w-full rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-rose-500 focus:outline-none p-2.5 text-xs text-slate-900 resize-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setLostReasonModal(null)}
+                disabled={lostReasonModal.submitting}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={lostReasonModal.submitting || !lostReasonModal.reason.trim()}
+                onClick={async () => {
+                  const reason = lostReasonModal.reason.trim();
+                  if (!reason) {
+                    toast.warning('Please enter a reason for marking this lead as lost.');
+                    return;
+                  }
+                  const lead = lostReasonModal.lead;
+                  const existingRemarks = (lead.remarks || '').trim();
+                  const stampedReason = `Lost Reason (${new Date().toLocaleDateString('en-IN')}): ${reason}`;
+                  const combinedRemarks = existingRemarks
+                    ? `${existingRemarks}\n${stampedReason}`
+                    : stampedReason;
+                  try {
+                    setLostReasonModal((prev) => ({ ...prev, submitting: true }));
+                    await handleQuickUpdateLead(lead.id, {
+                      leadStatus: 'CLOSED_LOST',
+                      clientStatus: 'Lost',
+                      remarks: combinedRemarks,
+                    });
+                    setLostReasonModal(null);
+                  } finally {
+                    setLostReasonModal((prev) => (prev ? { ...prev, submitting: false } : null));
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50"
+              >
+                {lostReasonModal.submitting ? 'Saving...' : 'Confirm Closed Lost'}
               </button>
             </div>
           </div>

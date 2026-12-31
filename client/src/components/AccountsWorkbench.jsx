@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CreditCard,
   CheckCircle2,
@@ -14,6 +14,7 @@ import {
   User,
   Users,
   Edit2,
+  Edit3,
   Save,
   X,
   FileCheck2,
@@ -26,12 +27,14 @@ import {
   Building2,
   ChevronDown,
   ChevronUp,
+  Trash2,
 } from 'lucide-react';
 import api from '../lib/api';
 import { toast } from '../context/ToastContext';
 import DealFinancialMetrics, { calculateGst } from './DealFinancialMetrics';
 import { exportAccountsPaymentsToCsv } from '../lib/exportCsv';
 import PortalLoader from './PortalLoader';
+import CoiExtractedCard from './CoiExtractedCard';
 
 const COMMON_DISCREPANCY_REASONS = [
   'Bank statement credit not reflecting for this UTR reference',
@@ -53,9 +56,13 @@ const getLocalDateKey = (dateValue) => {
 const getAccountsRequestDateKey = (deal) =>
   getLocalDateKey(deal?.bdmHandoverAt || deal?.createdAt);
 
-export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpenDossier }) {
+export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabChange, onRefreshParent, onOpenDossier }) {
   const [deals, setDeals] = useState([]);
-  const [activeQueueTab, setActiveQueueTab] = useState('pending'); // 'pending' | 'forwarded'
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 1 });
+  const [activeQueueTab, setActiveQueueTab] = useState(queueTab || 'pending'); // 'pending' | 'forwarded'
+  const fetchSeqRef = useRef(0);
+  const isFirstSearchRef = useRef(true);
   const [queueSearch, setQueueSearch] = useState('');
   const [selectedDate, setSelectedDate] = useState('');
   const [selectedDeal, setSelectedDeal] = useState(null);
@@ -74,9 +81,13 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
   const [isEditingPan, setIsEditingPan] = useState(false);
   const [panInput, setPanInput] = useState('');
   const [savingPan, setSavingPan] = useState(false);
+  const [isEditingGstin, setIsEditingGstin] = useState(false);
+  const [gstinInput, setGstinInput] = useState('');
+  const [savingGstin, setSavingGstin] = useState(false);
   const [verifyingPan, setVerifyingPan] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [activeDashboardMetric, setActiveDashboardMetric] = useState(null); // null | 'total' | 'received' | 'pending'
+  const [invoiceConfirmModal, setInvoiceConfirmModal] = useState(null);
 
   const isDealPendingInAccounts = (d) => {
     if (!d) return false;
@@ -132,16 +143,26 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
   };
   const visibleQueueDeals = (activeQueueTab === 'forwarded' ? forwardedDeals : pendingDeals).filter(matchesQueueSearch);
 
-  const fetchAccountsQueue = async () => {
+  const fetchAccountsQueue = async (_targetPage = 1, targetTab = activeQueueTab) => {
+    const seq = ++fetchSeqRef.current;
     try {
       setLoading(true);
-      const dealsRes = await api.get('/deals', { params: { roleFilter: 'ACCOUNTS', limit: 'all' } });
-      const allDeals = dealsRes.data.deals || [];
-      setDeals(allDeals);
+      const params = {
+        roleFilter: 'ACCOUNTS',
+        queueTab: targetTab,
+        limit: 'all',
+      };
+      const dealsRes = await api.get('/deals', { params });
+      if (seq !== fetchSeqRef.current) return;
 
-      const currentTabDeals = activeQueueTab === 'forwarded'
-        ? allDeals.filter((d) => !isDealPendingInAccounts(d))
-        : allDeals.filter(isDealPendingInAccounts);
+      const fetchedDeals = dealsRes.data.deals || [];
+      setDeals(fetchedDeals);
+      setPage(1);
+      setPagination({ page: 1, limit: fetchedDeals.length || 1, total: fetchedDeals.length, totalPages: 1 });
+
+      const currentTabDeals = targetTab === 'forwarded'
+        ? fetchedDeals.filter((d) => !isDealPendingInAccounts(d))
+        : fetchedDeals.filter(isDealPendingInAccounts);
 
       if (currentTabDeals.length > 0) {
         if (selectedDeal) {
@@ -154,17 +175,31 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
         setSelectedDeal(null);
       }
     } catch (err) {
-      console.error('Failed to load accounts queue:', err);
+      if (seq === fetchSeqRef.current) {
+        console.error('Failed to load accounts queue:', err);
+      }
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    fetchAccountsQueue(); // account begin fetched
+    if (queueTab && queueTab !== activeQueueTab) {
+      setActiveQueueTab(queueTab);
+      setDeals([]);
+      setSelectedDeal(null);
+      setPage(1);
+      fetchAccountsQueue(1, queueTab);
+    }
+  }, [queueTab]);
+
+  useEffect(() => {
+    fetchAccountsQueue(1, activeQueueTab); // account begin fetched
 
     const handleGlobalRefresh = () => {
-      fetchAccountsQueue();
+      fetchAccountsQueue(page, activeQueueTab);
     };
     window.addEventListener('app_refresh_all', handleGlobalRefresh);
     return () => {
@@ -173,9 +208,16 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
   }, []);
 
   useEffect(() => {
+    // Client-side search filters loaded deals immediately without refetching
+    isFirstSearchRef.current = false;
+  }, [queueSearch]);
+
+  useEffect(() => {
     if (selectedDeal) {
       setTransactionRemark(selectedDeal.payments?.[0]?.narration || '');
       setPanInput(selectedDeal.client?.panNumber || '');
+      setGstinInput(selectedDeal.client?.gstin || '');
+      setIsEditingGstin(false);
       setIsEditingPan(false);
     }
   }, [selectedDeal?.id]);
@@ -187,16 +229,45 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
     try {
       setActionLoading(true);
       setFeedback(null);
-      await api.post(`/deals/${selectedDeal.id}/accounts-verify`, {
-        action: 'APPROVE',
-        notes: approvalNotes,
-        transactionRemark: transactionRemark.trim() || undefined,
+      const res = await api.post(`/deals/${selectedDeal.id}/preview-invoice`, {});
+      setInvoiceConfirmModal({
+        mode: 'ACCOUNTS_VERIFY',
+        paymentId: null,
+        invoice: res.data?.invoice,
       });
-      toast.success(`Deal ${selectedDeal.dealCode} approved and forwarded to Legal!`);
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to generate invoice preview.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleConfirmInvoiceAndForward = async () => {
+    if (!selectedDeal || !invoiceConfirmModal) return;
+    try {
+      setActionLoading(true);
+      setFeedback(null);
+      if (invoiceConfirmModal.mode === 'ACCOUNTS_VERIFY') {
+        const res = await api.post(`/deals/${selectedDeal.id}/accounts-verify`, {
+          action: 'APPROVE',
+          notes: approvalNotes,
+          transactionRemark: transactionRemark.trim() || undefined,
+        });
+        toast.success(res.data?.message || `Deal ${selectedDeal.dealCode} approved and forwarded to Legal!`);
+      } else {
+        const res = await api.post(`/deals/${selectedDeal.id}/verify-balance-payment`, {
+          paymentId: invoiceConfirmModal.paymentId,
+          action: 'APPROVE',
+          notes: 'Balance payment verified in bank account.',
+          transactionRemark: transactionRemark.trim() || undefined,
+        });
+        toast.success(res.data?.message || 'Balance payment verified!');
+      }
+      setInvoiceConfirmModal(null);
       await fetchAccountsQueue();
       onRefreshParent();
     } catch (err) {
-      toast.error(err.response?.data?.error || 'Approval failed.');
+      toast.error(err.response?.data?.error || 'Verification failed.');
     } finally {
       setActionLoading(false);
     }
@@ -236,6 +307,28 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
       toast.error(err.response?.data?.error || 'Failed to update PAN number.');
     } finally {
       setSavingPan(false);
+    }
+  };
+
+  const handleSaveGstin = async () => {
+    if (!selectedDeal) return;
+    const formatted = gstinInput.trim().toUpperCase();
+    if (formatted && formatted !== 'NA' && formatted.length !== 15) {
+      toast.warning('Enter a 15-character GSTIN, "NA", or leave blank.');
+      return;
+    }
+    try {
+      setSavingGstin(true);
+      setFeedback(null);
+      await api.patch(`/deals/${selectedDeal.id}/gstin`, { gstin: formatted });
+      toast.success(`Client GSTIN updated to ${formatted || 'Blank'}`);
+      setIsEditingGstin(false);
+      await fetchAccountsQueue();
+      onRefreshParent?.();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to update GSTIN number.');
+    } finally {
+      setSavingGstin(false);
     }
   };
 
@@ -290,18 +383,22 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
     try {
       setActionLoading(true);
       setFeedback(null);
-      const res = await api.post(`/deals/${selectedDeal.id}/verify-balance-payment`, {
+      if (action === 'APPROVE') {
+        const res = await api.post(`/deals/${selectedDeal.id}/preview-invoice`, { paymentId });
+        setInvoiceConfirmModal({
+          mode: 'BALANCE_VERIFY',
+          paymentId,
+          invoice: res.data?.invoice,
+        });
+        return;
+      }
+      await api.post(`/deals/${selectedDeal.id}/verify-balance-payment`, {
         paymentId,
         action,
-        notes: action === 'APPROVE' ? 'Balance payment verified in bank account.' : discrepancyNote.trim(),
-        transactionRemark: action === 'APPROVE' ? (transactionRemark.trim() || undefined) : undefined,
+        notes: discrepancyNote.trim(),
       });
-      if (action === 'APPROVE') {
-        toast.success(res.data.message || 'Balance payment verified!');
-      } else {
-        toast.warning('Payment rejected.');
-      }
-      if (action === 'REJECT') setDiscrepancyNote('');
+      toast.warning('Payment rejected.');
+      setDiscrepancyNote('');
       await fetchAccountsQueue();
       onRefreshParent();
     } catch (err) {
@@ -321,14 +418,32 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
   };
 
   const handleExportAccountsExcel = async () => {
-    if (!deals || deals.length === 0) {
-      toast.warning('No accounts deals available to export.');
+    const baseFilteredDeals = activeDashboardMetric
+      ? dashboardMetricDeals.filter(matchesQueueSearch)
+      : visibleQueueDeals;
+
+    if (!baseFilteredDeals || baseFilteredDeals.length === 0) {
+      toast.warning('No accounts deals match the current filter to export.');
       return;
     }
+
+    const filterLabel =
+      activeDashboardMetric === 'pending'
+        ? 'Pending_Amount'
+        : activeDashboardMetric === 'received'
+          ? 'Received_Amount'
+          : activeDashboardMetric === 'total'
+            ? 'Total_Deals'
+            : activeQueueTab === 'forwarded'
+              ? 'Forwarded_Deals'
+              : 'Pending_Queue';
+    const dateSuffix = selectedDate ? `_${selectedDate}` : '';
+    const fileName = `Accounts_${filterLabel}${dateSuffix}_Report.xlsx`;
+
     try {
       setExportingExcel(true);
       const filePaths = [];
-      deals.forEach((d) => {
+      baseFilteredDeals.forEach((d) => {
         (d.payments || []).forEach((p) => {
           if (p.paymentProofUrl) filePaths.push(p.paymentProofUrl);
         });
@@ -348,8 +463,8 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
         signedUrlMap = res.data?.urls || {};
       }
 
-      exportAccountsPaymentsToCsv(deals, signedUrlMap, 'Accounts_Payments_Report.xlsx');
-      toast.success('Accounts payment report exported with screenshot links!');
+      exportAccountsPaymentsToCsv(baseFilteredDeals, signedUrlMap, fileName);
+      toast.success(`Exported ${baseFilteredDeals.length} filtered deal(s) to ${fileName}!`);
     } catch (err) {
       console.error('Export accounts Excel error:', err);
       toast.error('Failed to export Accounts Excel report.');
@@ -405,6 +520,15 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
               {deals.filter((d) => d.stage === 'STAGE_04_ACCOUNTS_REJECTED').length} Discrepancies
             </div>
           )}
+          <button
+            type="button"
+            onClick={handleExportAccountsExcel}
+            disabled={exportingExcel || deals.length === 0}
+            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow-sm cursor-pointer disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exportingExcel ? 'Exporting...' : 'Export Excel'}</span>
+          </button>
         </div>
       </div>
 
@@ -576,8 +700,14 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
                         setActiveQueueTab(isDealPendingInAccounts(d) ? 'pending' : 'forwarded');
                         setSelectedDeal(d);
                       }}
-                      className={`grid grid-cols-12 gap-2 px-4 py-2.5 items-center text-xs hover:bg-slate-50 transition cursor-pointer ${
-                        selectedDeal?.id === d.id ? 'bg-indigo-50/50' : ''
+                      className={`grid grid-cols-12 gap-2 px-4 py-2.5 items-center text-xs transition cursor-pointer ${
+                        d.payments?.some((p) => p.trancheNumber === 0)
+                          ? selectedDeal?.id === d.id
+                            ? 'bg-amber-100/80 border-l-4 border-l-amber-500'
+                            : 'bg-amber-50/70 hover:bg-amber-100/60 border-l-4 border-l-amber-500'
+                          : selectedDeal?.id === d.id
+                            ? 'bg-indigo-50/50'
+                            : 'hover:bg-slate-50'
                       }`}
                     >
                       <div className="col-span-5 min-w-0">
@@ -594,6 +724,14 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
                           <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
                             {d.dealCode}
                           </span>
+                          {d.payments?.some((p) => p.trancheNumber === 0) && (
+                            <span
+                              className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                              title={`Remaining Payment • Already Collected: ₹${Math.round(Number(d.payments.find((p) => p.trancheNumber === 0)?.amount || 0)).toLocaleString('en-IN')}`}
+                            >
+                              Remaining Payment
+                            </span>
+                          )}
                           <span className="text-[11px] text-slate-600 truncate">
                             {d.bdm?.fullName || '—'}
                           </span>
@@ -693,42 +831,6 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
                 )}
               </div>
             </div>
-
-            {/* Pending vs Forwarded Tabs */}
-            <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveQueueTab('pending');
-                  setSelectedDeal(pendingDeals[0] || null);
-                }}
-                className={`py-1.5 px-2 rounded-md font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${activeQueueTab === 'pending'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <span>Pending</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800">
-                  {pendingDeals.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveQueueTab('forwarded');
-                  setSelectedDeal(forwardedDeals[0] || null);
-                }}
-                className={`py-1.5 px-2 rounded-md font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${activeQueueTab === 'forwarded'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                  }`}
-              >
-                <span>Forwarded</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800">
-                  {forwardedDeals.length}
-                </span>
-              </button>
-            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 p-2.5 space-y-1.5">
@@ -750,20 +852,38 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
                 const hasBalancePending = d.payments?.some((p) => p.status === 'PENDING_VERIFICATION' && p.trancheNumber > 1);
                 const isForwarded = !isDealPendingInAccounts(d);
                 const firstPayment = d.payments?.[0];
+                const preCrmPayment = Array.isArray(d.payments)
+                  ? d.payments.find((p) => p.trancheNumber === 0)
+                  : null;
+                const isPreCrmDeal = Boolean(preCrmPayment);
 
                 return (
                   <div
                     key={d.id}
                     onClick={() => setSelectedDeal(d)}
-                    className={`p-3.5 rounded-xl cursor-pointer transition-all border text-left ${isSelected
-                        ? 'bg-slate-50 border-slate-900 shadow-xs ring-1 ring-slate-900'
-                        : 'bg-white border-slate-200/90 hover:bg-slate-50/80 hover:border-slate-300'
+                    className={`p-3.5 rounded-xl cursor-pointer transition-all border text-left ${isPreCrmDeal
+                        ? isSelected
+                          ? 'bg-amber-50 border-amber-500 border-l-4 shadow-xs ring-1 ring-amber-500'
+                          : 'bg-amber-50/70 border-amber-300 border-l-4 border-l-amber-500 hover:bg-amber-50'
+                        : isSelected
+                          ? 'bg-slate-50 border-slate-900 shadow-xs ring-1 ring-slate-900'
+                          : 'bg-white border-slate-200/90 hover:bg-slate-50/80 hover:border-slate-300'
                       }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                        {d.dealCode}
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <span className="font-mono text-xs font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                          {d.dealCode}
+                        </span>
+                        {isPreCrmDeal && (
+                          <span
+                            className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                            title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                          >
+                            Remaining Payment
+                          </span>
+                        )}
+                      </div>
                       <span
                         className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${isForwarded
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -808,17 +928,42 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
           {selectedDeal ? (
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
               {/* Active Deal Banner */}
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between pb-3.5 border-b border-slate-200 gap-3">
+              {(() => {
+                const selectedPreCrmPayment = Array.isArray(selectedDeal.payments)
+                  ? selectedDeal.payments.find((p) => p.trancheNumber === 0)
+                  : null;
+                const isSelectedPreCrm = Boolean(selectedPreCrmPayment);
+                return (
+              <div
+                className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
+                  isSelectedPreCrm
+                    ? 'p-3.5 rounded-xl bg-amber-50/80 border border-amber-300 border-l-4 border-l-amber-500'
+                    : 'pb-3.5 border-b border-slate-200'
+                }`}
+              >
                 <div>
-                  <div className="flex items-center space-x-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-xs font-bold text-slate-800 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200">
                       {selectedDeal.dealCode}
                     </span>
+                    {isSelectedPreCrm && (
+                      <span
+                        className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                        title={`Remaining Payment • Already Collected: ₹${Math.round(Number(selectedPreCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                      >
+                        Remaining Payment
+                      </span>
+                    )}
                     <h3 className="text-base font-bold text-slate-900">{selectedDeal.client.companyName}</h3>
                   </div>
                   <p className="text-xs text-slate-600 mt-1">
                     Client: <strong className="text-slate-800">{selectedDeal.client.clientName}</strong> ({selectedDeal.client.phone}) • BDM:{' '}
                     <strong className="text-slate-800">{selectedDeal.bdm?.fullName}</strong>
+                    {isSelectedPreCrm && (
+                      <>
+                        {' '}• <span className="font-semibold text-amber-800">Already Collected: ₹{Math.round(Number(selectedPreCrmPayment?.amount || 0)).toLocaleString('en-IN')}</span>
+                      </>
+                    )}
                   </p>
                 </div>
 
@@ -831,6 +976,8 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
                   </button>
                 </div>
               </div>
+                );
+              })()}
 
               {selectedDeal.currentDiscrepancy && (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-900 flex items-start gap-2.5">
@@ -921,15 +1068,38 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
                             )}
                           </div>
 
-                          {matchingDoc && (
-                            <button
-                              type="button"
-                              onClick={() => handlePreviewDoc(matchingDoc.id)}
-                              className="px-2.5 py-1 bg-white hover:bg-slate-50 text-slate-700 rounded-md text-xs font-semibold border border-slate-300 flex items-center gap-1.5 shadow-sm flex-shrink-0"
-                            >
-                              <Eye className="w-3.5 h-3.5" /> View Proof
-                            </button>
-                          )}
+                          <div className="flex items-center gap-2 flex-shrink-0">
+                            {matchingDoc && (
+                              <button
+                                type="button"
+                                onClick={() => handlePreviewDoc(matchingDoc.id)}
+                                className="px-2.5 py-1 bg-white hover:bg-slate-50 text-slate-700 rounded-md text-xs font-semibold border border-slate-300 flex items-center gap-1.5 shadow-sm"
+                              >
+                                <Eye className="w-3.5 h-3.5" /> View Proof
+                              </button>
+                            )}
+                            {(currentUser?.role === 'ACCOUNTS' || currentUser?.role === 'ADMIN') && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!window.confirm(`Delete Tranche #${p.trancheNumber} (₹${Number(p.amount).toLocaleString('en-IN')}) from ${selectedDeal.dealCode}? This will recalculate received & pending amounts.`)) return;
+                                  try {
+                                    const res = await api.delete(`/deals/${selectedDeal.id}/payments/${p.id}`);
+                                    toast.success(res.data?.message || `Tranche #${p.trancheNumber} deleted.`);
+                                    await fetchAccountsQueue();
+                                    onRefreshParent?.();
+                                  } catch (err) {
+                                    toast.error(err.response?.data?.error || 'Failed to delete payment tranche.');
+                                  }
+                                }}
+                                disabled={actionLoading}
+                                title={`Delete Tranche #${p.trancheNumber}`}
+                                className="px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-600 hover:text-rose-700 rounded-md text-xs font-semibold border border-rose-200 flex items-center gap-1 shadow-sm transition disabled:opacity-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" /> Delete
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -1038,6 +1208,8 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
                           type="button"
                           onClick={() => {
                             setPanInput(selectedDeal.client?.panNumber || '');
+      setGstinInput(selectedDeal.client?.gstin || '');
+      setIsEditingGstin(false);
                             setIsEditingPan(true);
                           }}
                           className="text-[11px] text-slate-600 hover:text-slate-900 font-semibold flex items-center gap-1 hover:underline"
@@ -1085,6 +1257,8 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
                             type="button"
                             onClick={() => {
                               setPanInput(selectedDeal.client?.panNumber || '');
+      setGstinInput(selectedDeal.client?.gstin || '');
+      setIsEditingGstin(false);
                               setIsEditingPan(false);
                             }}
                             className="px-2 py-1.5 text-slate-500 hover:text-slate-800 text-xs"
@@ -1171,6 +1345,8 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
                     )}
                   </div>
                 </div>
+
+                <CoiExtractedCard deal={selectedDeal} enteredPan={selectedDeal.client?.panNumber} />
               </div>
 
               {/* 3. DEDICATED BALANCE PAYMENT VERIFICATION DESK (If Tranche 2+ is Pending) */}
@@ -1306,11 +1482,56 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
                     </span>
                   </div>
 
-                  <div className="p-3 bg-white border border-slate-200 rounded-lg">
-                    <span className="text-slate-500 block text-xs font-medium">GSTIN</span>
-                    <span className="font-mono font-semibold text-sm text-slate-900 mt-0.5 block">
-                      {selectedDeal.client.gstin || 'Non-GST'}
-                    </span>
+                  <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 block text-xs font-medium">GSTIN</span>
+                      {!isEditingGstin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGstinInput(selectedDeal.client.gstin || '');
+                            setIsEditingGstin(true);
+                          }}
+                          className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="w-3 h-3" /> Edit
+                        </button>
+                      )}
+                    </div>
+                    {!isEditingGstin ? (
+                      <span className="font-mono font-semibold text-sm text-slate-900 block">
+                        {selectedDeal.client.gstin || 'Non-GST'}
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={gstinInput}
+                          onChange={(e) => setGstinInput(e.target.value.toUpperCase())}
+                          placeholder="15-digit GSTIN or NA"
+                          maxLength={15}
+                          className="flex-1 min-w-0 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs font-mono text-slate-900 focus:outline-none focus:border-slate-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSaveGstin}
+                          disabled={savingGstin}
+                          className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Save className="w-3 h-3" /> {savingGstin ? '...' : 'Save'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsEditingGstin(false);
+                            setGstinInput(selectedDeal.client.gstin || '');
+                          }}
+                          className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[11px] font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="p-3 bg-white border border-slate-200 rounded-lg">
@@ -1437,6 +1658,112 @@ export default function AccountsWorkbench({ currentUser, onRefreshParent, onOpen
           )}
         </div>
       </div>
+
+      {/* INVOICE CONFIRMATION MODAL */}
+      {invoiceConfirmModal?.invoice && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-indigo-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  {invoiceConfirmModal.invoice.isGst ? 'Tax Invoice Generated' : 'Invoice Generated'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => setInvoiceConfirmModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3.5 rounded-lg bg-indigo-50/70 border border-indigo-200 text-center space-y-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700 block">
+                  Invoice Number
+                </span>
+                <span className="text-xl font-mono font-extrabold text-slate-900 block">
+                  {invoiceConfirmModal.invoice.invoiceNo}
+                </span>
+              </div>
+
+              <div className="space-y-2 bg-slate-50 border border-slate-200 rounded-lg p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Account</span>
+                  <span className="font-semibold text-slate-900 text-right">
+                    {invoiceConfirmModal.invoice.accountName}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Type</span>
+                  <span className="font-semibold text-slate-900">
+                    {invoiceConfirmModal.invoice.isGst ? 'GST Tax Invoice' : 'Non-GST Invoice'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Amount</span>
+                  <span className="font-bold text-slate-900">
+                    ₹{Number(invoiceConfirmModal.invoice.totalAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Client Email</span>
+                  <span className="font-medium text-slate-800 text-right truncate max-w-[230px]">
+                    {invoiceConfirmModal.invoice.clientEmail || 'No email on file'}
+                  </span>
+                </div>
+              </div>
+
+              {invoiceConfirmModal.invoice.pdfBase64 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const byteChars = atob(invoiceConfirmModal.invoice.pdfBase64);
+                    const byteNumbers = new Array(byteChars.length);
+                    for (let i = 0; i < byteChars.length; i++) {
+                      byteNumbers[i] = byteChars.charCodeAt(i);
+                    }
+                    const blob = new Blob([new Uint8Array(byteNumbers)], { type: 'application/pdf' });
+                    const url = URL.createObjectURL(blob);
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                  }}
+                  className="w-full py-2 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Preview Generated Invoice PDF</span>
+                </button>
+              )}
+
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Click <strong>Yes</strong> to {invoiceConfirmModal.mode === 'ACCOUNTS_VERIFY' ? 'move this deal forward to Legal' : 'verify this balance payment'} and email the invoice to the client. Click <strong>Cancel</strong> to abort without forwarding or sending email.
+              </p>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => setInvoiceConfirmModal(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={handleConfirmInvoiceAndForward}
+                className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{actionLoading ? 'Processing...' : 'Yes'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* DOCUMENT PREVIEW MODAL */}
       {previewDoc && (

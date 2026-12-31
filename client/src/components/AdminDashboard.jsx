@@ -3,6 +3,8 @@ import LeadManagementWorkbench from './LeadManagementWorkbench';
 import DashboardStats from './DashboardStats';
 import DealsTable from './DealsTable';
 import PortalLoader from './PortalLoader';
+import AdminVisualDashboard from './AdminVisualDashboard';
+import OpsManagerVisualDashboard from './OpsManagerVisualDashboard';
 import {
   TrendingUp,
   UserPlus,
@@ -38,6 +40,10 @@ import {
   Calendar,
   KeyRound,
   EyeOff,
+  Loader2,
+  Award,
+  LifeBuoy,
+  Image as ImageIcon,
 } from 'lucide-react';
 import api from '../lib/api';
 import { toast } from '../context/ToastContext';
@@ -64,10 +70,26 @@ const STAGE_LABELS = {
   CLOSED: { label: 'Deal Closed', color: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
 };
 
+function getAccountGstDivisor(accountName) {
+  return ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(accountName || '').trim().toLowerCase()) ? 1 : 1.18;
+}
+
+function getDealBaseVerifiedCollected(d) {
+  if (d.payments && Array.isArray(d.payments) && d.payments.length > 0) {
+    return d.payments
+      .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+      .reduce((sum, p) => sum + Number(p.amount || 0) / getAccountGstDivisor(p.accountName || d.receivingAccount), 0);
+  }
+  if (d.isAccountsVerified || !['STAGE_01_PAYMENT_RECEIVED', 'STAGE_02_DOCUMENTS_COLLECTED', 'STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'].includes(d.stage)) {
+    return Number(d.amountReceived || 0) / getAccountGstDivisor(d.receivingAccount);
+  }
+  return 0;
+}
+
 function getDealVerifiedCollected(d) {
   if (d.payments && Array.isArray(d.payments) && d.payments.length > 0) {
     return d.payments
-      .filter((p) => p.status === 'VERIFIED')
+      .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
       .reduce((sum, p) => sum + Number(p.amount || 0), 0);
   }
   if (d.isAccountsVerified || !['STAGE_01_PAYMENT_RECEIVED', 'STAGE_02_DOCUMENTS_COLLECTED', 'STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'].includes(d.stage)) {
@@ -126,26 +148,24 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
     const splitCount = participantIds.length || 1;
     const splitFactor = 1 / splitCount;
 
-    const verifiedCollectedOnDeal = getDealVerifiedCollected(d);
-    // 1. Remove 18% GST for GST accounts (skip for Non-GST Tendermart private limited)
-    const gstDivisor =
-      String(d.receivingAccount || '').trim().toLowerCase() === 'tendermart private limited' ? 1 : 1.18;
+    // 1. Remove 18% GST for GST accounts (per-tranche for collected amounts, skip for Non-GST Tendermart private limited)
+    const gstDivisor = getAccountGstDivisor(d.receivingAccount);
     const baseTotalRevenue = Number(d.totalAmount || 0) / gstDivisor;
-    const baseVerifiedCollected = verifiedCollectedOnDeal / gstDivisor;
+    const baseVerifiedCollected = getDealBaseVerifiedCollected(d);
     const basePending = Math.max(0, baseTotalRevenue - baseVerifiedCollected);
 
-    // 2. Then divide equally among primary BDM and co-BDMs (half each for 1 co-BDM)
+    // 2. Then divide equally among primary BDM and co-BDMs (with per-tranche Co-BDM split support)
     const revShare = baseTotalRevenue * splitFactor;
-    const collShare = baseVerifiedCollected * splitFactor;
     const pendShare = basePending * splitFactor;
 
-    participantIds.forEach((pId) => {
+    const ensureBdmEntry = (pId) => {
       if (!bdmMap.has(pId)) {
         const foundUser = (users || []).find((u) => u.id === pId);
         bdmMap.set(pId, {
           id: pId,
           fullName: foundUser?.fullName || (pId === leadBdmId ? d.bdm?.fullName : 'BDM Member') || 'BDM Member',
           email: foundUser?.email || (pId === leadBdmId ? d.bdm?.email : '') || '',
+          workEmail: foundUser?.workEmail || (pId === leadBdmId ? d.bdm?.workEmail : '') || '',
           phone: foundUser?.phone || '',
           salesTarget: Number(foundUser?.salesTarget || 500000),
           dealsCount: 0,
@@ -159,10 +179,40 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
           isActive: true,
         });
       }
-      const b = bdmMap.get(pId);
+      return bdmMap.get(pId);
+    };
+
+    if (d.payments && Array.isArray(d.payments) && d.payments.length > 0) {
+      d.payments
+        .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+        .forEach((p) => {
+          const exGst = Number(p.amount || 0) / getAccountGstDivisor(p.accountName || d.receivingAccount);
+          let trancheParticipants;
+          if (p.splitWithCoBdm === false) {
+            trancheParticipants = leadBdmId ? [leadBdmId] : [];
+          } else if (p.coBdmId) {
+            trancheParticipants = Array.from(new Set([leadBdmId, p.coBdmId].filter(Boolean)));
+          } else {
+            trancheParticipants = participantIds;
+          }
+          const share = exGst / (trancheParticipants.length || 1);
+          trancheParticipants.forEach((pId) => {
+            const b = ensureBdmEntry(pId);
+            b.totalCollected += share;
+          });
+        });
+    } else {
+      const collShare = baseVerifiedCollected * splitFactor;
+      participantIds.forEach((pId) => {
+        const b = ensureBdmEntry(pId);
+        b.totalCollected += collShare;
+      });
+    }
+
+    participantIds.forEach((pId) => {
+      const b = ensureBdmEntry(pId);
       b.dealsCount += 1;
       b.totalRevenue += revShare;
-      b.totalCollected += collShare;
       b.totalPending += pendShare;
       if (d.stage === 'CLOSED') b.closedDealsCount += 1;
       else b.activeDealsCount += 1;
@@ -221,23 +271,14 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
       accountsMap.get(d.accountsVerifiedById).dealsVerifiedCount += 1;
     }
 
-    // Tally all verified payments
+    // Tally all verified current-period payments (exclude Pre-CRM Tranche #0)
     (d.payments || []).forEach((p) => {
-      if (p.status === 'VERIFIED') {
-        const verifierId = p.verifiedById || d.accountsVerifiedById || d.assignedAccountsUserId;
-        if (verifierId) {
-          if (!accountsMap.has(verifierId)) {
-            accountsMap.set(verifierId, {
-              id: verifierId,
-              fullName: p.verifiedBy?.fullName || d.accountsVerifiedBy?.fullName || d.assignedAccountsUser?.fullName || 'Accounts Executive',
-              email: p.verifiedBy?.email || '',
-              phone: '',
-              assignedDealsCount: 0,
-              dealsVerifiedCount: 0,
-              paymentsVerifiedCount: 0,
-              totalVerifiedAmount: 0,
-            });
-          }
+      if (p.status === 'VERIFIED' && p.trancheNumber !== 0) {
+        const verifierId =
+          (p.verifiedById && accountsMap.has(p.verifiedById) ? p.verifiedById : null) ||
+          (d.accountsVerifiedById && accountsMap.has(d.accountsVerifiedById) ? d.accountsVerifiedById : null) ||
+          d.assignedAccountsUserId;
+        if (verifierId && accountsMap.has(verifierId)) {
           const acc = accountsMap.get(verifierId);
           acc.paymentsVerifiedCount += 1;
           acc.totalVerifiedAmount += Number(p.amount || 0);
@@ -287,10 +328,16 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
       completedServices: 0,
       inProgressServices: 0,
       pendingServices: 0,
+      holdServices: 0,
       totalFee: 0,
       completionRate: 0,
     });
   });
+  const kinjalOpEntry = Array.from(opsMap.values()).find(
+    (op) =>
+      (op.email || '').toLowerCase().trim() === 'kinjal.pandya@corporatemart.com' ||
+      (op.fullName || '').toLowerCase().includes('kinjal')
+  );
   deals.forEach((d) => {
     (d.services || []).forEach((s) => {
       const opsId = s.assignedOpsUserId || d.assignedOpsUserId;
@@ -299,15 +346,29 @@ function buildOverviewFromDeals(deals = [], users = [], stats = null) {
         op.totalServices += 1;
         op.totalFee += Number(s.serviceFee || 0);
         if (s.status === 'COMPLETED') op.completedServices += 1;
-        else if (['IN_PROGRESS', 'GOVT_SUBMITTED', 'QUERY_RAISED'].includes(s.status)) op.inProgressServices += 1;
-        else op.pendingServices += 1;
+        else if (s.status === 'HOLD') op.holdServices += 1;
+        else if (['IN_PROGRESS', 'DRAFT_SHARED', 'GOVT_SUBMITTED', 'QUERY_RAISED', 'APPROVED'].includes(s.status)) {
+          op.inProgressServices += 1;
+        } else op.pendingServices += 1;
+      }
+      if (
+        kinjalOpEntry &&
+        (s.notes || '').toLowerCase().includes('pitch deck is sent to client') &&
+        opsId !== kinjalOpEntry.id
+      ) {
+        kinjalOpEntry.totalServices += 1;
+        kinjalOpEntry.completedServices += 1;
+        kinjalOpEntry.totalFee += Number(s.serviceFee || 0);
       }
     });
   });
-  const opsPerformance = Array.from(opsMap.values()).map((op) => ({
-    ...op,
-    completionRate: op.totalServices > 0 ? Math.round((op.completedServices / op.totalServices) * 100) : 0,
-  }));
+  const opsPerformance = Array.from(opsMap.values()).map((op) => {
+    const countable = Math.max(0, op.totalServices - (op.holdServices || 0));
+    return {
+      ...op,
+      completionRate: countable > 0 ? Math.round((op.completedServices / countable) * 100) : 0,
+    };
+  });
 
   // RM Performance
   const rmMap = new Map();
@@ -366,8 +427,15 @@ export default function AdminDashboard({
   onCollectBalance,
   onEditDeal,
   highlightLeadId,
+  controlledTab,
+  onTabChange,
+  hideSubTabs = false,
 }) {
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [overviewLoaded, setOverviewLoaded] = useState(false);
+  const [dashboardView, setDashboardView] = useState('sales'); // 'sales' | 'operations'
+  const [opsDashboardData, setOpsDashboardData] = useState(null);
+  const [opsDashboardLoading, setOpsDashboardLoading] = useState(false);
   const [data, setData] = useState(() => {
     if (initialDeals && initialDeals.length > 0) {
       return buildOverviewFromDeals(initialDeals, [], initialStats);
@@ -375,7 +443,12 @@ export default function AdminDashboard({
     return null;
   });
   const [clients, setClients] = useState([]);
-  const [activeSubTab, setActiveSubTab] = useState('deals');
+  const [internalSubTab, setInternalSubTab] = useState(controlledTab || 'dashboard');
+  const activeSubTab = controlledTab !== undefined ? controlledTab : internalSubTab;
+  const setActiveSubTab = (tabId) => {
+    setInternalSubTab(tabId);
+    if (onTabChange) onTabChange(tabId);
+  };
   const [lmsCount, setLmsCount] = useState(0);
   const [lmsAnalytics, setLmsAnalytics] = useState(null);
   
@@ -398,12 +471,42 @@ export default function AdminDashboard({
   const [dealFilterYear, setDealFilterYear] = useState(() => String(new Date().getFullYear()));
   const [dealFilterMonth, setDealFilterMonth] = useState(() => String(new Date().getMonth() + 1).padStart(2, '0'));
   const [dealFilterDate, setDealFilterDate] = useState(''); // 'YYYY-MM-DD' (null/empty by default)
+  const [dealMonitorPage, setDealMonitorPage] = useState(1);
   const [showMonthYearPicker, setShowMonthYearPicker] = useState(false);
   const [pickerYear, setPickerYear] = useState(() => Math.max(2026, new Date().getFullYear()));
 
   // Clients tab filter & search
   const [clientSearch, setClientSearch] = useState('');
   const [deletingClientId, setDeletingClientId] = useState(null);
+
+  // Deleted Records tab state
+  const [deletedRecords, setDeletedRecords] = useState([]);
+  const [deletedCounts, setDeletedCounts] = useState({ total: 0, deals: 0, leads: 0 });
+  const [deletedLoading, setDeletedLoading] = useState(false);
+  const [deletedFilterType, setDeletedFilterType] = useState('ALL'); // 'ALL' | 'DEAL' | 'LEAD'
+  const [deletedSearch, setDeletedSearch] = useState('');
+  const [selectedDeletedRecord, setSelectedDeletedRecord] = useState(null);
+
+  const fetchDeletedRecords = async () => {
+    try {
+      setDeletedLoading(true);
+      const res = await api.get('/dashboard/deleted-records', {
+        params: { type: deletedFilterType, search: deletedSearch.trim() },
+      });
+      setDeletedRecords(res.data?.records || []);
+      setDeletedCounts(res.data?.counts || { total: 0, deals: 0, leads: 0 });
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to load deleted records.');
+    } finally {
+      setDeletedLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSubTab === 'deleted') {
+      fetchDeletedRecords();
+    }
+  }, [activeSubTab, deletedFilterType]);
 
   // Target editing state
   const [editingTargetUserId, setEditingTargetUserId] = useState(null);
@@ -413,6 +516,108 @@ export default function AdminDashboard({
   // Export menu toggle
   const [showExportMenu, setShowExportMenu] = useState(false);
 
+  // Receiving Accounts active/inactive state
+  const [receivingAccounts, setReceivingAccounts] = useState([]);
+  const [togglingAccountName, setTogglingAccountName] = useState(null);
+
+  const fetchReceivingAccounts = async () => {
+    try {
+      const res = await api.get('/dashboard/receiving-accounts');
+      if (Array.isArray(res.data?.accounts)) {
+        setReceivingAccounts(res.data.accounts);
+      }
+    } catch {
+      // silent fallback
+    }
+  };
+
+  useEffect(() => {
+    if (activeSubTab === 'accounts') {
+      fetchReceivingAccounts();
+    }
+  }, [activeSubTab]);
+
+  const handleToggleReceivingAccount = async (acc) => {
+    try {
+      setTogglingAccountName(acc.name);
+      const res = await api.patch('/dashboard/receiving-accounts', {
+        name: acc.name,
+        isActive: !acc.isActive,
+      });
+      if (Array.isArray(res.data?.accounts)) {
+        setReceivingAccounts(res.data.accounts);
+      }
+      toast.success(res.data?.message || `${acc.name} updated.`);
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to update account status.');
+    } finally {
+      setTogglingAccountName(null);
+    }
+  };
+
+  // Support Tickets state
+  const [tickets, setTickets] = useState([]);
+  const [ticketsLoading, setTicketsLoading] = useState(false);
+  const [ticketStatusFilter, setTicketStatusFilter] = useState('ALL');
+  const [ticketEdits, setTicketEdits] = useState({}); // ticketId -> { status, adminRemark }
+  const [savingTicketId, setSavingTicketId] = useState(null);
+  const [ticketScreenshotPreview, setTicketScreenshotPreview] = useState(null);
+
+  const fetchTickets = async () => {
+    try {
+      setTicketsLoading(true);
+      const res = await api.get('/tickets');
+      const list = res.data?.tickets || [];
+      setTickets(list);
+      const initialEdits = {};
+      list.forEach((t) => {
+        initialEdits[t.id] = {
+          status: t.status || 'OPEN',
+          adminRemark: t.adminRemark || '',
+        };
+      });
+      setTicketEdits(initialEdits);
+    } catch {
+      toast.error('Failed to load support tickets.');
+    } finally {
+      setTicketsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSubTab === 'tickets') {
+      fetchTickets();
+    }
+  }, [activeSubTab]);
+
+  const handleSaveTicketUpdate = async (ticketId) => {
+    const draft = ticketEdits[ticketId];
+    if (!draft) return;
+    try {
+      setSavingTicketId(ticketId);
+      const res = await api.patch(`/tickets/${ticketId}`, {
+        status: draft.status,
+        adminRemark: draft.adminRemark,
+      });
+      toast.success(res.data?.message || 'Ticket updated.');
+      await fetchTickets();
+      window.dispatchEvent(new CustomEvent('app_refresh_all'));
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to update ticket.');
+    } finally {
+      setSavingTicketId(null);
+    }
+  };
+
+  const handleViewTicketScreenshot = async (ticketId) => {
+    try {
+      const res = await api.get(`/tickets/${ticketId}/screenshot-url`);
+      setTicketScreenshotPreview(res.data);
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to load screenshot.');
+    }
+  };
+
   // Member management modal state
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
@@ -421,6 +626,8 @@ export default function AdminDashboard({
     email: '',
     workEmail: '',
     phone: '',
+    branch: 'Ahmedabad',
+    salary: '',
     password: '',
     salesTarget: '500000',
     isLeader: false,
@@ -429,6 +636,8 @@ export default function AdminDashboard({
   });
   const [memberSaving, setMemberSaving] = useState(false);
   const [memberError, setMemberError] = useState(null);
+  const [showMemberPassword, setShowMemberPassword] = useState(false);
+  const [bdmSearch, setBdmSearch] = useState('');
 
   // Delete employee confirmation state
   const [deletingMember, setDeletingMember] = useState(null);
@@ -485,19 +694,42 @@ export default function AdminDashboard({
     }
   };
 
+  const fetchOpsDashboardData = async () => {
+    try {
+      setOpsDashboardLoading(true);
+      const res = await api.get('/dashboard/sector-metrics', { params: { view: 'ops' } });
+      setOpsDashboardData(res.data || null);
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to load Operations Dashboard.');
+    } finally {
+      setOpsDashboardLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSubTab === 'dashboard' && dashboardView === 'operations' && !opsDashboardData && !opsDashboardLoading) {
+      fetchOpsDashboardData();
+    }
+  }, [activeSubTab, dashboardView]);
+
   const fetchAdminData = async () => {
     try {
       setLoading(true);
 
-      // Parallelize admin overview, clients, and leads requests
-      const [overviewResult, clientsResult, leadsResult] = await Promise.allSettled([
+      // Parallelize admin overview, clients, leads, and deleted record counts
+      const [overviewResult, clientsResult, leadsResult, deletedResult] = await Promise.allSettled([
         api.get('/dashboard/admin-overview'),
         api.get('/dashboard/clients'),
         api.get('/leads', { params: { monthFilter: 'THIS_MONTH' } }),
+        api.get('/dashboard/deleted-records', { params: { type: 'ALL' } }),
       ]);
 
       const overviewData = overviewResult.status === 'fulfilled' ? overviewResult.value.data : null;
       const clientsData = clientsResult.status === 'fulfilled' ? clientsResult.value.data?.clients || [] : [];
+
+      if (deletedResult.status === 'fulfilled' && deletedResult.value.data?.counts) {
+        setDeletedCounts(deletedResult.value.data.counts);
+      }
       
       if (leadsResult.status === 'fulfilled' && leadsResult.value.data) {
         const totalLeads = leadsResult.value.data.analytics?.thisMonthCount ?? leadsResult.value.data.pagination?.total ?? leadsResult.value.data.analytics?.totalLeads ?? (leadsResult.value.data.leads || []).length;
@@ -516,7 +748,7 @@ export default function AdminDashboard({
       } else {
         // Fallback: Fetch directly from /deals and /users
         const [dealsRes, usersRes] = await Promise.all([
-          api.get('/deals').catch(() => ({ data: { deals: initialDeals || [] } })),
+          api.get('/deals', { params: { limit: 'all' } }).catch(() => ({ data: { deals: initialDeals || [] } })),
           api.get('/users').catch(() => ({ data: { users: [] } })),
         ]);
 
@@ -542,6 +774,7 @@ export default function AdminDashboard({
       }
     } finally {
       setLoading(false);
+      setOverviewLoaded(true);
     }
   };
 
@@ -696,6 +929,8 @@ export default function AdminDashboard({
       email: '',
       workEmail: '',
       phone: '',
+      branch: 'Ahmedabad',
+      salary: '',
       password: '',
       salesTarget: '200000',
       isLeader: false,
@@ -703,6 +938,7 @@ export default function AdminDashboard({
       memberIds: [],
     });
     setMemberError(null);
+    setShowMemberPassword(false);
     setMemberModalOpen(true);
   };
 
@@ -730,6 +966,8 @@ export default function AdminDashboard({
       email: bdm.email || '',
       workEmail: bdm.workEmail || '',
       phone: bdm.phone || '',
+      branch: bdm.branch || 'Ahmedabad',
+      salary: bdm.salary !== null && bdm.salary !== undefined ? String(bdm.salary) : '',
       password: '',
       salesTarget: String(bdm.salesTarget || 500000),
       isLeader,
@@ -737,7 +975,23 @@ export default function AdminDashboard({
       memberIds: currentTeamIds,
     });
     setMemberError(null);
+    setShowMemberPassword(false);
     setMemberModalOpen(true);
+
+    // Ensure latest workEmail is loaded even if overview data came from a cached/fallback source
+    if (!bdm.workEmail && bdm.id) {
+      api.get('/users')
+        .then((res) => {
+          const fresh = (res.data?.users || []).find((u) => u.id === bdm.id);
+          if (fresh?.workEmail) {
+            setMemberFormData((prev) => ({
+              ...prev,
+              workEmail: prev.workEmail || fresh.workEmail,
+            }));
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleToggleMemberSelection = (memberId) => {
@@ -813,6 +1067,8 @@ export default function AdminDashboard({
         email,
         workEmail: workEmail || null,
         phone,
+        branch: memberFormData.branch || 'Ahmedabad',
+        salary: memberFormData.salary !== '' && memberFormData.salary !== undefined ? Number(memberFormData.salary) : null,
         ...(isOpsEdit
           ? {}
           : {
@@ -902,17 +1158,22 @@ export default function AdminDashboard({
   const opsStageDeals = allDeals.filter((d) =>
     ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED', 'STAGE_08_FINAL_DOCS_DELIVERED'].includes(d.stage)
   );
-  const allOpsServices = opsStageDeals.flatMap((d) =>
-    (d.services || []).map((s) => ({
+  const allOpsServices = opsStageDeals.flatMap((d) => {
+    const preCrmPayment = Array.isArray(d.payments)
+      ? d.payments.find((p) => p.trancheNumber === 0)
+      : null;
+    return (d.services || []).map((s) => ({
       ...s,
       dealId: d.id,
       dealCode: d.dealCode,
       dealStage: d.stage,
+      isPreCrm: Boolean(preCrmPayment),
+      preCrmAmount: Number(preCrmPayment?.amount || 0),
       companyName: d.client?.companyName || 'N/A',
       clientName: d.client?.clientName || 'N/A',
       bdmName: d.bdm?.fullName || 'N/A',
-    }))
-  );
+    }));
+  });
   const assignedOpsServices = allOpsServices.filter((s) => Boolean(s.assignedOpsUserId));
   const unassignedOpsServices = allOpsServices.filter((s) => !s.assignedOpsUserId);
 
@@ -1451,6 +1712,27 @@ export default function AdminDashboard({
                 accent: 'text-emerald-400',
               },
             ];
+          } else if (activeSubTab === 'deleted') {
+            kpiCards = [
+              {
+                label: 'Total Deleted',
+                value: deletedCounts.total,
+                sub: 'Archived deals & leads',
+                accent: 'text-white',
+              },
+              {
+                label: 'Deleted Deals',
+                value: deletedCounts.deals,
+                sub: 'Full deal snapshots preserved',
+                accent: 'text-rose-300',
+              },
+              {
+                label: 'Deleted Leads',
+                value: deletedCounts.leads,
+                sub: 'Full lead snapshots preserved',
+                accent: 'text-amber-300',
+              },
+            ];
           }
 
           const gridColsClass =
@@ -1484,8 +1766,10 @@ export default function AdminDashboard({
       </div>
 
       {/* 3. SUB-NAVIGATION TABS */}
+      {!hideSubTabs && (
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
         {[
+          { id: 'dashboard', label: 'Dashboard', icon: Layers, count: allDeals.length },
           { id: 'deals', label: 'Deals Monitor', icon: Briefcase, count: allDeals.length },
           { id: 'lms', label: 'Lead Management (LMS)', icon: UserPlus, count: lmsCount },
           { id: 'bdm', label: 'BDM Team', icon: TrendingUp, count: bdmPerformance.length },
@@ -1495,6 +1779,7 @@ export default function AdminDashboard({
           { id: 'ops_manager', label: 'Operations Manager', icon: ClipboardList, count: unassignedOpsServices.length },
           { id: 'rm', label: 'RM & Renewals', icon: Send, count: rmPerformance.length },
           { id: 'clients', label: 'Client Directory', icon: Building2, count: clients.length },
+          { id: 'deleted', label: 'Deleted Records', icon: Trash2, count: deletedCounts.total },
         ].map((tab) => {
           const isActive = activeSubTab === tab.id;
           const Icon = tab.icon;
@@ -1521,8 +1806,354 @@ export default function AdminDashboard({
           );
         })}
       </div>
+      )}
 
       {/* 4. VIEW CONTENT */}
+
+      {/* -------------------- TAB: VISUAL DASHBOARD -------------------- */}
+      {activeSubTab === 'dashboard' && (
+        <div className="space-y-4">
+          {/* Dual Dashboard Switcher: Sales vs Operations */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl p-2 shadow-2xs">
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setDashboardView('sales')}
+                className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition cursor-pointer ${
+                  dashboardView === 'sales'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Sales Dashboard</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDashboardView('operations')}
+                className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition cursor-pointer ${
+                  dashboardView === 'operations'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Cog className="w-3.5 h-3.5 text-blue-600" />
+                <span>Operations Dashboard</span>
+              </button>
+            </div>
+            {dashboardView === 'operations' && (
+              <button
+                type="button"
+                onClick={fetchOpsDashboardData}
+                disabled={opsDashboardLoading}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${opsDashboardLoading ? 'animate-spin' : ''}`} />
+                <span>Refresh Ops</span>
+              </button>
+            )}
+          </div>
+
+          {dashboardView === 'sales' ? (
+            !overviewLoaded ? (
+              <div className="bg-white border border-slate-200 rounded-2xl p-12 shadow-2xs flex flex-col items-center justify-center text-center gap-3 min-h-[360px]">
+                <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
+                <div className="text-sm font-bold text-slate-900">Loading Sales Dashboard...</div>
+                <p className="text-xs text-slate-500">Fetching all deals, LMS analytics, clients, and team metrics</p>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                <AdminVisualDashboard
+                  summary={summary}
+                  allDeals={allDeals}
+                  bdmPerformance={bdmPerformance}
+                  accountsPerformance={accountsPerformance}
+                  legalPerformance={legalPerformance}
+                  opsPerformance={opsPerformance}
+                  unassignedOpsServices={unassignedOpsServices}
+                  rmPerformance={rmPerformance}
+                  clients={clients}
+                  lmsCount={lmsCount}
+                  lmsAnalytics={lmsAnalytics}
+                  deletedCounts={deletedCounts}
+                  onNavigateTab={(tabId) => setActiveSubTab(tabId)}
+                  onOpenDossier={onOpenDossier}
+                />
+
+                {/* BDM Weekly & Monthly Incentives Summary Table */}
+                {Array.isArray(bdmPerformance) && bdmPerformance.some((b) => b.incentives) && (
+                  <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <Award className="w-4 h-4 text-teal-600" />
+                          <h3 className="text-sm font-bold text-slate-900">
+                            BDM Weekly & Monthly Incentives (This Month)
+                          </h3>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Branch-wise slab qualification and incentive payouts across Ahmedabad & Chennai
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-1.5 text-xs">
+                        <span className="font-semibold text-emerald-800">Total BDM Incentives:</span>
+                        <span className="font-extrabold font-mono text-emerald-700">
+                          ₹{bdmPerformance.reduce((sum, b) => sum + Number(b.incentives?.totalIncentive || 0), 0).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                      <table className="w-full text-left text-xs min-w-[820px]">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            <th className="py-2.5 px-3">BDM</th>
+                            <th className="py-2.5 px-3">Branch</th>
+                            <th className="py-2.5 px-3 text-right">Salary</th>
+                            <th className="py-2.5 px-3 text-right">Monthly Achv.</th>
+                            <th className="py-2.5 px-3">Monthly Slab & Payout</th>
+                            {(bdmPerformance.find((b) => b.incentives?.weekly?.length)?.incentives?.weekly || []).map((w, idx) => (
+                              <th key={w.label || idx} className="py-2.5 px-2 text-center">
+                                W{idx + 1}
+                              </th>
+                            ))}
+                            <th className="py-2.5 px-3 text-right">Total</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {[...bdmPerformance]
+                            .filter((b) => b.incentives)
+                            .sort((a, b) => (b.incentives?.totalIncentive || 0) - (a.incentives?.totalIncentive || 0))
+                            .map((b) => {
+                              const inc = b.incentives;
+                              return (
+                                <tr key={b.id} className="hover:bg-slate-50">
+                                  <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">
+                                    {b.fullName}
+                                  </td>
+                                  <td className="py-2.5 px-3 whitespace-nowrap">
+                                    <span
+                                      className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                                        inc.branch === 'Chennai'
+                                          ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                                      }`}
+                                    >
+                                      {inc.branch}
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-mono text-slate-700 whitespace-nowrap">
+                                    ₹{Number(inc.salary || 0).toLocaleString('en-IN')}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
+                                    ₹{Number(inc.monthly?.achievement || 0).toLocaleString('en-IN')}
+                                  </td>
+                                  <td className="py-2.5 px-3 whitespace-nowrap">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span
+                                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                                          inc.monthly?.incentiveAmount > 0
+                                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                            : 'bg-slate-100 text-slate-500 border-slate-200'
+                                        }`}
+                                      >
+                                        {inc.monthly?.slabQualified}
+                                      </span>
+                                      <span className="font-mono font-bold text-emerald-700">
+                                        ₹{Number(inc.monthly?.incentiveAmount || 0).toLocaleString('en-IN')}
+                                      </span>
+                                    </div>
+                                  </td>
+                                  {(inc.weekly || []).map((w, idx) => (
+                                    <td
+                                      key={w.label || idx}
+                                      className="py-2.5 px-2 text-center whitespace-nowrap"
+                                      title={`${w.label}: Achieved ₹${Number(w.achievement || 0).toLocaleString('en-IN')} • ${w.slabQualified}`}
+                                    >
+                                      {w.incentiveAmount > 0 ? (
+                                        <div className="inline-flex flex-col items-center">
+                                          <span className="text-[9px] font-bold text-indigo-700">
+                                            {w.slabCode === 'SLAB_B' ? 'Slab B' : 'Slab A'}
+                                          </span>
+                                          <span className="font-mono font-bold text-emerald-700 text-[11px]">
+                                            ₹{w.incentiveAmount.toLocaleString('en-IN')}
+                                          </span>
+                                        </div>
+                                      ) : (
+                                        <span className="text-slate-400 font-mono">—</span>
+                                      )}
+                                    </td>
+                                  ))}
+                                  <td className="py-2.5 px-3 text-right font-mono font-extrabold text-emerald-700 whitespace-nowrap">
+                                    ₹{Number(inc.totalIncentive || 0).toLocaleString('en-IN')}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
+          ) : opsDashboardLoading && !opsDashboardData ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-12 shadow-2xs flex flex-col items-center justify-center text-center gap-3 min-h-[360px]">
+              <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+              <div className="text-sm font-bold text-slate-900">Loading Operations Dashboard...</div>
+              <p className="text-xs text-slate-500">Fetching active services, throughput, and specialist workload</p>
+            </div>
+          ) : opsDashboardData ? (
+            <div className="space-y-5">
+              {/* Admin-only Department Summary Cards (Accounts, Legal, RM/Clients) — NOT shown to Operations Manager */}
+              {(() => {
+                const opsStageCounts = {
+                  accounts: allDeals.filter((d) => ['STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'].includes(d.stage)).length,
+                  legal: allDeals.filter((d) => ['STAGE_05_LEGAL_VERIFICATION', 'STAGE_05_LEGAL_REJECTED'].includes(d.stage)).length,
+                  rm: allDeals.filter((d) => ['STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER'].includes(d.stage)).length,
+                  closed: allDeals.filter((d) => d.stage === 'CLOSED').length,
+                };
+                const totalAccountsVerified = accountsPerformance.reduce(
+                  (s, a) => s + Number(a.dealsVerifiedCount || a.verifiedDealsCount || a.verifiedCount || 0),
+                  0
+                );
+                const legalForwardedDeals = allDeals.filter((d) =>
+                  ['STAGE_06_OPERATIONS_PROCESSING', 'STAGE_07_SERVICE_COMPLETED', 'STAGE_08_FINAL_DOCS_DELIVERED', 'STAGE_09_RM_HANDOVER', 'CLOSED'].includes(d.stage)
+                );
+                const legalWithAgreement = legalForwardedDeals.filter((d) =>
+                  Boolean(d.legalAgreementUrl) ||
+                  (d.documents || []).some((doc) => {
+                    const dt = String(doc.documentType || '').toUpperCase();
+                    const titleLower = String(doc.title || '').toLowerCase();
+                    return (
+                      dt === 'LEGAL_AGREEMENT' ||
+                      dt === 'SERVICE_AGREEMENT' ||
+                      titleLower.includes('signed document') ||
+                      titleLower.includes('signed agreement') ||
+                      titleLower.includes('legal service agreement')
+                    );
+                  })
+                ).length;
+                const legalWithoutAgreement = Math.max(0, legalForwardedDeals.length - legalWithAgreement);
+                const legalAgreePct = legalForwardedDeals.length > 0 ? Math.round((legalWithAgreement / legalForwardedDeals.length) * 100) : 0;
+
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {/* Accounts Desk */}
+                    <div
+                      onClick={() => setActiveSubTab('accounts')}
+                      className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-amber-300 transition"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <CreditCard className="w-4 h-4 text-amber-600" />
+                          <h3 className="text-sm font-bold text-slate-900">Accounts Desk</h3>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-slate-400" />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/70">
+                          <div className="text-[10px] font-bold uppercase text-amber-700">Pending Queue</div>
+                          <div className="text-xl font-extrabold font-mono text-amber-900 mt-0.5">{opsStageCounts.accounts}</div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+                          <div className="text-[10px] font-bold uppercase text-emerald-700">Verified Deals</div>
+                          <div className="text-xl font-extrabold font-mono text-emerald-900 mt-0.5">{totalAccountsVerified}</div>
+                        </div>
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        Accounts Staff: <strong className="text-slate-800">{accountsPerformance.length}</strong>
+                      </div>
+                    </div>
+
+                    {/* Legal Scrutiny */}
+                    <div
+                      onClick={() => setActiveSubTab('legal')}
+                      className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-indigo-300 transition"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Scale className="w-4 h-4 text-indigo-600" />
+                          <h3 className="text-sm font-bold text-slate-900">Legal Scrutiny</h3>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-slate-400" />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/70">
+                          <div className="text-[10px] font-bold uppercase text-indigo-700">Pending</div>
+                          <div className="text-xl font-extrabold font-mono text-indigo-900 mt-0.5">{opsStageCounts.legal}</div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                          <div className="text-[10px] font-bold uppercase text-slate-600">Forwarded</div>
+                          <div className="text-xl font-extrabold font-mono text-slate-900 mt-0.5">{legalForwardedDeals.length}</div>
+                        </div>
+                      </div>
+                      <div className="space-y-1 text-[11px]">
+                        <div className="flex justify-between text-slate-600">
+                          <span>With Agreement: <strong className="text-emerald-700">{legalWithAgreement}</strong></span>
+                          <span>Without: <strong className="text-amber-700">{legalWithoutAgreement}</strong></span>
+                        </div>
+                        <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div className="h-full rounded-full" style={{ width: `${legalAgreePct}%`, backgroundColor: '#10b981' }} />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* RM, Renewals & Clients */}
+                    <div
+                      onClick={() => setActiveSubTab('rm')}
+                      className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 cursor-pointer hover:border-sky-300 transition"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Send className="w-4 h-4 text-sky-600" />
+                          <h3 className="text-sm font-bold text-slate-900">RM, Renewals & Clients</h3>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-slate-400" />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200/70">
+                          <div className="text-[10px] font-bold uppercase text-sky-700">RM Handover</div>
+                          <div className="text-xl font-extrabold font-mono text-sky-900 mt-0.5">{opsStageCounts.rm}</div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+                          <div className="text-[10px] font-bold uppercase text-emerald-700">Closed Deals</div>
+                          <div className="text-xl font-extrabold font-mono text-emerald-900 mt-0.5">{opsStageCounts.closed}</div>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-xs text-slate-500">
+                        <span className="inline-flex items-center gap-1">
+                          <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                          Total Clients: <strong className="text-slate-800">{clients.length}</strong>
+                        </span>
+                        <span>RM Staff: <strong className="text-slate-800">{rmPerformance.length}</strong></span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <OpsManagerVisualDashboard
+                data={opsDashboardData}
+                onNavigateTab={(tabId) => {
+                  if (tabId === 'operations-allocation' || tabId === 'operations-team' || tabId === 'operations-dossier') {
+                    setActiveSubTab('ops_manager');
+                  } else {
+                    setActiveSubTab(tabId);
+                  }
+                }}
+                onOpenDossier={onOpenDossier}
+              />
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-xs text-slate-500">
+              No Operations Dashboard data available yet.{' '}
+              <button type="button" onClick={fetchOpsDashboardData} className="text-blue-600 font-semibold hover:underline cursor-pointer">
+                Retry
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* -------------------- TAB: LEAD MANAGEMENT SYSTEM (LMS) -------------------- */}
       {activeSubTab === 'lms' && (
@@ -1793,15 +2424,46 @@ export default function AdminDashboard({
                       </td>
                     </tr>
                   ) : (
-                    filteredDeals.map((deal) => {
-                      const stageMeta = STAGE_LABELS[deal.stage] || {
+                    (() => {
+                      const totalPages = Math.max(1, Math.ceil(filteredDeals.length / 10));
+                      const safePage = Math.min(dealMonitorPage, totalPages);
+                      return filteredDeals.slice((safePage - 1) * 10, safePage * 10);
+                    })().map((deal) => {
+                      const isAdminRejected =
+                        deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
+                        deal.isAccountsVerified &&
+                        deal.isLegalVerified;
+                      const stageMeta = isAdminRejected
+                        ? { label: 'Admin Rejected', color: 'bg-amber-50 text-amber-800 border-amber-300' }
+                        : STAGE_LABELS[deal.stage] || {
                         label: deal.stage,
                         color: 'bg-slate-100 text-slate-700 border-slate-200',
                       };
+                      const preCrmPayment = Array.isArray(deal.payments)
+                        ? deal.payments.find((p) => p.trancheNumber === 0)
+                        : null;
+                      const isPreCrmDeal = Boolean(preCrmPayment);
                       return (
-                        <tr key={deal.id} className="hover:bg-slate-50/70 transition">
+                        <tr
+                          key={deal.id}
+                          className={`transition ${
+                            isPreCrmDeal
+                              ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                              : 'hover:bg-slate-50/70'
+                          }`}
+                        >
                           <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                            {deal.dealCode}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{deal.dealCode}</span>
+                              {isPreCrmDeal && (
+                                <span
+                                  className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                  title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                                >
+                                  Remaining Payment
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-4">
                             <div className="font-bold text-slate-900">{deal.client?.companyName}</div>
@@ -1870,19 +2532,102 @@ export default function AdminDashboard({
                 </tbody>
               </table>
             </div>
+
+            {filteredDeals.length > 0 && (() => {
+              const totalPages = Math.max(1, Math.ceil(filteredDeals.length / 10));
+              const safePage = Math.min(dealMonitorPage, totalPages);
+              const startIdx = (safePage - 1) * 10 + 1;
+              const endIdx = Math.min(safePage * 10, filteredDeals.length);
+              return (
+                <div className="bg-white border-t border-slate-200 px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
+                  <span>
+                    Showing <strong className="text-slate-900">{startIdx}</strong> to{' '}
+                    <strong className="text-slate-900">{endIdx}</strong> of{' '}
+                    <strong className="text-slate-900">{filteredDeals.length}</strong> deals
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setDealMonitorPage(Math.max(1, safePage - 1))}
+                      disabled={safePage <= 1}
+                      className="px-2.5 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium transition cursor-pointer"
+                    >
+                      Previous
+                    </button>
+                    {Array.from({ length: totalPages }, (_, i) => i + 1)
+                      .filter((p) => p === 1 || p === totalPages || Math.abs(p - safePage) <= 1)
+                      .map((p, idx, arr) => {
+                        const prev = arr[idx - 1];
+                        return (
+                          <React.Fragment key={p}>
+                            {prev && p - prev > 1 && <span className="px-1.5 text-slate-400">...</span>}
+                            <button
+                              type="button"
+                              onClick={() => setDealMonitorPage(p)}
+                              className={`w-7 h-7 rounded-lg font-semibold transition cursor-pointer ${
+                                p === safePage
+                                  ? 'bg-slate-900 text-white'
+                                  : 'border border-slate-200 hover:bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              {p}
+                            </button>
+                          </React.Fragment>
+                        );
+                      })}
+                    <button
+                      type="button"
+                      onClick={() => setDealMonitorPage(Math.min(totalPages, safePage + 1))}
+                      disabled={safePage >= totalPages}
+                      className="px-2.5 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium transition cursor-pointer"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
 
       {/* -------------------- TAB 2: BDM TEAM PERFORMANCE -------------------- */}
-      {activeSubTab === 'bdm' && (
+      {activeSubTab === 'bdm' && (() => {
+        const bdmQ = bdmSearch.trim().toLowerCase();
+        const filteredBdmPerformance = bdmQ
+          ? bdmPerformance.filter((b) =>
+              [b.fullName, b.email, b.workEmail, b.phone, b.leaderName]
+                .some((f) => String(f || '').toLowerCase().includes(bdmQ))
+            )
+          : bdmPerformance;
+        return (
         <div className="space-y-4">
-          <div className="flex items-center justify-between bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
             <div>
               <h2 className="text-sm font-bold text-slate-900">BDM Sales Team Scorecard</h2>
               <p className="text-xs text-slate-500">Track target achievements, revenue generated, collection rates and edit sales targets</p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[210px] flex-1 sm:flex-none">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={bdmSearch}
+                  onChange={(e) => setBdmSearch(e.target.value)}
+                  placeholder="Search BDM name, email, phone..."
+                  className="w-full pl-8 pr-7 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-indigo-500 transition"
+                />
+                {bdmSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setBdmSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
               <button
                 onClick={handleOpenAddMember}
                 className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow-sm"
@@ -1900,8 +2645,13 @@ export default function AdminDashboard({
             </div>
           </div>
 
+          {filteredBdmPerformance.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
+              No BDM members match <strong>"{bdmSearch}"</strong>.
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {bdmPerformance.map((bdm) => {
+            {filteredBdmPerformance.map((bdm) => {
               const isEditing = editingTargetUserId === bdm.id;
               const isGoalMet = bdm.achievementPercent >= 100;
               const isLeader = isBdmLeader(bdm, bdmPerformance);
@@ -1938,7 +2688,23 @@ export default function AdminDashboard({
                         )}
                       </div>
                       <p className="text-xs text-slate-500 truncate">{bdm.email}</p>
+                      {bdm.workEmail && (
+                        <p className="text-xs text-indigo-600 font-medium truncate" title={`Work Email: ${bdm.workEmail}`}>
+                          Work: {bdm.workEmail}
+                        </p>
+                      )}
                       {bdm.phone && <p className="text-xs text-slate-400">{bdm.phone}</p>}
+                      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                        <span
+                          className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                            (bdm.branch || 'Ahmedabad').toLowerCase() === 'chennai'
+                              ? 'bg-teal-50 text-teal-800 border-teal-200'
+                              : 'bg-slate-100 text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {bdm.branch || 'Ahmedabad'} Branch
+                        </span>
+                      </div>
                       <div className="text-[11px] text-slate-500 pt-0.5 font-medium">
                         {isLeader ? (
                           <span className="text-indigo-700 font-semibold flex items-center gap-1">
@@ -2104,6 +2870,47 @@ export default function AdminDashboard({
                     </div>
                   </div>
 
+                  {/* Weekly & Monthly Incentive Slab Qualification */}
+                  {bdm.incentives && (
+                    <div className="p-3 rounded-xl bg-teal-50/50 border border-teal-200/80 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-teal-800">
+                          Incentives ({bdm.incentives.branch})
+                        </span>
+                        <span className="font-extrabold text-teal-900 text-xs">
+                          Total: ₹{Number(bdm.incentives.totalIncentive || 0).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between bg-white rounded-lg px-2.5 py-1.5 border border-teal-100">
+                        <div className="text-[11px] text-slate-600">
+                          Monthly:{' '}
+                          <strong className="text-slate-900">{bdm.incentives.monthly?.slabQualified}</strong>
+                        </div>
+                        <span className="font-mono font-bold text-emerald-700">
+                          ₹{Number(bdm.incentives.monthly?.incentiveAmount || 0).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-5 gap-1">
+                        {(bdm.incentives.weekly || []).map((w, idx) => (
+                          <div
+                            key={w.label || idx}
+                            title={`${w.label}: Achieved ₹${Number(w.achievement || 0).toLocaleString('en-IN')} • ${w.slabQualified}`}
+                            className={`rounded px-1 py-1 text-center border text-[10px] ${
+                              w.incentiveAmount > 0
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                : 'bg-white border-slate-200 text-slate-500'
+                            }`}
+                          >
+                            <div className="font-bold">W{idx + 1}</div>
+                            <div className="font-mono font-semibold truncate">
+                              {w.incentiveAmount > 0 ? `₹${w.incentiveAmount.toLocaleString('en-IN')}` : '—'}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Filter deals by this BDM trigger */}
                   <button
                     onClick={() => {
@@ -2119,8 +2926,10 @@ export default function AdminDashboard({
               );
             })}
           </div>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       {/* -------------------- TAB 3: ACCOUNTS DESK MONITOR -------------------- */}
       {activeSubTab === 'accounts' && (
@@ -2139,6 +2948,72 @@ export default function AdminDashboard({
               <Download className="w-3.5 h-3.5" />
               <span>Export Accounts Report</span>
             </button>
+          </div>
+
+          {/* Receiving Accounts Active / Inactive Control */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Receiving Accounts Control</h3>
+                <p className="text-xs text-slate-500">
+                  Toggle accounts Active / Inactive — inactive accounts are hidden from the New Deal modal
+                </p>
+              </div>
+              <span className="text-[11px] font-semibold text-slate-500">
+                Active: <strong className="text-emerald-700">{receivingAccounts.filter((a) => a.isActive).length}</strong> / {receivingAccounts.length || 4}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+              {receivingAccounts.map((acc) => {
+                const isBusy = togglingAccountName === acc.name;
+                return (
+                  <div
+                    key={acc.name}
+                    className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 transition ${
+                      acc.isActive
+                        ? 'bg-emerald-50/40 border-emerald-200'
+                        : 'bg-slate-50 border-slate-200 opacity-75'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-xs font-bold text-slate-900 truncate">{acc.name}</div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                            acc.isGst
+                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {acc.isGst ? 'GST' : 'Non-GST'}
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                            acc.isActive
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}
+                        >
+                          {acc.isActive ? 'Active' : 'Inactive'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleToggleReceivingAccount(acc)}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 disabled:opacity-50 ${
+                        acc.isActive
+                          ? 'bg-white hover:bg-rose-50 text-rose-700 border-rose-200'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                      }`}
+                    >
+                      {isBusy ? '...' : acc.isActive ? 'Deactivate' : 'Activate'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -2196,9 +3071,33 @@ export default function AdminDashboard({
                 <tbody className="divide-y divide-slate-100">
                   {allDeals
                     .filter((d) => d.stage === 'STAGE_04_ACCOUNTS_VERIFICATION')
-                    .map((deal) => (
-                      <tr key={deal.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{deal.dealCode}</td>
+                    .map((deal) => {
+                      const preCrmPayment = Array.isArray(deal.payments)
+                        ? deal.payments.find((p) => p.trancheNumber === 0)
+                        : null;
+                      const isPreCrmDeal = Boolean(preCrmPayment);
+                      return (
+                      <tr
+                        key={deal.id}
+                        className={
+                          isPreCrmDeal
+                            ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                            : 'hover:bg-slate-50'
+                        }
+                      >
+                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{deal.dealCode}</span>
+                            {isPreCrmDeal && (
+                              <span
+                                className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                              >
+                                Remaining Payment
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2.5 px-3 font-semibold text-slate-800">{deal.client?.companyName}</td>
                         <td className="py-2.5 px-3 text-slate-600">{deal.bdm?.fullName}</td>
                         <td className="py-2.5 px-3 text-slate-600">{deal.receivingAccount || 'N/A'}</td>
@@ -2214,7 +3113,8 @@ export default function AdminDashboard({
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                 </tbody>
               </table>
             </div>
@@ -2290,9 +3190,33 @@ export default function AdminDashboard({
                 <tbody className="divide-y divide-slate-100">
                   {allDeals
                     .filter((d) => d.stage === 'STAGE_05_LEGAL_VERIFICATION')
-                    .map((deal) => (
-                      <tr key={deal.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{deal.dealCode}</td>
+                    .map((deal) => {
+                      const preCrmPayment = Array.isArray(deal.payments)
+                        ? deal.payments.find((p) => p.trancheNumber === 0)
+                        : null;
+                      const isPreCrmDeal = Boolean(preCrmPayment);
+                      return (
+                      <tr
+                        key={deal.id}
+                        className={
+                          isPreCrmDeal
+                            ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                            : 'hover:bg-slate-50'
+                        }
+                      >
+                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{deal.dealCode}</span>
+                            {isPreCrmDeal && (
+                              <span
+                                className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                              >
+                                Remaining Payment
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2.5 px-3 font-semibold text-slate-800">{deal.client?.companyName}</td>
                         <td className="py-2.5 px-3 text-slate-600">{deal.bdm?.fullName}</td>
                         <td className="py-2.5 px-3 text-slate-600">{deal.assignedLegalUser?.fullName || 'Adv. Ananya Roy (Legal)'}</td>
@@ -2308,7 +3232,8 @@ export default function AdminDashboard({
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                 </tbody>
               </table>
             </div>
@@ -2496,8 +3421,27 @@ export default function AdminDashboard({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {unassignedOpsServices.map((svc) => (
-                      <tr key={svc.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{svc.dealCode}</td>
+                      <tr
+                        key={svc.id}
+                        className={
+                          svc.isPreCrm
+                            ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                            : 'hover:bg-slate-50'
+                        }
+                      >
+                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{svc.dealCode}</span>
+                            {svc.isPreCrm && (
+                              <span
+                                className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                                title={`Remaining Payment • Already Collected: ₹${Math.round(Number(svc.preCrmAmount || 0)).toLocaleString('en-IN')}`}
+                              >
+                                Remaining Payment
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2.5 px-3">
                           <div className="font-semibold text-slate-800">{svc.companyName}</div>
                           <div className="text-[11px] text-slate-500">{svc.clientName}</div>
@@ -2692,6 +3636,582 @@ export default function AdminDashboard({
         </div>
       )}
 
+      {/* -------------------- TAB: SUPPORT TICKETS -------------------- */}
+      {activeSubTab === 'tickets' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="text-[11px] font-bold uppercase text-slate-500">Total Tickets</div>
+              <div className="text-2xl font-extrabold text-slate-900 mt-1">{tickets.length}</div>
+            </div>
+            <div className="bg-white border border-rose-200 rounded-xl p-4">
+              <div className="text-[11px] font-bold uppercase text-rose-600">Open</div>
+              <div className="text-2xl font-extrabold text-rose-700 mt-1">
+                {tickets.filter((t) => t.status === 'OPEN').length}
+              </div>
+            </div>
+            <div className="bg-white border border-amber-200 rounded-xl p-4">
+              <div className="text-[11px] font-bold uppercase text-amber-600">In Progress</div>
+              <div className="text-2xl font-extrabold text-amber-700 mt-1">
+                {tickets.filter((t) => t.status === 'IN_PROGRESS').length}
+              </div>
+            </div>
+            <div className="bg-white border border-emerald-200 rounded-xl p-4">
+              <div className="text-[11px] font-bold uppercase text-emerald-600">Resolved / Closed</div>
+              <div className="text-2xl font-extrabold text-emerald-700 mt-1">
+                {tickets.filter((t) => t.status === 'RESOLVED' || t.status === 'CLOSED').length}
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="p-4 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {['ALL', 'OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'].map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setTicketStatusFilter(st)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                      ticketStatusFilter === st
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {st.replace(/_/g, ' ')}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={fetchTickets}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${ticketsLoading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {ticketsLoading && tickets.length === 0 ? (
+              <div className="p-10 text-center text-xs text-slate-400">Loading support tickets...</div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {tickets
+                  .filter((t) => ticketStatusFilter === 'ALL' || t.status === ticketStatusFilter)
+                  .map((t) => {
+                    const draft = ticketEdits[t.id] || { status: t.status, adminRemark: t.adminRemark || '' };
+                    return (
+                      <div key={t.id} className="p-4 sm:p-5 space-y-3 hover:bg-slate-50/60 transition">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono font-bold text-xs text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                              {t.ticketCode}
+                            </span>
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              {t.module}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-800">
+                              {t.userName} <span className="text-slate-400 font-normal">({t.userRole} • {t.branch || 'Ahmedabad'})</span>
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                            <span>{new Date(t.createdAt).toLocaleString('en-IN')}</span>
+                            {t.screenshotPath && (
+                              <button
+                                type="button"
+                                onClick={() => handleViewTicketScreenshot(t.id)}
+                                className="px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold flex items-center gap-1 cursor-pointer"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5" />
+                                <span>View Screenshot</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="text-sm font-bold text-slate-900">{t.subject}</div>
+                          <p className="text-xs text-slate-600 mt-1 whitespace-pre-line">{t.description}</p>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-2 border-t border-slate-100 items-center text-xs">
+                          <div className="sm:col-span-3">
+                            <select
+                              value={draft.status}
+                              onChange={(e) =>
+                                setTicketEdits((prev) => ({
+                                  ...prev,
+                                  [t.id]: { ...draft, status: e.target.value },
+                                }))
+                              }
+                              className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-800"
+                            >
+                              <option value="OPEN">OPEN</option>
+                              <option value="IN_PROGRESS">IN PROGRESS</option>
+                              <option value="RESOLVED">RESOLVED</option>
+                              <option value="CLOSED">CLOSED</option>
+                            </select>
+                          </div>
+                          <div className="sm:col-span-7">
+                            <input
+                              type="text"
+                              value={draft.adminRemark}
+                              onChange={(e) =>
+                                setTicketEdits((prev) => ({
+                                  ...prev,
+                                  [t.id]: { ...draft, adminRemark: e.target.value },
+                                }))
+                              }
+                              placeholder="Enter Admin remark / resolution note..."
+                              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-slate-800"
+                            />
+                          </div>
+                          <div className="sm:col-span-2 flex justify-end">
+                            <button
+                              type="button"
+                              disabled={savingTicketId === t.id}
+                              onClick={() => handleSaveTicketUpdate(t.id)}
+                              className="w-full sm:w-auto px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              {savingTicketId === t.id ? 'Saving...' : 'Save'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                {tickets.filter((t) => ticketStatusFilter === 'ALL' || t.status === ticketStatusFilter).length === 0 && (
+                  <div className="p-10 text-center text-xs text-slate-400">
+                    No tickets match the selected status filter.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {ticketScreenshotPreview && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+              <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+                  <span className="text-xs font-bold text-slate-800">{ticketScreenshotPreview.fileName}</span>
+                  <button
+                    type="button"
+                    onClick={() => setTicketScreenshotPreview(null)}
+                    className="p-1 text-slate-400 hover:text-slate-700 font-bold cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="flex-1 bg-slate-100 p-3 overflow-auto flex items-center justify-center">
+                  <img
+                    src={ticketScreenshotPreview.signedUrl}
+                    alt={ticketScreenshotPreview.fileName}
+                    className="max-w-full max-h-[75vh] object-contain rounded"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* -------------------- TAB: DELETED RECORDS (DEALS & LEADS) -------------------- */}
+      {activeSubTab === 'deleted' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="p-4 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {[
+                  { id: 'ALL', label: `All (${deletedCounts.total})` },
+                  { id: 'DEAL', label: `Deleted Deals (${deletedCounts.deals})` },
+                  { id: 'LEAD', label: `Deleted Leads (${deletedCounts.leads})` },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setDeletedFilterType(opt.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      deletedFilterType === opt.id
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={deletedSearch}
+                    onChange={(e) => setDeletedSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') fetchDeletedRecords();
+                    }}
+                    placeholder="Search code, company, user..."
+                    className="pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-slate-400 w-56"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={fetchDeletedRecords}
+                  disabled={deletedLoading}
+                  className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${deletedLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/50 text-slate-500 uppercase tracking-wider text-[11px] font-bold">
+                    <th className="py-3 px-4">Type</th>
+                    <th className="py-3 px-4">Code / ID</th>
+                    <th className="py-3 px-4">Company / Contact</th>
+                    <th className="py-3 px-4">Details</th>
+                    <th className="py-3 px-4">Deleted By</th>
+                    <th className="py-3 px-4">Deleted At</th>
+                    <th className="py-3 px-4 text-center">Info</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {deletedLoading ? (
+                    <tr>
+                      <td colSpan={7} className="py-12 text-center text-slate-400">
+                        Loading deleted records...
+                      </td>
+                    </tr>
+                  ) : deletedRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-12 text-center text-slate-400">
+                        No deleted deals or leads archived yet. Any deals or leads deleted from now on will appear here with full details.
+                      </td>
+                    </tr>
+                  ) : (
+                    deletedRecords.map((rec) => {
+                      const snap = rec.snapshot || {};
+                      const isDeal = rec.recordType === 'DEAL';
+                      return (
+                        <tr key={rec.id} className="hover:bg-slate-50/80 transition">
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                isDeal
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              {isDeal ? 'DEAL' : 'LEAD'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 font-mono font-bold text-slate-900">
+                            {rec.recordCode || rec.originalId?.slice(0, 8)}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-900">
+                              {rec.title || (isDeal ? snap.client?.companyName : snap.companyName) || 'N/A'}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {isDeal
+                                ? `${snap.client?.clientName || '—'}${snap.client?.phone ? ` • ${snap.client.phone}` : ''}`
+                                : `${snap.clientName || snap.contactName || '—'}${snap.phone ? ` • ${snap.phone}` : ''}`}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-slate-600">
+                            {isDeal ? (
+                              <div className="space-y-0.5">
+                                <div>
+                                  Stage: <strong className="text-slate-800">{STAGE_LABELS[snap.stage]?.label || snap.stage || '—'}</strong>
+                                </div>
+                                <div className="font-mono text-[11px]">
+                                  Total: <strong>₹{Number(snap.totalAmount || 0).toLocaleString('en-IN')}</strong> • Recv: <strong className="text-emerald-700">₹{Number(snap.amountReceived || 0).toLocaleString('en-IN')}</strong>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="space-y-0.5">
+                                <div>
+                                  Status: <strong className="text-slate-800">{snap.status || snap.leadStatus || '—'}</strong>
+                                </div>
+                                <div className="text-[11px]">
+                                  {snap.serviceInterest || snap.service || snap.category || '—'}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-800">{rec.deletedByName || 'Unknown'}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {rec.deletedByRole || '—'}{rec.deletedByEmail ? ` • ${rec.deletedByEmail}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                            {rec.deletedAt
+                              ? new Date(rec.deletedAt).toLocaleString('en-IN', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : '—'}
+                          </td>
+                          <td className="py-3 px-4 text-center">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedDeletedRecord(rec)}
+                              className="px-2.5 py-1 bg-slate-100 hover:bg-slate-900 hover:text-white text-slate-700 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> View Info
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* -------------------- DELETED RECORD FULL INFO MODAL -------------------- */}
+      {selectedDeletedRecord && (() => {
+        const rec = selectedDeletedRecord;
+        const snap = rec.snapshot || {};
+        const isDeal = rec.recordType === 'DEAL';
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200 bg-rose-50/70 flex items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
+                      isDeal ? 'bg-rose-100 text-rose-800 border-rose-300' : 'bg-amber-100 text-amber-800 border-amber-300'
+                    }`}>
+                      Deleted {isDeal ? 'Deal' : 'Lead'}
+                    </span>
+                    <span className="font-mono text-xs font-bold text-slate-800 bg-white px-2 py-0.5 rounded border border-slate-300">
+                      {rec.recordCode || rec.originalId}
+                    </span>
+                    <h3 className="text-base font-bold text-slate-900">{rec.title || 'N/A'}</h3>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Deleted by <strong>{rec.deletedByName || 'Unknown'}</strong> ({rec.deletedByRole || '—'}) on{' '}
+                    <span className="font-mono">
+                      {rec.deletedAt ? new Date(rec.deletedAt).toLocaleString('en-IN') : '—'}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDeletedRecord(null)}
+                  className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs">
+                {isDeal ? (
+                  <>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] font-bold uppercase text-slate-500">Client</div>
+                        <div className="font-bold text-slate-900 mt-1">{snap.client?.companyName || '—'}</div>
+                        <div className="text-slate-600">{snap.client?.clientName || '—'}</div>
+                        <div className="text-slate-500 font-mono">{snap.client?.phone || '—'}</div>
+                        <div className="text-slate-500">{snap.client?.email || '—'}</div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] font-bold uppercase text-slate-500">Team & Stage</div>
+                        <div className="mt-1">Stage: <strong>{STAGE_LABELS[snap.stage]?.label || snap.stage || '—'}</strong></div>
+                        <div>BDM: <strong>{snap.bdm?.fullName || '—'}</strong></div>
+                        {snap.coBdms?.length > 0 && (
+                          <div>Co-BDMs: <strong>{snap.coBdms.map((b) => b.fullName).join(', ')}</strong></div>
+                        )}
+                        <div>Account: <strong>{snap.receivingAccount || '—'}</strong></div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] font-bold uppercase text-slate-500">Financials</div>
+                        <div className="mt-1 font-mono">Total: <strong>₹{Number(snap.totalAmount || 0).toLocaleString('en-IN')}</strong></div>
+                        <div className="font-mono text-emerald-700">Received: <strong>₹{Number(snap.amountReceived || 0).toLocaleString('en-IN')}</strong></div>
+                        <div className="font-mono text-amber-700">Pending: <strong>₹{Number(snap.pendingAmount || 0).toLocaleString('en-IN')}</strong></div>
+                      </div>
+                    </div>
+
+                    {Array.isArray(snap.services) && snap.services.length > 0 && (
+                      <div>
+                        <h4 className="font-bold text-slate-800 uppercase text-[11px] mb-2">Services ({snap.services.length})</h4>
+                        <div className="border border-slate-200 rounded-xl divide-y divide-slate-100">
+                          {snap.services.map((s) => (
+                            <div key={s.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-semibold text-slate-900">{s.serviceName}</div>
+                                <div className="text-[11px] text-slate-500">
+                                  Status: {s.status} • Assigned: {s.assignedOpsUser?.fullName || 'Unassigned'}
+                                </div>
+                              </div>
+                              <div className="font-mono font-bold text-slate-800">₹{Number(s.serviceFee || 0).toLocaleString('en-IN')}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {Array.isArray(snap.payments) && snap.payments.length > 0 && (
+                      <div>
+                        <h4 className="font-bold text-slate-800 uppercase text-[11px] mb-2">Payments ({snap.payments.length})</h4>
+                        <div className="border border-slate-200 rounded-xl divide-y divide-slate-100">
+                          {snap.payments.map((p) => (
+                            <div key={p.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-semibold text-slate-900">
+                                  Tranche #{p.trancheNumber} • {p.paymentMode} ({p.status})
+                                </div>
+                                <div className="text-[11px] text-slate-500">
+                                  {p.accountName || '—'}{p.transactionReference ? ` • Ref: ${p.transactionReference}` : ''}
+                                </div>
+                              </div>
+                              <div className="font-mono font-bold text-emerald-700">₹{Number(p.amount || 0).toLocaleString('en-IN')}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {Array.isArray(snap.documents) && snap.documents.length > 0 && (
+                      <div>
+                        <h4 className="font-bold text-slate-800 uppercase text-[11px] mb-2">Documents ({snap.documents.length})</h4>
+                        <div className="border border-slate-200 rounded-xl divide-y divide-slate-100">
+                          {snap.documents.map((doc) => (
+                            <div key={doc.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-semibold text-slate-900">{doc.title}</div>
+                                <div className="text-[11px] text-slate-500">{doc.documentType} • {doc.fileName}</div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (() => {
+                  const isIsoDateStr = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?Z)?$/.test(v.trim());
+                  const fmtDateOrDateTime = (v) => {
+                    if (!v) return '—';
+                    const s = String(v).trim();
+                    const d = new Date(s);
+                    if (Number.isNaN(d.getTime())) return s;
+                    if (/^\d{4}-\d{2}-\d{2}$/.test(s) || s.endsWith('T00:00:00.000Z') || s.endsWith('T00:00:00Z')) {
+                      return d.toLocaleDateString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                        timeZone: 'Asia/Kolkata',
+                      });
+                    }
+                    return d.toLocaleString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: true,
+                      timeZone: 'Asia/Kolkata',
+                    });
+                  };
+                  const formatFieldLabel = (k) =>
+                    k
+                      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+                      .replace(/_/g, ' ')
+                      .replace(/\bId\b/g, 'ID')
+                      .trim();
+
+                  const entries = Object.entries(snap).filter(([, val]) => val !== null && val !== undefined && val !== '');
+                  const followUpsEntry = entries.find(([key]) => key.toLowerCase() === 'followups');
+                  const otherEntries = entries.filter(([key]) => key.toLowerCase() !== 'followups');
+                  const followUpsList = Array.isArray(followUpsEntry?.[1]) ? followUpsEntry[1] : [];
+
+                  return (
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {otherEntries.map(([key, val]) => (
+                          <div key={key} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                            <div className="text-[10px] font-bold uppercase text-slate-500">{formatFieldLabel(key)}</div>
+                            <div className="text-slate-900 mt-0.5 break-words font-medium">
+                              {isIsoDateStr(val)
+                                ? fmtDateOrDateTime(val)
+                                : typeof val === 'object'
+                                ? JSON.stringify(val, null, 2)
+                                : String(val)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {followUpsList.length > 0 && (
+                        <div>
+                          <h4 className="font-bold text-slate-800 uppercase text-[11px] mb-2">
+                            Follow-Ups ({followUpsList.length})
+                          </h4>
+                          <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
+                            {followUpsList.map((fu, idx) => (
+                              <div key={fu.id || idx} className="p-3 space-y-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="font-bold text-slate-900">
+                                      {fu.date ? fmtDateOrDateTime(fu.date) : '—'}
+                                    </span>
+                                    {fu.status && (
+                                      <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${
+                                        String(fu.status).toUpperCase() === 'HOT'
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : String(fu.status).toUpperCase() === 'WARM'
+                                          ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                          : String(fu.status).toUpperCase() === 'LOST'
+                                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                                      }`}>
+                                        {fu.status}
+                                      </span>
+                                    )}
+                                    {fu.expectedDateOfCloser && (
+                                      <span className="text-[11px] text-slate-600">
+                                        EDC: <strong>{fmtDateOrDateTime(fu.expectedDateOfCloser)}</strong>
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {fu.addedByName ? `By ${fu.addedByName}` : ''}
+                                    {fu.addedAt ? ` • ${fmtDateOrDateTime(fu.addedAt)}` : ''}
+                                  </div>
+                                </div>
+                                {fu.remarks && (
+                                  <div className="text-slate-700 bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-100">
+                                    {fu.remarks}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* -------------------- ADD / EDIT EMPLOYEE MODAL -------------------- */}
       {memberModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -2791,18 +4311,70 @@ export default function AdminDashboard({
                 )}
               </div>
 
+              {/* Branch & Fixed Salary */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-slate-700 font-semibold block mb-1">Company Branch</label>
+                  <select
+                    value={memberFormData.branch || 'Ahmedabad'}
+                    onChange={(e) => setMemberFormData({ ...memberFormData, branch: e.target.value })}
+                    className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-slate-900 focus:outline-none focus:border-indigo-600 font-medium"
+                  >
+                    <option value="Ahmedabad">Ahmedabad</option>
+                    <option value="Chennai">Chennai</option>
+                  </select>
+                </div>
+                {editingMember?.role !== 'OPERATIONS' && (
+                  <div>
+                    <label className="text-slate-700 font-semibold block mb-1">
+                      Fixed Salary (₹) <span className="text-[10px] text-slate-400 font-normal">(or Target ÷ 4)</span>
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="500"
+                      placeholder="Auto (Target ÷ 4)"
+                      value={memberFormData.salary}
+                      onChange={(e) => setMemberFormData({ ...memberFormData, salary: e.target.value })}
+                      onWheel={(e) => e.target.blur()}
+                      className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-slate-900 focus:outline-none focus:border-indigo-600 font-semibold"
+                    />
+                  </div>
+                )}
+              </div>
+
               {/* Password */}
               <div>
                 <label className="text-slate-700 font-semibold block mb-1">
                   Password {editingMember ? '(Leave blank to keep current)' : '*'}
                 </label>
-                <input
-                  type="password"
-                  required={!editingMember}
-                  value={memberFormData.password}
-                  onChange={(e) => setMemberFormData({ ...memberFormData, password: e.target.value })}
-                  className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-slate-900 focus:outline-none focus:border-indigo-600 font-medium"
-                />
+                <div className="relative">
+                  <input
+                    type={showMemberPassword ? 'text' : 'password'}
+                    required={!editingMember}
+                    value={memberFormData.password}
+                    onChange={(e) => setMemberFormData({ ...memberFormData, password: e.target.value })}
+                    className="w-full bg-white border border-slate-300 rounded-lg p-2.5 pr-16 text-slate-900 focus:outline-none focus:border-indigo-600 font-medium"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowMemberPassword((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-indigo-600 cursor-pointer"
+                    tabIndex={-1}
+                  >
+                    {showMemberPassword ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>Hide</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Show</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               {editingMember?.role !== 'OPERATIONS' && (

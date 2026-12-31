@@ -274,30 +274,27 @@ router.get('/overview', authenticateClientPortalKey, async (req, res) => {
         });
       });
 
-      const dealDocs = await Promise.all(
-        (deal.documents || []).map(async (doc) => {
-          let downloadUrl = null;
-          if (doc.fileUrl) {
-            try {
-              downloadUrl = await getSignedUrl(doc.fileUrl, 3600);
-            } catch {
-              downloadUrl = null;
-            }
+      for (const doc of deal.documents || []) {
+        let downloadUrl = null;
+        if (doc.fileUrl) {
+          try {
+            downloadUrl = await getSignedUrl(doc.fileUrl, 3600);
+          } catch {
+            downloadUrl = null;
           }
-          return {
-            id: doc.id,
-            dealCode: deal.dealCode,
-            companyName: deal.client?.companyName || '',
-            title: doc.title || doc.fileName || doc.documentType || 'KYC Document',
-            fileName: doc.fileName,
-            documentType: doc.documentType,
-            category: mapDocumentCategory(doc.documentType),
-            downloadUrl,
-            createdAt: doc.createdAt,
-          };
-        })
-      );
-      documents.push(...dealDocs);
+        }
+        documents.push({
+          id: doc.id,
+          dealCode: deal.dealCode,
+          companyName: deal.client?.companyName || '',
+          title: doc.title || doc.fileName || doc.documentType || 'KYC Document',
+          fileName: doc.fileName,
+          documentType: doc.documentType,
+          category: mapDocumentCategory(doc.documentType),
+          downloadUrl,
+          createdAt: doc.createdAt,
+        });
+      }
     }
 
     return res.json({

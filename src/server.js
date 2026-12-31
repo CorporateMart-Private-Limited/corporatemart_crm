@@ -3,6 +3,7 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 require('dotenv').config(); // Fallback to current working directory
 const express = require('express');
 const cors = require('cors');
+const compression = require('compression');
 
 const authRoutes = require('./routes/auth');
 const dealRoutes = require('./routes/deals');
@@ -11,6 +12,7 @@ const dashboardRoutes = require('./routes/dashboard');
 const userRoutes = require('./routes/users');
 const leadRoutes = require('./routes/leads');
 const clientPortalRoutes = require('./routes/clientPortal');
+const ticketRoutes = require('./routes/tickets');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -23,6 +25,9 @@ app.use(
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
+
+// Gzip/deflate compress JSON API responses (cuts Vercel Fast Data Transfer ~75-85%)
+app.use(compression({ threshold: 1024 }));
 
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));
@@ -59,6 +64,7 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/leads', leadRoutes);
 app.use('/api/client-portal', clientPortalRoutes);
+app.use('/api/tickets', ticketRoutes);
 
 // Error Handling Middleware
 app.use((err, req, res, next) => {

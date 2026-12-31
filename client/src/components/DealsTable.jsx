@@ -57,41 +57,69 @@ export default function DealsTable({
   return (
     <div className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-xs">
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm border-collapse min-w-[1050px]">
+        <table className="w-full text-left text-sm border-collapse min-w-[760px] lg:min-w-0 lg:table-fixed">
           <thead className="bg-slate-50/90 border-b border-slate-200 text-[11px] uppercase font-bold text-slate-500 tracking-wider">
             <tr>
-              <th className="py-3 px-4 font-bold">Deal Code</th>
-              <th className="py-3 px-4 font-bold">Client Company</th>
-              <th className="py-3 px-4 font-bold">Services Scope</th>
-              <th className="py-3 px-4 font-bold">Financials</th>
-              <th className="py-3 px-4 font-bold">Status</th>
-              <th className="py-3 px-4 text-right font-bold">Action</th>
+              <th className="py-3 px-3 font-bold lg:w-[17%]">Deal Code</th>
+              <th className="py-3 px-3 font-bold lg:w-[22%]">Client Company</th>
+              <th className="py-3 px-3 font-bold lg:w-[19%]">Services Scope</th>
+              <th className="py-3 px-3 font-bold lg:w-[17%]">Financials</th>
+              <th className="py-3 px-3 font-bold lg:w-[13%]">Status</th>
+              <th className="py-3 px-3 text-right font-bold lg:w-[12%]">Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-sm">
             {deals.map((deal) => {
-              const stageConf = STAGE_CONFIG[deal.stage] || {
-                label: deal.stage,
-                color: 'bg-slate-100 text-slate-700 border-slate-200',
-              };
+              const isAdminRejected =
+                deal.stage === 'STAGE_04_ACCOUNTS_REJECTED' &&
+                deal.isAccountsVerified &&
+                deal.isLegalVerified;
+              const stageConf = isAdminRejected
+                ? { label: 'Admin Rejected', color: 'bg-amber-50 text-amber-800 border-amber-300' }
+                : STAGE_CONFIG[deal.stage] || {
+                    label: deal.stage,
+                    color: 'bg-slate-100 text-slate-700 border-slate-200',
+                  };
 
               const pending = Math.round(Number(deal.pendingAmount || 0));
+              const pendingBalanceTranchesSum = Array.isArray(deal.payments)
+                ? deal.payments
+                    .filter((p) => p.trancheNumber > 1 && p.status === 'PENDING_VERIFICATION')
+                    .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+                : 0;
+              const unsubmittedPending = Math.max(0, pending - Math.round(pendingBalanceTranchesSum));
               const isRejected = deal.stage.includes('REJECTED');
+              const preCrmPayment = Array.isArray(deal.payments)
+                ? deal.payments.find((p) => p.trancheNumber === 0)
+                : null;
+              const isPreCrmDeal = Boolean(preCrmPayment);
 
               return (
                 <tr
                   key={deal.id}
                   onClick={() => onSelectDeal(deal.id)}
-                  className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                  className={`cursor-pointer transition-colors ${
+                    isPreCrmDeal
+                      ? 'bg-amber-50/60 hover:bg-amber-50 border-l-4 border-l-amber-500'
+                      : 'hover:bg-slate-50/80'
+                  }`}
                 >
                   {/* Deal Code & BDM (Strict 2-Line Rhythm) */}
-                  <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                    <div>
+                  <td className="py-3.5 px-3 align-middle">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200 text-xs inline-block">
                         {deal.dealCode}
                       </span>
+                      {isPreCrmDeal && (
+                        <span
+                          className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300"
+                          title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
+                        >
+                          Remaining Payment
+                        </span>
+                      )}
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1.5 whitespace-nowrap">
+                    <div className="text-[11px] text-slate-500 mt-1 flex flex-wrap items-center gap-1">
                       <span>BDM:</span>
                       <span className="font-semibold text-slate-800">
                         {(deal.bdm?.fullName || 'N/A').replace(/\s*\(BDM\)/gi, '')}
@@ -106,7 +134,7 @@ export default function DealsTable({
                       )}
                     </div>
                     {deal.createdAt && (
-                      <div className="text-[10px] text-slate-400 font-mono mt-1 whitespace-nowrap">
+                      <div className="text-[10px] text-slate-400 font-mono mt-1">
                         Created: {new Date(deal.createdAt).toLocaleString('en-IN', {
                           day: '2-digit',
                           month: 'short',
@@ -120,12 +148,12 @@ export default function DealsTable({
                   </td>
 
                   {/* Company & Client */}
-                  <td className="py-4 px-4 align-middle">
-                    <div className="font-bold text-slate-900 text-sm sm:text-base flex items-center gap-1.5">
-                      <Building className="w-4 h-4 text-slate-400 shrink-0" />
-                      <span>{deal.client.companyName}</span>
+                  <td className="py-3.5 px-3 align-middle max-w-[230px]">
+                    <div className="font-bold text-slate-900 text-sm flex items-start gap-1.5">
+                      <Building className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                      <span className="break-words">{deal.client.companyName}</span>
                     </div>
-                    <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-1 font-medium">
+                    <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-1 font-medium">
                       <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       <span className="font-semibold text-slate-700">{deal.client.clientName}</span>
                       <span>•</span>
@@ -134,12 +162,12 @@ export default function DealsTable({
                   </td>
 
                   {/* Services */}
-                  <td className="py-4 px-4 align-middle">
-                    <div className="flex flex-wrap gap-1.5 max-w-sm">
+                  <td className="py-3.5 px-3 align-middle max-w-[220px]">
+                    <div className="flex flex-wrap gap-1.5">
                       {deal.services?.map((s, idx) => (
                         <span
                           key={s.id || idx}
-                          className="text-xs px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200/80 font-medium"
+                          className="text-xs px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200/80 font-medium break-words"
                         >
                           {s.serviceName}
                         </span>
@@ -148,7 +176,7 @@ export default function DealsTable({
                   </td>
 
                   {/* Financials */}
-                  <td className="py-4 px-4 align-middle">
+                  <td className="py-3.5 px-3 align-middle">
                     <div className="flex items-baseline gap-2">
                       <span className="text-xs font-semibold text-slate-500">Deal:</span>
                       <span className="font-extrabold text-slate-900 text-sm sm:text-base font-mono tabular-nums">
@@ -175,7 +203,7 @@ export default function DealsTable({
                     </div>
 
                     {deal.receivingAccount && (
-                      <div className="mt-1.5 text-xs text-slate-500 flex items-center gap-1.5 truncate max-w-[210px]" title={deal.receivingAccount}>
+                      <div className="mt-1.5 text-xs text-slate-500 flex items-center gap-1.5 truncate max-w-full" title={deal.receivingAccount}>
                         <span className="text-slate-400 shrink-0">🏦</span>
                         <span className="truncate">{deal.receivingAccount}</span>
                       </div>
@@ -183,44 +211,44 @@ export default function DealsTable({
                   </td>
 
                   {/* Current Stage */}
-                  <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                    <div className="inline-flex flex-col items-start gap-1">
+                  <td className="py-3.5 px-3 align-middle">
+                    <div className="inline-flex flex-col items-start gap-1 max-w-full">
                       <span
-                        className={`inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full border font-semibold whitespace-nowrap ${stageConf.color}`}
+                        className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border font-semibold ${stageConf.color}`}
                       >
                         {isRejected && <AlertCircle className="w-3 h-3 text-rose-600 shrink-0" />}
                         <span>{stageConf.label}</span>
                       </span>
                       {pending > 0 && (
                         deal.payments?.some((p) => p.status === 'PENDING_VERIFICATION') ? (
-                          <span className="inline-flex items-center gap-1.5 text-[10px] text-amber-800 bg-amber-50 px-2.5 py-0.5 rounded-full border border-amber-300 font-bold whitespace-nowrap">
-                            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+                          <span className="inline-flex items-center gap-1.5 text-[10px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-300 font-bold">
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
                             <span>Bal Verify Pending</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center text-[10px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200 font-medium whitespace-nowrap">
+                          <span className="inline-flex items-center text-[10px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200 font-medium">
                             Part Payment
                           </span>
                         )
                       )}
                     </div>
                     {deal.currentDiscrepancy && (
-                      <div className="text-[11px] text-rose-600 mt-1 max-w-xs font-medium truncate" title={deal.currentDiscrepancy}>
+                      <div className="text-[11px] text-rose-600 mt-1 max-w-full font-medium truncate" title={deal.currentDiscrepancy}>
                         Query: {deal.currentDiscrepancy}
                       </div>
                     )}
                   </td>
 
                   {/* Action */}
-                  <td className="py-4 px-4 text-right align-middle">
-                    <div className="inline-flex items-center gap-2 justify-end">
+                  <td className="py-3.5 px-3 text-right align-middle">
+                    <div className="flex flex-wrap items-center gap-1.5 justify-end">
                       {(currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && onEditDeal && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
                             onEditDeal(deal);
                           }}
-                          className={`h-8.5 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-2xs ${
+                          className={`h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1 transition-colors shadow-2xs ${
                             deal.stage.includes('REJECTED')
                               ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300'
                               : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-300'
@@ -232,18 +260,26 @@ export default function DealsTable({
                         </button>
                       )}
 
-                      {(currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && pending > 0 && onCollectBalance && (
+                      {(currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && unsubmittedPending > 0 && onCollectBalance && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
                             onCollectBalance(deal);
                           }}
-                          className="h-8.5 px-3 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg border border-amber-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-2xs"
+                          className="h-8 px-2.5 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg border border-amber-300 text-xs font-bold inline-flex items-center gap-1 transition-colors shadow-2xs"
                           title="Collect balance payment and submit proof to Accounts"
                         >
                           <IndianRupee className="w-3.5 h-3.5 text-amber-700" />
                           <span>Collect Balance</span>
                         </button>
+                      )}
+                      {(currentUser?.role === 'BDM' || currentUser?.role === 'ADMIN') && pending > 0 && unsubmittedPending <= 0 && (
+                        <span
+                          className="h-8 px-2.5 bg-amber-50/70 text-amber-800 rounded-lg border border-amber-200 text-[11px] font-semibold inline-flex items-center"
+                          title="Full balance has been submitted and is awaiting Accounts verification"
+                        >
+                          Balance Pending Verification
+                        </span>
                       )}
 
                       <button
@@ -251,7 +287,7 @@ export default function DealsTable({
                           e.stopPropagation();
                           onSelectDeal(deal.id);
                         }}
-                        className="h-8.5 px-3 bg-white hover:bg-slate-100 text-slate-800 rounded-lg border border-slate-300 text-xs font-semibold inline-flex items-center gap-1 transition-colors shadow-2xs"
+                        className="h-8 px-2.5 bg-white hover:bg-slate-100 text-slate-800 rounded-lg border border-slate-300 text-xs font-semibold inline-flex items-center gap-1 transition-colors shadow-2xs"
                       >
                         <span>View</span>
                         <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
