@@ -1197,7 +1197,14 @@ export default function AdminDashboard({
         if (dealFilterMonth && key.slice(5, 7) !== dealFilterMonth) return false;
         return true;
       };
-      if (!matchesDateVal(d.createdAt)) return false;
+      const verifiedPayments = Array.isArray(d.payments)
+        ? d.payments.filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+        : [];
+      const matchesDealDate =
+        verifiedPayments.length > 0
+          ? verifiedPayments.some((p) => matchesDateVal(p.paymentDate))
+          : matchesDateVal(d.createdAt);
+      if (!matchesDealDate) return false;
     }
     if (pipelineStageKey) {
       if (pipelineStageKey === 'STAGE_04_ACCOUNTS_VERIFICATION') {
@@ -2497,13 +2504,46 @@ export default function AdminDashboard({
                         ? deal.payments.find((p) => p.trancheNumber === 0)
                         : null;
                       const isPreCrmDeal = Boolean(preCrmPayment);
+                      const hasMonitorDateFilter = Boolean(dealFilterDate || dealFilterYear || dealFilterMonth);
+                      const matchesMonitorDate = (rawDate) => {
+                        if (!hasMonitorDateFilter) return true;
+                        if (!rawDate) return false;
+                        const dt = new Date(rawDate);
+                        if (Number.isNaN(dt.getTime())) return false;
+                        const key = dt.toLocaleDateString('en-CA');
+                        if (dealFilterDate) return key === dealFilterDate;
+                        if (dealFilterYear && key.slice(0, 4) !== dealFilterYear) return false;
+                        if (dealFilterMonth && key.slice(5, 7) !== dealFilterMonth) return false;
+                        return true;
+                      };
+                      const periodLabel = dealFilterDate
+                        ? 'Selected Day'
+                        : dealFilterMonth
+                          ? `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(dealFilterMonth) - 1] || 'This Month'}`
+                          : 'This Year';
+                      const periodCollected = hasMonitorDateFilter
+                        ? Math.round(
+                            (deal.payments || [])
+                              .filter(
+                                (p) =>
+                                  p.status === 'VERIFIED' &&
+                                  p.trancheNumber !== 0 &&
+                                  matchesMonitorDate(p.paymentDate)
+                              )
+                              .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+                          )
+                        : 0;
+                      const isPrevMonthRemaining =
+                        hasMonitorDateFilter && !matchesMonitorDate(deal.createdAt) && periodCollected > 0;
                       return (
                         <tr
                           key={deal.id}
                           className={`transition ${
                             isPreCrmDeal
                               ? 'bg-amber-50/70 hover:bg-amber-50 border-l-4 border-l-amber-500'
-                              : 'hover:bg-slate-50/70'
+                              : isPrevMonthRemaining
+                                ? 'bg-indigo-50/60 hover:bg-indigo-50 border-l-4 border-l-indigo-500'
+                                : 'hover:bg-slate-50/70'
                           }`}
                         >
                           <td className="py-3 px-4 font-mono font-bold text-slate-900">
@@ -2515,6 +2555,14 @@ export default function AdminDashboard({
                                   title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
                                 >
                                   Remaining Payment
+                                </span>
+                              )}
+                              {isPrevMonthRemaining && (
+                                <span
+                                  className="text-[9px] font-sans font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-300"
+                                  title={`Remaining amount collected in ${periodLabel} from a previous month deal`}
+                                >
+                                  Prev Month • Remaining
                                 </span>
                               )}
                             </div>
@@ -2542,7 +2590,12 @@ export default function AdminDashboard({
                             ₹{Number(deal.totalAmount || 0).toLocaleString('en-IN')}
                           </td>
                           <td className="py-3 px-4 text-right font-semibold text-emerald-600">
-                            ₹{Number(deal.amountReceived || 0).toLocaleString('en-IN')}
+                            <div>₹{Number(deal.amountReceived || 0).toLocaleString('en-IN')}</div>
+                            {isPrevMonthRemaining && (
+                              <div className="inline-block text-[10px] font-bold text-indigo-800 bg-indigo-100/80 border border-indigo-300 rounded px-1.5 py-0.5 mt-1">
+                                {periodLabel} Collected: ₹{periodCollected.toLocaleString('en-IN')}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-4 text-right font-semibold text-amber-600">
                             ₹{Number(deal.pendingAmount || 0).toLocaleString('en-IN')}

@@ -34,7 +34,25 @@ export default function DealsTable({
   pagination,
   onPageChange,
   onLimitChange,
+  dateFilter,
 }) {
+  const hasDateFilter = Boolean(dateFilter?.date || dateFilter?.year || dateFilter?.month);
+  const matchesDateFilter = (rawDate) => {
+    if (!hasDateFilter) return true;
+    if (!rawDate) return false;
+    const parsed = new Date(rawDate);
+    if (Number.isNaN(parsed.getTime())) return false;
+    const key = parsed.toLocaleDateString('en-CA');
+    if (dateFilter.date) return key === dateFilter.date;
+    if (dateFilter.year && key.slice(0, 4) !== dateFilter.year) return false;
+    if (dateFilter.month && key.slice(5, 7) !== dateFilter.month) return false;
+    return true;
+  };
+  const periodLabel = dateFilter?.date
+    ? 'Selected Day'
+    : dateFilter?.month
+      ? `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(dateFilter.month) - 1] || 'This Month'}`
+      : 'This Year';
   if (loading) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-500 shadow-sm">
@@ -93,6 +111,20 @@ export default function DealsTable({
                 ? deal.payments.find((p) => p.trancheNumber === 0)
                 : null;
               const isPreCrmDeal = Boolean(preCrmPayment);
+              const periodCollected = hasDateFilter
+                ? Math.round(
+                    (Array.isArray(deal.payments) ? deal.payments : [])
+                      .filter(
+                        (p) =>
+                          p.status === 'VERIFIED' &&
+                          p.trancheNumber !== 0 &&
+                          matchesDateFilter(p.paymentDate)
+                      )
+                      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+                  )
+                : 0;
+              const isPrevMonthRemaining =
+                hasDateFilter && !matchesDateFilter(deal.createdAt) && periodCollected > 0;
 
               return (
                 <tr
@@ -101,7 +133,9 @@ export default function DealsTable({
                   className={`cursor-pointer transition-colors ${
                     isPreCrmDeal
                       ? 'bg-amber-50/60 hover:bg-amber-50 border-l-4 border-l-amber-500'
-                      : 'hover:bg-slate-50/80'
+                      : isPrevMonthRemaining
+                        ? 'bg-indigo-50/60 hover:bg-indigo-50 border-l-4 border-l-indigo-500'
+                        : 'hover:bg-slate-50/80'
                   }`}
                 >
                   {/* Deal Code & BDM (Strict 2-Line Rhythm) */}
@@ -116,6 +150,14 @@ export default function DealsTable({
                           title={`Remaining Payment • Already Collected: ₹${Math.round(Number(preCrmPayment?.amount || 0)).toLocaleString('en-IN')}`}
                         >
                           Remaining Payment
+                        </span>
+                      )}
+                      {isPrevMonthRemaining && (
+                        <span
+                          className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-300"
+                          title={`Remaining amount collected in ${periodLabel} from a previous month deal`}
+                        >
+                          Prev Month • Remaining
                         </span>
                       )}
                     </div>
@@ -201,6 +243,15 @@ export default function DealsTable({
                         </span>
                       )}
                     </div>
+
+                    {isPrevMonthRemaining && (
+                      <div className="mt-1.5">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-800 bg-indigo-100/80 px-2 py-0.5 rounded-md border border-indigo-300">
+                          <span className="text-[10px] text-indigo-700 font-semibold">{periodLabel} Collected:</span>
+                          <span className="font-mono tabular-nums">₹{periodCollected.toLocaleString('en-IN')}</span>
+                        </span>
+                      </div>
+                    )}
 
                     {deal.receivingAccount && (
                       <div className="mt-1.5 text-xs text-slate-500 flex items-center gap-1.5 truncate max-w-full" title={deal.receivingAccount}>

@@ -435,6 +435,12 @@ export default function App() {
   const dateFilteredBdmDeals = isBdmRole
     ? bdmPersonalDeals.filter((d) => {
         if (dealFilterDate || dealFilterYear || dealFilterMonth) {
+          const verifiedPayments = Array.isArray(d.payments)
+            ? d.payments.filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+            : [];
+          if (verifiedPayments.length > 0) {
+            return verifiedPayments.some((p) => matchesDateFilterValue(p.paymentDate));
+          }
           return matchesDateFilterValue(d.createdAt);
         }
         return true;
@@ -937,7 +943,12 @@ export default function App() {
                     let myCollected = 0;
                     if (Array.isArray(d.payments) && d.payments.length > 0) {
                       d.payments
-                        .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+                        .filter(
+                          (p) =>
+                            p.status === 'VERIFIED' &&
+                            p.trancheNumber !== 0 &&
+                            matchesDateFilterValue(p.paymentDate)
+                        )
                         .forEach((p) => {
                           const exGst =
                             Number(p.amount || 0) / getAccountGstDivisor(p.accountName || d.receivingAccount);
@@ -1247,6 +1258,11 @@ export default function App() {
               onSelectDeal={(id) => setSelectedDealId(id)}
               onCollectBalance={(deal) => setBalanceModalDeal(deal)}
               onEditDeal={(deal) => setDealToEdit(deal)}
+              dateFilter={
+                isBdmUser
+                  ? { date: dealFilterDate, year: dealFilterYear, month: dealFilterMonth }
+                  : null
+              }
               pagination={
                 isBdmUser
                   ? {

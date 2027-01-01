@@ -77,7 +77,16 @@ const SELLER_PROFILES = {
     stateCode: '24',
   },
   'corporatemart advisory': {
-    legalName: 'CORPORATEMART ADVISORY',
+    legalName: 'CORPORATEMART ADVISORY PRIVATE LIMITED',
+    prefix: 'CMA',
+    isGst: false,
+    addressLines: ['Ahmedabad', 'Gujarat'],
+    gstin: '',
+    stateName: 'Gujarat',
+    stateCode: '24',
+  },
+  'corporatemart advisory private limited': {
+    legalName: 'CORPORATEMART ADVISORY PRIVATE LIMITED',
     prefix: 'CMA',
     isGst: false,
     addressLines: ['Ahmedabad', 'Gujarat'],
@@ -99,6 +108,58 @@ function getStateCode(stateName, gstin) {
   }
   const clean = String(stateName || '').trim().toLowerCase();
   return GST_STATE_CODES[clean] || '';
+}
+
+const STATE_ALIASES = {
+  'jammu & kashmir': 'jammu and kashmir',
+  'nct of delhi': 'delhi',
+  'new delhi': 'delhi',
+  orissa: 'odisha',
+  pondicherry: 'puducherry',
+  uttaranchal: 'uttarakhand',
+  chattisgarh: 'chhattisgarh',
+  tamilnadu: 'tamil nadu',
+  westbengal: 'west bengal',
+  'andaman & nicobar islands': 'andaman and nicobar islands',
+  'andaman & nicobar': 'andaman and nicobar islands',
+  'dadra & nagar haveli and daman & diu': 'dadra and nagar haveli and daman and diu',
+  'dadra and nagar haveli': 'dadra and nagar haveli and daman and diu',
+  'daman and diu': 'dadra and nagar haveli and daman and diu',
+  'daman & diu': 'dadra and nagar haveli and daman and diu',
+};
+
+const STATE_DISPLAY_NAMES = Object.keys(GST_STATE_CODES).reduce((acc, key) => {
+  acc[key] = key
+    .split(' ')
+    .map((w) => (w === 'and' ? 'and' : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(' ');
+  return acc;
+}, {});
+
+const STATE_MATCHERS = [
+  ...Object.keys(GST_STATE_CODES).map((k) => ({ needle: k, canonical: k })),
+  ...Object.entries(STATE_ALIASES).map(([needle, canonical]) => ({ needle, canonical })),
+].sort((a, b) => b.needle.length - a.needle.length);
+
+function extractStateFromAddress(address) {
+  const raw = String(address || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!raw) return '';
+  for (const { needle, canonical } of STATE_MATCHERS) {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(^|[^a-z])${escaped}([^a-z]|$)`, 'i');
+    if (re.test(raw)) {
+      return STATE_DISPLAY_NAMES[canonical] || '';
+    }
+  }
+  return '';
+}
+
+function getStateNameFromGstin(gstin) {
+  const g = String(gstin || '').trim();
+  if (!/^\d{2}/.test(g)) return '';
+  const code = g.slice(0, 2);
+  const match = Object.entries(GST_STATE_CODES).find(([, c]) => c === code);
+  return match ? STATE_DISPLAY_NAMES[match[0]] : '';
 }
 
 function formatInvoiceDate(dateVal) {
@@ -610,8 +671,8 @@ async function prepareInvoiceContext({ dealId, paymentId }) {
     return { skipped: true, reason: 'Zero payment amount' };
   }
 
-  // Build Buyer details (check coi_extractions fallback for address if client.address is blank)
-  let clientAddress = deal.client?.address || '';
+  // Build Buyer details (check billingAddress first, then coi_extractions fallback)
+  let clientAddress = deal.client?.billingAddress || deal.client?.address || '';
   if (!clientAddress) {
     try {
       const coiRows = await prisma.$queryRawUnsafe(
@@ -625,13 +686,20 @@ async function prepareInvoiceContext({ dealId, paymentId }) {
     }
   }
 
-  const rawCityState = [deal.client?.city, deal.client?.state, deal.client?.pincode].filter(Boolean).join(', ');
+  const resolvedStateName =
+    String(deal.client?.state || '').trim() ||
+    extractStateFromAddress(clientAddress) ||
+    getStateNameFromGstin(deal.client?.gstin);
+
+  const rawCityState = [deal.client?.city, resolvedStateName, deal.client?.pincode].filter(Boolean).join(', ');
   const addressLines = [
     clientAddress,
-    rawCityState && !clientAddress.includes(deal.client?.city || '___') ? rawCityState : '',
+    rawCityState && !clientAddress.toLowerCase().includes(String(deal.client?.city || '___').toLowerCase())
+      ? rawCityState
+      : '',
   ].filter(Boolean);
 
-  const buyerStateCode = getStateCode(deal.client?.state, deal.client?.gstin);
+  const buyerStateCode = getStateCode(resolvedStateName, deal.client?.gstin);
   const isInterState = Boolean(seller.isGst && buyerStateCode && buyerStateCode !== '24');
 
   // Compute GST breakdown (rounded to nearest rupee on taxable value to match Tally style)
@@ -667,7 +735,7 @@ async function prepareInvoiceContext({ dealId, paymentId }) {
       city: deal.client?.city || '',
       gstin: deal.client?.gstin || '',
       pan: deal.client?.panNumber || '',
-      stateName: deal.client?.state || '',
+      stateName: resolvedStateName,
       stateCode: buyerStateCode,
     },
     deliveryNote: deal.dealCode,
