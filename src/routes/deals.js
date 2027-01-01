@@ -2634,7 +2634,7 @@ router.post(
   requireRoles('ACCOUNTS', 'ADMIN'),
   async (req, res) => {
     try {
-      const { paymentId, action, notes, transactionRemark } = req.body; // action: 'APPROVE' or 'REJECT'
+      const { paymentId, action, notes, transactionRemark, skipInvoice } = req.body; // action: 'APPROVE' or 'REJECT'
 
       const deal = await prisma.deal.findUnique({
         where: { id: req.params.id },
@@ -2744,20 +2744,25 @@ router.post(
           action: 'BALANCE_PAYMENT_VERIFIED',
           fromStage: deal.stage,
           toStage: deal.stage,
-          remarks: `Accounts ${req.user.fullName} verified balance payment Tranche #${paymentToVerify.trancheNumber} of ₹${paymentAmount}. Deal now ₹${newAmountReceived}/₹${totalDealAmount} paid. Part-payment lock released. ${notes || ''}`,
+          remarks: `Accounts ${req.user.fullName} verified balance payment Tranche #${paymentToVerify.trancheNumber} of ₹${paymentAmount}${skipInvoice ? ' (without generating invoice)' : ''}. Deal now ₹${newAmountReceived}/₹${totalDealAmount} paid. Part-payment lock released. ${notes || ''}`,
         });
 
-        // Auto-generate & email Tax Invoice for verified balance tranche (non-blocking)
-        const invoiceResult = await generateAndSendInvoiceForPayment({
-          dealId: deal.id,
-          paymentId: paymentToVerify.id,
-          actorUserId: req.user.id,
-        });
+        // Auto-generate & email Tax Invoice for verified balance tranche unless skipped (non-blocking)
+        let invoiceResult = null;
+        if (!skipInvoice) {
+          invoiceResult = await generateAndSendInvoiceForPayment({
+            dealId: deal.id,
+            paymentId: paymentToVerify.id,
+            actorUserId: req.user.id,
+          });
+        }
 
         return res.json({
-          message: invoiceResult?.invoiceNo
-            ? `Balance payment of ₹${paymentAmount} verified! Invoice ${invoiceResult.invoiceNo} generated${invoiceResult.emailedTo ? ` & emailed to ${invoiceResult.emailedTo}` : ''}.`
-            : `Balance payment of ₹${paymentAmount} verified! Total received: ₹${newAmountReceived}. Part-payment lock released for Operations.`,
+          message: skipInvoice
+            ? `Balance payment of ₹${paymentAmount} verified without invoice! Total received: ₹${newAmountReceived}. Part-payment lock released for Operations.`
+            : invoiceResult?.invoiceNo
+              ? `Balance payment of ₹${paymentAmount} verified! Invoice ${invoiceResult.invoiceNo} generated${invoiceResult.emailedTo ? ` & emailed to ${invoiceResult.emailedTo}` : ''}.`
+              : `Balance payment of ₹${paymentAmount} verified! Total received: ₹${newAmountReceived}. Part-payment lock released for Operations.`,
           pendingAmount: newPendingAmount,
           isFullyPaid,
           invoice: invoiceResult,

@@ -397,8 +397,9 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
     }
   };
 
-  const handleVerifyBalancePayment = async (action, paymentId) => {
+  const handleVerifyBalancePayment = async (action, paymentId, options = {}) => {
     if (!selectedDeal) return;
+    const { skipInvoice = false } = options;
     if (action === 'REJECT' && !discrepancyNote.trim()) {
       toast.warning('Please select or enter a discrepancy reason before rejecting.');
       return;
@@ -407,6 +408,19 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
       setActionLoading(true);
       setFeedback(null);
       if (action === 'APPROVE') {
+        if (skipInvoice) {
+          const res = await api.post(`/deals/${selectedDeal.id}/verify-balance-payment`, {
+            paymentId,
+            action: 'APPROVE',
+            notes: 'Balance payment verified in bank account.',
+            transactionRemark: transactionRemark.trim() || undefined,
+            skipInvoice: true,
+          });
+          toast.success(res.data?.message || 'Balance payment verified without invoice!');
+          await fetchAccountsQueue();
+          onRefreshParent();
+          return;
+        }
         const res = await api.post(`/deals/${selectedDeal.id}/preview-invoice`, { paymentId });
         setInvoiceConfirmModal({
           mode: 'BALANCE_VERIFY',
@@ -1473,6 +1487,7 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
 
                   <div className="flex flex-col sm:flex-row items-center justify-end gap-2 pt-2 border-t border-amber-200">
                     <button
+                      type="button"
                       onClick={() => handleVerifyBalancePayment('REJECT', pendingBalancePayment.id)}
                       disabled={!discrepancyNote.trim() || actionLoading}
                       className="w-full sm:w-auto px-4 py-2 bg-white hover:bg-rose-50 text-rose-700 rounded-md text-xs font-medium border border-rose-300 transition disabled:opacity-40"
@@ -1480,12 +1495,24 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
                       Reject Balance Tranche
                     </button>
                     <button
+                      type="button"
+                      onClick={() =>
+                        handleVerifyBalancePayment('APPROVE', pendingBalancePayment.id, { skipInvoice: true })
+                      }
+                      disabled={actionLoading}
+                      className="w-full sm:w-auto px-4 py-2 bg-white hover:bg-amber-50 text-slate-800 rounded-md text-xs font-semibold border border-slate-300 shadow-xs flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                    >
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Send without Invoice</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleVerifyBalancePayment('APPROVE', pendingBalancePayment.id)}
                       disabled={actionLoading}
                       className="w-full sm:w-auto px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-md text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5 transition disabled:opacity-50"
                     >
                       <Check className="w-3.5 h-3.5" />
-                      <span>Verify Tranche & Mark Full Payment (Release Ops Delivery)</span>
+                      <span>Send with Invoice</span>
                     </button>
                   </div>
                 </div>
