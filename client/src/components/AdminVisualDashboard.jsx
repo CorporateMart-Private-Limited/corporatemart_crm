@@ -80,13 +80,13 @@ function RadialGauge({ percent = 0, topText = '', subText = '', statusLabel = ''
   );
 }
 
-function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [] }) {
+function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [], selectedMonth = '' }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
 
-  // Compute real calendar weeks (Sun–Sat) of the current IST month from verified non-Pre-CRM payments
+  // Compute real calendar weeks (Sun–Sat) of the selected IST month from verified non-Pre-CRM payments
   const istOffsetMs = 5.5 * 60 * 60 * 1000;
   const nowIst = new Date(Date.now() + istOffsetMs).toISOString();
-  const currentMonth = nowIst.slice(0, 7);
+  const currentMonth = selectedMonth && selectedMonth !== 'ALL' ? selectedMonth : nowIst.slice(0, 7);
   const [curY, curM] = currentMonth.split('-').map(Number);
   const firstDow = new Date(Date.UTC(curY, curM - 1, 1)).getUTCDay();
   const daysInMonth = new Date(Date.UTC(curY, curM, 0)).getUTCDate();
@@ -146,7 +146,8 @@ function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [] }) {
     <div className="space-y-2 relative">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <span className="text-slate-500 font-medium">
-          This Month: <strong className="font-mono text-slate-900">{fmtInr(totalMonthCollected)}</strong>
+          {selectedMonth && selectedMonth !== 'ALL' ? `${currentMonth}: ` : 'This Month: '}
+          <strong className="font-mono text-slate-900">{fmtInr(totalMonthCollected)}</strong>
         </span>
         <div className="flex items-center gap-3 font-medium text-slate-600">
           <span className="inline-flex items-center gap-1.5">
@@ -301,27 +302,37 @@ function WeeklyCollectionChart({ allDeals = [], weeklyLeadCounts = [] }) {
   );
 }
 
-function LmsDonutChart({ analytics }) {
+function LmsDonutChart({ analytics, selectedMonth = '' }) {
   const [hoveredLabel, setHoveredLabel] = useState(null);
   const bdmList = Array.isArray(analytics?.allBdmPerformance) ? analytics.allBdmPerformance : [];
   const sumBdm = (key) => bdmList.reduce((s, m) => s + Number(m[key] || 0), 0);
 
-  const hot = Number(analytics?.byClientStatus?.Hot || 0) || sumBdm('hotCount');
-  const warm = Number(analytics?.byClientStatus?.Warm || 0) || sumBdm('warmCount');
+  const hot = analytics?.byClientStatus !== undefined
+    ? Number(analytics?.byClientStatus?.Hot || 0)
+    : sumBdm('hotCount');
+  const warm = analytics?.byClientStatus !== undefined
+    ? Number(analytics?.byClientStatus?.Warm || 0)
+    : sumBdm('warmCount');
   const lost =
-    Number(analytics?.byClientStatus?.Lost || 0) ||
-    Number(analytics?.byStage?.CLOSED_LOST || 0) ||
-    sumBdm('lostCount');
+    analytics?.monthLostCount !== undefined
+      ? Number(analytics.monthLostCount || 0)
+      : Number(analytics?.byClientStatus?.Lost || 0) ||
+        Number(analytics?.byStage?.CLOSED_LOST || 0) ||
+        sumBdm('lostCount');
   const won =
-    Number(analytics?.byStage?.CLOSED_WON || 0) ||
-    Number(analytics?.byClientStatus?.Closed || 0) ||
-    sumBdm('closedCount');
+    analytics?.monthWonCount !== undefined
+      ? Number(analytics.monthWonCount || 0)
+      : Number(analytics?.byStage?.CLOSED_WON || 0) ||
+        Number(analytics?.byClientStatus?.Closed || 0) ||
+        sumBdm('closedCount');
   const pendingFu =
-    Number(analytics?.pendingFollowupsCount || 0) ||
-    sumBdm('pendingFollowupsCount');
+    selectedMonth && selectedMonth !== 'ALL' && analytics?.activePendingFollowupsCount !== undefined
+      ? Number(analytics.activePendingFollowupsCount || 0)
+      : Number(analytics?.pendingFollowupsCount ?? analytics?.activePendingFollowupsCount ?? 0) ||
+        sumBdm('pendingFollowupsCount');
   const totalLeads =
-    Number(analytics?.thisMonthCount ?? analytics?.totalLeads ?? 0) ||
-    hot + warm + lost + won;
+    hot + warm + lost + won ||
+    Number(analytics?.totalLeads ?? analytics?.thisMonthCount ?? 0);
 
   const segments = [
     { label: 'Hot', count: hot, color: '#10b981', funnelValue: Number(analytics?.hotFunnelValue || 0) },
@@ -389,7 +400,9 @@ function LmsDonutChart({ analytics }) {
             ) : (
               <>
                 <span className="text-2xl font-extrabold text-slate-900 font-mono leading-none">{totalLeads}</span>
-                <span className="text-[11px] font-semibold text-slate-500 mt-1">This Month</span>
+                <span className="text-[11px] font-semibold text-slate-500 mt-1">
+                  {selectedMonth === 'ALL' ? 'All Time' : selectedMonth || 'This Month'}
+                </span>
               </>
             )}
           </div>
@@ -454,6 +467,8 @@ function LmsDonutChart({ analytics }) {
 export default function AdminVisualDashboard({
   summary = {},
   allDeals = [],
+  chartDeals = null,
+  selectedMonth = '',
   bdmPerformance = [],
   accountsPerformance = [],
   legalPerformance = [],
@@ -554,7 +569,48 @@ export default function AdminVisualDashboard({
   const legalWithoutAgreement = Math.max(0, legalForwardedDeals.length - legalWithAgreement);
   const legalAgreePct = legalForwardedDeals.length > 0 ? Math.round((legalWithAgreement / legalForwardedDeals.length) * 100) : 0;
 
-  const recentDeals = allDeals.slice(0, 6);
+  const recentDeals = (() => {
+    if (!selectedMonth || selectedMonth === 'ALL') {
+      return allDeals.slice(0, 6);
+    }
+    const istOffsetMs = 5.5 * 60 * 60 * 1000;
+    const toIstMonth = (dt) => (dt ? new Date(new Date(dt).getTime() + istOffsetMs).toISOString().slice(0, 7) : '');
+    const sourceDeals = Array.isArray(chartDeals) && chartDeals.length > 0 ? chartDeals : allDeals;
+    const items = [];
+    sourceDeals.forEach((d) => {
+      const createdInMonth = toIstMonth(d.createdAt) === selectedMonth;
+      let collectedInMonth = 0;
+      let latestPayTs = 0;
+      if (Array.isArray(d.payments)) {
+        d.payments
+          .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+          .forEach((p) => {
+            const pDate = p.paymentDate || p.verifiedAt || p.createdAt || d.createdAt;
+            if (toIstMonth(pDate) === selectedMonth) {
+              collectedInMonth += Number(p.amount || 0);
+              const ts = pDate ? new Date(pDate).getTime() : 0;
+              if (ts > latestPayTs) latestPayTs = ts;
+            }
+          });
+      }
+      if (createdInMonth) {
+        items.push({
+          ...d,
+          _displayAmount: Number(d.totalAmount || 0),
+          _isBalanceCollection: false,
+          _sortTs: new Date(d.createdAt).getTime(),
+        });
+      } else if (collectedInMonth > 0) {
+        items.push({
+          ...d,
+          _displayAmount: Math.round(collectedInMonth),
+          _isBalanceCollection: true,
+          _sortTs: latestPayTs,
+        });
+      }
+    });
+    return items.sort((a, b) => (b._sortTs || 0) - (a._sortTs || 0)).slice(0, 6);
+  })();
 
   return (
     <div className="space-y-5">
@@ -659,7 +715,7 @@ export default function AdminVisualDashboard({
               Accounts <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
-          <WeeklyCollectionChart allDeals={allDeals} weeklyLeadCounts={lmsAnalytics?.weeklyLeadCounts} />
+          <WeeklyCollectionChart allDeals={chartDeals || allDeals} weeklyLeadCounts={lmsAnalytics?.weeklyLeadCounts} selectedMonth={selectedMonth} />
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col justify-between space-y-2">
@@ -676,7 +732,7 @@ export default function AdminVisualDashboard({
               Open LMS <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
-          <LmsDonutChart analytics={lmsAnalytics} />
+          <LmsDonutChart analytics={lmsAnalytics} selectedMonth={selectedMonth} />
         </div>
       </div>
 
@@ -1326,8 +1382,15 @@ export default function AdminVisualDashboard({
                 className="p-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 hover:border-slate-300 cursor-pointer transition text-xs space-y-1"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono font-bold text-[11px] text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">{d.dealCode}</span>
-                  <span className="font-mono font-extrabold text-emerald-700">{fmtInr(d.totalAmount)}</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-mono font-bold text-[11px] text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">{d.dealCode}</span>
+                    {d._isBalanceCollection && (
+                      <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[9px] font-bold">
+                        Balance Rcvd
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono font-extrabold text-emerald-700">{fmtInr(d._displayAmount ?? d.totalAmount)}</span>
                 </div>
                 <div className="font-bold text-slate-900 truncate">{d.client?.companyName || 'N/A'}</div>
                 <div className="text-[11px] text-slate-500 truncate">

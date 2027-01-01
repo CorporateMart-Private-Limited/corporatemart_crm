@@ -434,6 +434,10 @@ export default function AdminDashboard({
   const [loading, setLoading] = useState(true);
   const [overviewLoaded, setOverviewLoaded] = useState(false);
   const [dashboardView, setDashboardView] = useState('sales'); // 'sales' | 'operations'
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    return istNow.toISOString().slice(0, 7);
+  });
   const [opsDashboardData, setOpsDashboardData] = useState(null);
   const [opsDashboardLoading, setOpsDashboardLoading] = useState(false);
   const [data, setData] = useState(() => {
@@ -712,15 +716,15 @@ export default function AdminDashboard({
     }
   }, [activeSubTab, dashboardView]);
 
-  const fetchAdminData = async () => {
+  const fetchAdminData = async (monthParam = selectedMonth) => {
     try {
       setLoading(true);
 
       // Parallelize admin overview, clients, leads, and deleted record counts
       const [overviewResult, clientsResult, leadsResult, deletedResult] = await Promise.allSettled([
-        api.get('/dashboard/admin-overview'),
+        api.get('/dashboard/admin-overview', { params: { month: monthParam } }),
         api.get('/dashboard/clients'),
-        api.get('/leads', { params: { monthFilter: 'THIS_MONTH' } }),
+        api.get('/leads', { params: { monthFilter: monthParam === 'ALL' ? 'ALL' : monthParam } }),
         api.get('/dashboard/deleted-records', { params: { type: 'ALL' } }),
       ]);
 
@@ -732,7 +736,7 @@ export default function AdminDashboard({
       }
       
       if (leadsResult.status === 'fulfilled' && leadsResult.value.data) {
-        const totalLeads = leadsResult.value.data.analytics?.thisMonthCount ?? leadsResult.value.data.pagination?.total ?? leadsResult.value.data.analytics?.totalLeads ?? (leadsResult.value.data.leads || []).length;
+        const totalLeads = leadsResult.value.data.pagination?.total ?? leadsResult.value.data.analytics?.thisMonthCount ?? leadsResult.value.data.analytics?.totalLeads ?? (leadsResult.value.data.leads || []).length;
         setLmsCount(totalLeads);
         setLmsAnalytics(leadsResult.value.data.analytics || null);
       }
@@ -815,17 +819,20 @@ export default function AdminDashboard({
   };
 
   useEffect(() => {
-    fetchAdminData();
+    fetchAdminData(selectedMonth);
 
     const handleLmsChanged = (event) => {
-      if (event?.detail?.thisMonthCount !== undefined) {
-        setLmsCount(event.detail.thisMonthCount);
-        if (event.detail.analytics) setLmsAnalytics(event.detail.analytics);
-        return;
+      if (selectedMonth !== 'ALL' && event?.detail?.thisMonthCount !== undefined) {
+        const istCurMonth = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
+        if (selectedMonth === istCurMonth) {
+          setLmsCount(event.detail.thisMonthCount);
+          if (event.detail.analytics) setLmsAnalytics(event.detail.analytics);
+          return;
+        }
       }
-      api.get('/leads', { params: { monthFilter: 'THIS_MONTH' } }).then((res) => {
+      api.get('/leads', { params: { monthFilter: selectedMonth === 'ALL' ? 'ALL' : selectedMonth } }).then((res) => {
         if (res.data) {
-          const totalLeads = res.data.analytics?.thisMonthCount ?? res.data.pagination?.total ?? res.data.analytics?.totalLeads ?? (res.data.leads || []).length;
+          const totalLeads = res.data.pagination?.total ?? res.data.analytics?.thisMonthCount ?? res.data.analytics?.totalLeads ?? (res.data.leads || []).length;
           setLmsCount(totalLeads);
           setLmsAnalytics(res.data.analytics || null);
         }
@@ -833,7 +840,7 @@ export default function AdminDashboard({
     };
 
     const handleGlobalRefresh = () => {
-      fetchAdminData();
+      fetchAdminData(selectedMonth);
     };
 
     window.addEventListener('lms_leads_changed', handleLmsChanged);
@@ -842,7 +849,7 @@ export default function AdminDashboard({
       window.removeEventListener('lms_leads_changed', handleLmsChanged);
       window.removeEventListener('app_refresh_all', handleGlobalRefresh);
     };
-  }, []);
+  }, [selectedMonth]);
 
   // If parent deals update, keep fallback in sync
   useEffect(() => {
@@ -1841,7 +1848,44 @@ export default function AdminDashboard({
                 <span>Operations Dashboard</span>
               </button>
             </div>
-            {dashboardView === 'operations' && (
+            {dashboardView === 'sales' ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {loading && overviewLoaded && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-700">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Loading...</span>
+                  </span>
+                )}
+                <input
+                  type="month"
+                  disabled={loading}
+                  value={selectedMonth === 'ALL' ? '' : selectedMonth}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedMonth(e.target.value);
+                  }}
+                  title="Filter Sales Dashboard by Month"
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-500 focus:outline-none cursor-pointer disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() =>
+                    setSelectedMonth((prev) =>
+                      prev === 'ALL'
+                        ? new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7)
+                        : 'ALL'
+                    )
+                  }
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer disabled:opacity-50 ${
+                    selectedMonth === 'ALL'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  All Time
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
                 onClick={fetchOpsDashboardData}
@@ -1862,10 +1906,20 @@ export default function AdminDashboard({
                 <p className="text-xs text-slate-500">Fetching all deals, LMS analytics, clients, and team metrics</p>
               </div>
             ) : (
-              <div className="space-y-5">
+              <div className="relative space-y-5">
+                {loading && (
+                  <div className="absolute inset-0 z-20 bg-white/60 backdrop-blur-[1px] rounded-2xl flex items-start justify-center pt-24 pointer-events-auto">
+                    <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-slate-200 shadow-md text-xs font-bold text-slate-800">
+                      <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
+                      <span>Updating dashboard for {selectedMonth === 'ALL' ? 'All Time' : selectedMonth}...</span>
+                    </div>
+                  </div>
+                )}
                 <AdminVisualDashboard
                   summary={summary}
-                  allDeals={allDeals}
+                  allDeals={data?.dashboardDeals || allDeals}
+                  chartDeals={allDeals}
+                  selectedMonth={selectedMonth}
                   bdmPerformance={bdmPerformance}
                   accountsPerformance={accountsPerformance}
                   legalPerformance={legalPerformance}
@@ -1888,7 +1942,7 @@ export default function AdminDashboard({
                         <div className="flex items-center gap-2">
                           <Award className="w-4 h-4 text-teal-600" />
                           <h3 className="text-sm font-bold text-slate-900">
-                            BDM Weekly & Monthly Incentives (This Month)
+                            BDM Weekly & Monthly Incentives ({selectedMonth === 'ALL' ? 'Current Month' : selectedMonth})
                           </h3>
                         </div>
                         <p className="text-[11px] text-slate-500 mt-0.5">

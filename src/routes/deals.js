@@ -2045,7 +2045,7 @@ router.post('/:id/preview-invoice', authenticateToken, requireRoles('ACCOUNTS', 
 // -----------------------------------------------------------------------------
 router.post('/:id/accounts-verify', authenticateToken, requireRoles('ACCOUNTS', 'ADMIN'), async (req, res) => {
   try {
-    const { action, notes, transactionRemark } = req.body; // action: 'APPROVE' or 'REJECT'
+    const { action, notes, transactionRemark, skipInvoice } = req.body; // action: 'APPROVE' or 'REJECT'
 
     const deal = await prisma.deal.findUnique({
       where: { id: req.params.id },
@@ -2143,12 +2143,12 @@ router.post('/:id/accounts-verify', authenticateToken, requireRoles('ACCOUNTS', 
         action: 'ACCOUNTS_APPROVED',
         fromStage: deal.stage,
         toStage: 'STAGE_05_LEGAL_VERIFICATION',
-        remarks: `Accounts ${req.user.fullName} verified payment, PAN, and forwarded file to Legal. Notes: ${notes || 'N/A'}${dealRemarkUpdate ? ` | Txn Remark: "${dealRemarkUpdate}"` : ''}`,
+        remarks: `Accounts ${req.user.fullName} verified payment, PAN, and forwarded file to Legal${skipInvoice ? ' (without generating invoice)' : ''}. Notes: ${notes || 'N/A'}${dealRemarkUpdate ? ` | Txn Remark: "${dealRemarkUpdate}"` : ''}`,
       });
 
-      // Auto-generate & email Tax Invoice for Tranche #1 (non-blocking)
+      // Auto-generate & email Tax Invoice for Tranche #1 unless skipped (non-blocking)
       let invoiceResult = null;
-      if (tranche1?.id) {
+      if (!skipInvoice && tranche1?.id) {
         invoiceResult = await generateAndSendInvoiceForPayment({
           dealId: deal.id,
           paymentId: tranche1.id,
@@ -2157,9 +2157,11 @@ router.post('/:id/accounts-verify', authenticateToken, requireRoles('ACCOUNTS', 
       }
 
       return res.json({
-        message: invoiceResult?.invoiceNo
-          ? `Accounts verification approved. Invoice ${invoiceResult.invoiceNo} generated${invoiceResult.emailedTo ? ` & emailed to ${invoiceResult.emailedTo}` : ''}. File forwarded to Legal queue.`
-          : 'Accounts verification approved. File forwarded to Legal queue.',
+        message: skipInvoice
+          ? 'Accounts verification approved without invoice. File forwarded to Legal queue.'
+          : invoiceResult?.invoiceNo
+            ? `Accounts verification approved. Invoice ${invoiceResult.invoiceNo} generated${invoiceResult.emailedTo ? ` & emailed to ${invoiceResult.emailedTo}` : ''}. File forwarded to Legal queue.`
+            : 'Accounts verification approved. File forwarded to Legal queue.',
         invoice: invoiceResult,
       });
     } else if (action === 'REJECT') {

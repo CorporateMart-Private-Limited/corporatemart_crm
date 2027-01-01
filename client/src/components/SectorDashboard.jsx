@@ -19,6 +19,7 @@ import {
   Sparkles,
   Crown,
   ChevronRight,
+  Loader2,
 } from 'lucide-react';
 import api from '../lib/api';
 import OpsManagerVisualDashboard from './OpsManagerVisualDashboard';
@@ -486,18 +487,23 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [teamViewTab, setTeamViewTab] = useState('sales'); // 'sales' | 'pipeline' | 'leads'
+  const [selectedMonth, setSelectedMonth] = useState(() =>
+    new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7)
+  );
 
   const fetchMetrics = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await api.get('/dashboard/sector-metrics');
+      const res = await api.get('/dashboard/sector-metrics', {
+        params: { month: selectedMonth },
+      });
       setData(res.data);
     } catch (err) {
       console.error('Failed to load sector metrics:', err);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedMonth]);
 
   useEffect(() => {
     fetchMetrics();
@@ -547,14 +553,57 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               Business performance overview for{' '}
-              {new Date().toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })} ({currentUser?.role})
+              {selectedMonth === 'ALL'
+                ? 'All Time'
+                : new Date(`${selectedMonth}-01T00:00:00`).toLocaleDateString('en-IN', {
+                    month: 'long',
+                    year: 'numeric',
+                  })}{' '}
+              ({currentUser?.role})
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {loading && data && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-700">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>Loading...</span>
+            </span>
+          )}
           {data.role === 'BDM' && (
             <>
+              <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                <input
+                  type="month"
+                  disabled={loading}
+                  value={selectedMonth === 'ALL' ? '' : selectedMonth}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedMonth(e.target.value);
+                  }}
+                  className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer disabled:opacity-50"
+                  title="Select Month"
+                />
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() =>
+                    setSelectedMonth((prev) =>
+                      prev === 'ALL'
+                        ? new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7)
+                        : 'ALL'
+                    )
+                  }
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold transition cursor-pointer disabled:opacity-50 ${
+                    selectedMonth === 'ALL'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  All Time
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => onNavigateTab?.('lms')}
@@ -1140,9 +1189,18 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
                     onClick={() => onOpenDossier?.(d.id)}
                     className="p-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 hover:border-slate-300 cursor-pointer transition text-xs space-y-1.5"
                   >
-                    <div className="font-mono text-[11px] font-bold text-slate-500">{d.dealCode}</div>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-mono text-[11px] font-bold text-slate-500">{d.dealCode}</span>
+                      {d.isBalanceCollection && (
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[9px] font-bold">
+                          Balance Rcvd
+                        </span>
+                      )}
+                    </div>
                     <div className="font-bold text-slate-900 truncate">{d.companyName}</div>
-                    <div className="font-mono font-extrabold text-emerald-700 text-sm">{fmtInr(d.totalAmount)}</div>
+                    <div className="font-mono font-extrabold text-emerald-700 text-sm">
+                      {fmtInr(d.isBalanceCollection ? d.collectedInMonth : d.totalAmount)}
+                    </div>
                   </div>
                 ))}
               </div>

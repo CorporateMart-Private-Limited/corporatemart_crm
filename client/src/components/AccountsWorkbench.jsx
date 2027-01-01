@@ -242,6 +242,29 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
     }
   };
 
+  const handleApproveWithoutInvoice = async () => {
+    if (!selectedDeal) return;
+    try {
+      setActionLoading(true);
+      setFeedback(null);
+      const res = await api.post(`/deals/${selectedDeal.id}/accounts-verify`, {
+        action: 'APPROVE',
+        notes: approvalNotes,
+        transactionRemark: transactionRemark.trim() || undefined,
+        skipInvoice: true,
+      });
+      toast.success(
+        res.data?.message || `Deal ${selectedDeal.dealCode} forwarded to Legal without invoice!`
+      );
+      await fetchAccountsQueue();
+      onRefreshParent();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Verification failed.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const handleConfirmInvoiceAndForward = async () => {
     if (!selectedDeal || !invoiceConfirmModal) return;
     try {
@@ -1638,15 +1661,27 @@ export default function AccountsWorkbench({ currentUser, queueTab, onQueueTabCha
                         <span>Reject with Discrepancy to BDM</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={handleApprove}
-                        disabled={actionLoading}
-                        className="w-full sm:w-auto px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold shadow-sm flex items-center justify-center gap-2 transition disabled:opacity-50"
-                      >
-                        <Check className="w-4 h-4" />
-                        <span>Verify and Handover Deal to Legal (Stage 04 Clear)</span>
-                      </button>
+                      <div className="flex flex-col sm:flex-row items-center gap-2 w-full sm:w-auto">
+                        <button
+                          type="button"
+                          onClick={handleApproveWithoutInvoice}
+                          disabled={actionLoading}
+                          className="w-full sm:w-auto px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-800 rounded-lg text-xs font-semibold border border-slate-300 shadow-xs flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Forward without Invoice</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleApprove}
+                          disabled={actionLoading}
+                          className="w-full sm:w-auto px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold shadow-sm flex items-center justify-center gap-2 transition disabled:opacity-50"
+                        >
+                          <Check className="w-4 h-4" />
+                          <span>Verify and Handover Deal to Legal (Stage 04 Clear)</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}

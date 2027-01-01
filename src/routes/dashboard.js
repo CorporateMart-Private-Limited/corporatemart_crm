@@ -219,7 +219,17 @@ router.get('/stats', authenticateToken, async (req, res) => {
  */
 router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
   try {
-    const cacheKey = 'admin-overview';
+    const istNowMs = Date.now() + 5.5 * 60 * 60 * 1000;
+    const curMonthIst = new Date(istNowMs).toISOString().slice(0, 7);
+    const rawMonthParam = String(req.query.month || '').trim();
+    const isAllTime = rawMonthParam.toUpperCase() === 'ALL';
+    const selectedMonth = isAllTime
+      ? 'ALL'
+      : /^\d{4}-\d{2}$/.test(rawMonthParam)
+      ? rawMonthParam
+      : curMonthIst;
+
+    const cacheKey = `admin-overview:${selectedMonth}`;
     const cached = adminOverviewCache.get(cacheKey);
     if (!req.query.refresh && cached && Date.now() - cached.timestamp < STATS_CACHE_TTL_MS) {
       return res.json(cached.data);
@@ -277,7 +287,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
                 select: { id: true, fullName: true },
               },
               payments: {
-                select: { id: true, amount: true, status: true, trancheNumber: true, accountName: true, coBdmId: true, splitWithCoBdm: true },
+                select: { id: true, amount: true, status: true, trancheNumber: true, accountName: true, coBdmId: true, splitWithCoBdm: true, paymentDate: true, verifiedAt: true, createdAt: true },
               },
               createdAt: true,
             },
@@ -297,7 +307,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
                 select: { id: true, fullName: true },
               },
               payments: {
-                select: { id: true, amount: true, status: true, trancheNumber: true, accountName: true, coBdmId: true, splitWithCoBdm: true },
+                select: { id: true, amount: true, status: true, trancheNumber: true, accountName: true, coBdmId: true, splitWithCoBdm: true, paymentDate: true, verifiedAt: true, createdAt: true },
               },
               createdAt: true,
             },
@@ -431,10 +441,9 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
       (branchRows || []).map((r) => [r.id, r.salary !== null && r.salary !== undefined ? Number(r.salary) : null])
     );
 
-    // Calendar weeks in current IST month for weekly & monthly incentive calculation
-    const istNowMs = Date.now() + 5.5 * 60 * 60 * 1000;
-    const curMonthIst = new Date(istNowMs).toISOString().slice(0, 7);
-    const [curY, curM] = curMonthIst.split('-').map(Number);
+    // Calendar weeks in selected IST month (or current IST month when ALL) for weekly & monthly incentive calculation
+    const targetMonthForWeeks = isAllTime ? curMonthIst : selectedMonth;
+    const [curY, curM] = targetMonthForWeeks.split('-').map(Number);
     const curFirstDow = new Date(Date.UTC(curY, curM - 1, 1)).getUTCDay();
     const curDaysInMonth = new Date(Date.UTC(curY, curM, 0)).getUTCDate();
     const adminWeekCount = Math.ceil((curFirstDow + curDaysInMonth) / 7);
@@ -446,7 +455,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
     };
     const getWeekIdxAdmin = (dVal) => {
       const ds = toIstDateAdmin(dVal);
-      if (!ds || ds.slice(0, 7) !== curMonthIst) return -1;
+      if (!ds || ds.slice(0, 7) !== targetMonthForWeeks) return -1;
       const dayNum = Number(ds.slice(8, 10));
       return Math.min(adminWeekCount - 1, Math.floor((curFirstDow + dayNum - 1) / 7));
     };
@@ -499,10 +508,12 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         return Array.from(new Set([primaryId, ...dealCoIds].filter(Boolean)));
       };
 
+      let myMonthDealsCount = 0;
       allMyDeals.forEach((d) => {
         const coCount = d.coBdms ? d.coBdms.length : 0;
         const splitCount = 1 + coCount;
         const splitFactor = 1 / splitCount;
+        const dealInSelectedMonth = isAllTime || toIstDateAdmin(d.createdAt).slice(0, 7) === selectedMonth;
 
         // Received amounts only counted after Accounts verification
         const getAccountGstDivisor = (acc) =>
@@ -510,7 +521,8 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         const gstDivisor = getAccountGstDivisor(d.receivingAccount);
 
         let baseVerifiedCollected = 0;
-        let myCollected = 0;
+        let myCollectedAll = 0;
+        let myCollectedSelected = 0;
         if (d.payments && d.payments.length > 0) {
           d.payments
             .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
@@ -520,10 +532,13 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
               const participants = getTrancheParticipants(p, d);
               if (participants.includes(b.id)) {
                 const share = exGst / (participants.length || 1);
-                myCollected += share;
-                const pDate = p.paymentDate || p.verifiedAt || d.createdAt;
+                myCollectedAll += share;
+                const pDate = p.paymentDate || p.verifiedAt || p.createdAt || d.createdAt;
                 const pMonth = toIstDateAdmin(pDate).slice(0, 7);
-                if (pMonth === curMonthIst) {
+                if (isAllTime || pMonth === selectedMonth) {
+                  myCollectedSelected += share;
+                }
+                if (pMonth === targetMonthForWeeks) {
                   monthCollectedForIncentive += share;
                   const wIdx = getWeekIdxAdmin(pDate);
                   if (wIdx >= 0) weeklyCollectedForIncentive[wIdx].achievement += share;
@@ -532,22 +547,26 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
             });
         } else if (d.isAccountsVerified || !['STAGE_01_PAYMENT_RECEIVED', 'STAGE_02_DOCUMENTS_COLLECTED', 'STAGE_04_ACCOUNTS_VERIFICATION', 'STAGE_04_ACCOUNTS_REJECTED'].includes(d.stage)) {
           baseVerifiedCollected = Number(d.amountReceived || 0) / gstDivisor;
-          myCollected = baseVerifiedCollected * splitFactor;
+          myCollectedAll = baseVerifiedCollected * splitFactor;
+          if (dealInSelectedMonth) {
+            myCollectedSelected = myCollectedAll;
+          }
         }
 
-        const baseTotalRevenue = Number(d.totalAmount || 0) / gstDivisor;
-        const basePending = Math.max(0, baseTotalRevenue - baseVerifiedCollected);
+        if (dealInSelectedMonth) {
+          myMonthDealsCount += 1;
+          const baseTotalRevenue = Number(d.totalAmount || 0) / gstDivisor;
+          const basePending = Math.max(0, baseTotalRevenue - baseVerifiedCollected);
+          const myRevenue = baseTotalRevenue * splitFactor;
+          const myPending = basePending * splitFactor;
 
-        // Then divide equally among primary BDM and co-BDMs (half each for 1 co-BDM)
-        const myRevenue = baseTotalRevenue * splitFactor;
-        const myPending = basePending * splitFactor;
+          totalRevenue += myRevenue;
+          totalPending += myPending;
 
-        totalRevenue += myRevenue;
-        totalCollected += myCollected;
-        totalPending += myPending;
-
-        if (d.stage === 'CLOSED') closedDealsCount += 1;
-        else activeDealsCount += 1;
+          if (d.stage === 'CLOSED') closedDealsCount += 1;
+          else activeDealsCount += 1;
+        }
+        totalCollected += isAllTime ? myCollectedAll : myCollectedSelected;
       });
 
       const target = Number(b.salesTarget || 500000);
@@ -573,14 +592,14 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
         leaderName: b.leaderName,
         salesTarget: target,
         incentives,
-        dealsCount: allMyDeals.length,
+        dealsCount: myMonthDealsCount,
         totalRevenue: Math.round(totalRevenue),
         totalCollected: Math.round(totalCollected),
-        totalPending: Math.round(totalPending),
+        totalPending: Math.round(isAllTime ? totalPending : Math.max(0, totalRevenue - totalCollected)),
         achievementPercent,
         closedDealsCount,
         activeDealsCount,
-        avgDealSize: allMyDeals.length > 0 ? Math.round(totalRevenue / allMyDeals.length) : 0,
+        avgDealSize: myMonthDealsCount > 0 ? Math.round(totalRevenue / myMonthDealsCount) : 0,
         isActive: b.isActive,
       };
     });
@@ -687,18 +706,50 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
       };
     });
 
-    const totalRevenue = Math.round(Number(dealAggregates._sum.totalAmount || 0));
-    const totalCollected = Math.round(Number(verifiedPaymentsAgg._sum.amount || 0));
+    const dashboardDeals = isAllTime
+      ? allDealsForStage
+      : allDealsForStage.filter((d) => toIstDateAdmin(d.createdAt).slice(0, 7) === selectedMonth);
+
+    const totalRevenue = isAllTime
+      ? Math.round(Number(dealAggregates._sum.totalAmount || 0))
+      : Math.round(dashboardDeals.reduce((sum, d) => sum + Number(d.totalAmount || 0), 0));
+
+    let totalCollected;
+    if (isAllTime) {
+      totalCollected = Math.round(Number(verifiedPaymentsAgg._sum.amount || 0));
+    } else {
+      let monthCollectedSum = 0;
+      allDealsForStage.forEach((d) => {
+        if (Array.isArray(d.payments) && d.payments.length > 0) {
+          d.payments
+            .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+            .forEach((p) => {
+              const pMonth = toIstDateAdmin(p.paymentDate || p.verifiedAt || p.createdAt || d.createdAt).slice(0, 7);
+              if (pMonth === selectedMonth) {
+                monthCollectedSum += Number(p.amount || 0);
+              }
+            });
+        } else if (
+          d.isAccountsVerified &&
+          toIstDateAdmin(d.createdAt).slice(0, 7) === selectedMonth
+        ) {
+          monthCollectedSum += Number(d.amountReceived || 0);
+        }
+      });
+      totalCollected = Math.round(monthCollectedSum);
+    }
     const totalPending = Math.round(Math.max(0, totalRevenue - totalCollected));
+    const dashboardTotalDeals = dashboardDeals.length;
 
     const overviewPayload = {
+      selectedMonth,
       summary: {
-        totalDeals,
+        totalDeals: dashboardTotalDeals,
         totalClients,
         totalRevenue,
         totalCollected,
         totalPending,
-        avgDealSize: Math.round(Number(dealAggregates._avg.totalAmount || 0)),
+        avgDealSize: dashboardTotalDeals > 0 ? Math.round(totalRevenue / dashboardTotalDeals) : 0,
         collectionRate: totalRevenue > 0 ? Math.round((totalCollected / totalRevenue) * 100) : 0,
       },
       stageMap,
@@ -708,6 +759,7 @@ router.get('/admin-overview', authenticateToken, requireRoles('ADMIN'), async (r
       opsPerformance,
       rmPerformance,
       allDeals: allDealsForStage,
+      dashboardDeals,
       recentDeals,
     };
     adminOverviewCache.set(cacheKey, { timestamp: Date.now(), data: overviewPayload });
@@ -862,6 +914,16 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
     const toIstMonth = (d) => (d ? new Date(new Date(d).getTime() + istOffsetMs).toISOString().slice(0, 7) : '');
 
     if (role === 'BDM') {
+      const rawMonthParam = String(req.query.month || '').trim().toUpperCase();
+      const selectedMonth =
+        rawMonthParam === 'ALL'
+          ? 'ALL'
+          : /^\d{4}-\d{2}$/.test(rawMonthParam)
+            ? rawMonthParam
+            : monthIst;
+      const isAllTime = selectedMonth === 'ALL';
+      const activeCalendarMonth = isAllTime ? monthIst : selectedMonth;
+
       const [userRecord, allBdmUsers, myDeals] = await Promise.all([
         prisma.user.findUnique({ where: { id: userId }, select: { salesTarget: true, fullName: true, leaderName: true } }),
         prisma.user.findMany({
@@ -886,6 +948,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
                 coBdmId: true,
                 splitWithCoBdm: true,
                 paymentDate: true,
+                verifiedAt: true,
                 createdAt: true,
               },
             },
@@ -908,13 +971,13 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
       });
       const isLeader = teamMembers.length > 0;
 
-      const [curY, curM] = monthIst.split('-').map(Number);
+      const [curY, curM] = activeCalendarMonth.split('-').map(Number);
       const curFirstDow = new Date(Date.UTC(curY, curM - 1, 1)).getUTCDay();
       const curDaysInMonth = new Date(Date.UTC(curY, curM, 0)).getUTCDate();
       const curTotalWeeks = Math.ceil((curFirstDow + curDaysInMonth) / 7);
 
       const calcWeekIndex = (dateVal) => {
-        if (!dateVal || toIstMonth(dateVal) !== monthIst) return -1;
+        if (!dateVal || toIstMonth(dateVal) !== activeCalendarMonth) return -1;
         const day = Number(toIstDate(dateVal).slice(8, 10)) || 1;
         return Math.min(curTotalWeeks - 1, Math.floor((curFirstDow + day - 1) / 7));
       };
@@ -943,7 +1006,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         closedDeals: 0,
       };
 
-      const computeMemberDealShare = (d, memberId) => {
+      const computeMemberDealShare = (d, memberId, filterMonth = 'ALL') => {
         const primaryId = d.bdmId;
         const dealCoIds = (d.coBdms || []).map((c) => c.id);
         const dealParticipants = Array.from(new Set([primaryId, ...dealCoIds].filter(Boolean)));
@@ -958,6 +1021,10 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           d.payments
             .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
             .forEach((p) => {
+              if (filterMonth !== 'ALL') {
+                const pMonth = toIstMonth(p.paymentDate || p.verifiedAt || p.createdAt || d.createdAt);
+                if (pMonth !== filterMonth) return;
+              }
               const pDiv =
                 ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
                   ? 1
@@ -976,11 +1043,18 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
               }
             });
         } else if (d.isAccountsVerified && dealParticipants.includes(memberId)) {
-          verified = (Number(d.amountReceived || 0) / gstDiv) / split;
+          if (filterMonth === 'ALL' || toIstMonth(d.createdAt) === filterMonth) {
+            verified = (Number(d.amountReceived || 0) / gstDiv) / split;
+          }
         }
         return { dealNetTotal, verified, participated: dealParticipants.includes(memberId) || verified > 0 };
       };
 
+      const monthDeals = isAllTime
+        ? myDeals
+        : myDeals.filter((d) => toIstMonth(d.createdAt) === selectedMonth);
+
+      const recentDealsList = [];
       myDeals.forEach((d) => {
         const primaryId = d.bdmId;
         const dealCoIds = (d.coBdms || []).map((c) => c.id);
@@ -988,30 +1062,50 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         const split = dealParticipants.length || 1;
         const gstDiv =
           ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(d.receivingAccount || '').trim().toLowerCase()) ? 1 : 1.18;
-        const dealNetTotal = dealParticipants.includes(userId)
-          ? (Number(d.totalAmount || 0) / gstDiv) / split
-          : 0;
-        totalRevenue += dealNetTotal;
+        const inSelectedDealMonth = isAllTime || toIstMonth(d.createdAt) === selectedMonth;
 
-        const wDealIdx = calcWeekIndex(d.createdAt);
-        if (wDealIdx >= 0) weeklyTrend[wDealIdx].deals += 1;
+        if (inSelectedDealMonth) {
+          const dealNetTotal = dealParticipants.includes(userId)
+            ? (Number(d.totalAmount || 0) / gstDiv) / split
+            : 0;
+          totalRevenue += dealNetTotal;
 
-        if (Array.isArray(d.services)) {
-          d.services.forEach((s) => {
-            const name = (s.serviceName || 'Other Service').trim();
-            const fee = (Number(s.serviceFee || 0) / gstDiv) / split;
-            const prev = serviceTotals.get(name) || { name, revenue: 0, count: 0 };
-            prev.revenue += fee;
-            prev.count += 1;
-            serviceTotals.set(name, prev);
-          });
+          const wDealIdx = calcWeekIndex(d.createdAt);
+          if (wDealIdx >= 0) weeklyTrend[wDealIdx].deals += 1;
+
+          if (Array.isArray(d.services)) {
+            d.services.forEach((s) => {
+              const name = (s.serviceName || 'Other Service').trim();
+              const fee = (Number(s.serviceFee || 0) / gstDiv) / split;
+              const prev = serviceTotals.get(name) || { name, revenue: 0, count: 0 };
+              prev.revenue += fee;
+              prev.count += 1;
+              serviceTotals.set(name, prev);
+            });
+          }
+
+          if (d.stage === 'STAGE_04_ACCOUNTS_VERIFICATION') stages.pendingAccounts++;
+          else if (d.stage === 'STAGE_04_ACCOUNTS_REJECTED') stages.accountsRejected++;
+          else if (d.stage === 'STAGE_05_LEGAL_VERIFICATION') stages.pendingLegal++;
+          else if (d.stage === 'STAGE_05_LEGAL_REJECTED') stages.legalRejected++;
+          else if (d.stage === 'STAGE_06_OPERATIONS_PROCESSING') stages.inOperations++;
+          else if (d.stage === 'STAGE_07_SERVICE_COMPLETED') stages.completedServices++;
+          else if (d.stage === 'STAGE_08_FINAL_DOCS_DELIVERED' || d.stage === 'STAGE_09_RM_HANDOVER') stages.pendingRmHandover++;
+          else if (d.stage === 'CLOSED') {
+            stages.closedDeals++;
+            closedWonDeals++;
+          }
         }
 
         let verifiedGross = 0;
+        let collectedInMonthGross = 0;
+        let latestPayTs = 0;
         if (d.payments?.length > 0) {
           d.payments
             .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
             .forEach((p) => {
+              const pDate = p.paymentDate || p.verifiedAt || d.createdAt;
+              if (!isAllTime && toIstMonth(pDate) !== selectedMonth) return;
               const pDiv =
                 ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(p.accountName || d.receivingAccount || '').trim().toLowerCase())
                   ? 1
@@ -1028,30 +1122,35 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
               if (participants.includes(userId)) {
                 const share = exGst / (participants.length || 1);
                 verifiedGross += share;
-                const wPayIdx = calcWeekIndex(p.paymentDate || p.createdAt || d.createdAt);
+                collectedInMonthGross += Number(p.amount || 0) / (participants.length || 1);
+                const ts = pDate ? new Date(pDate).getTime() : 0;
+                if (ts > latestPayTs) latestPayTs = ts;
+                const wPayIdx = calcWeekIndex(pDate);
                 if (wPayIdx >= 0) weeklyTrend[wPayIdx].achievement += share;
               }
             });
-        } else if (d.isAccountsVerified && dealParticipants.includes(userId)) {
+        } else if (d.isAccountsVerified && dealParticipants.includes(userId) && inSelectedDealMonth) {
           verifiedGross = (Number(d.amountReceived || 0) / gstDiv) / split;
+          collectedInMonthGross = Number(d.amountReceived || 0) / split;
           const wPayIdx = calcWeekIndex(d.createdAt);
           if (wPayIdx >= 0) weeklyTrend[wPayIdx].achievement += verifiedGross;
         }
         achievement += verifiedGross;
-        if (toIstMonth(d.createdAt) === monthIst) {
-          monthAchievement += verifiedGross;
-        }
+        monthAchievement += verifiedGross;
 
-        if (d.stage === 'STAGE_04_ACCOUNTS_VERIFICATION') stages.pendingAccounts++;
-        else if (d.stage === 'STAGE_04_ACCOUNTS_REJECTED') stages.accountsRejected++;
-        else if (d.stage === 'STAGE_05_LEGAL_VERIFICATION') stages.pendingLegal++;
-        else if (d.stage === 'STAGE_05_LEGAL_REJECTED') stages.legalRejected++;
-        else if (d.stage === 'STAGE_06_OPERATIONS_PROCESSING') stages.inOperations++;
-        else if (d.stage === 'STAGE_07_SERVICE_COMPLETED') stages.completedServices++;
-        else if (d.stage === 'STAGE_08_FINAL_DOCS_DELIVERED' || d.stage === 'STAGE_09_RM_HANDOVER') stages.pendingRmHandover++;
-        else if (d.stage === 'CLOSED') {
-          stages.closedDeals++;
-          closedWonDeals++;
+        if (inSelectedDealMonth || (!isAllTime && collectedInMonthGross > 0)) {
+          const isBalanceCollection = !inSelectedDealMonth && collectedInMonthGross > 0;
+          recentDealsList.push({
+            id: d.id,
+            dealCode: d.dealCode,
+            companyName: d.client?.companyName || 'N/A',
+            stage: d.stage,
+            totalAmount: Number(d.totalAmount || 0),
+            collectedInMonth: Math.round(collectedInMonthGross),
+            isBalanceCollection,
+            createdAt: d.createdAt,
+            _sortTs: isBalanceCollection ? latestPayTs : new Date(d.createdAt).getTime(),
+          });
         }
       });
 
@@ -1132,7 +1231,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           SELECT "id", "bdmName1", "bdmName2", "createdById", "clientStatus", "leadStatus", "closerStatus", "dealValue", "meetingStatus", "followUps", "nextFollowUpDate", "meetingDate", "createdAt"
           FROM "leads"
         `);
-        const ownLeads = rawLeads.filter((l) => {
+        const allOwnLeads = rawLeads.filter((l) => {
           const b1 = (l.bdmName1 || '').toLowerCase().trim();
           const b2 = (l.bdmName2 || '').toLowerCase().trim();
           return (
@@ -1141,7 +1240,16 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
             (cleanName && b2 && (b2.includes(cleanName) || cleanName.includes(b2)))
           );
         });
+        const ownLeads = isAllTime
+          ? allOwnLeads
+          : allOwnLeads.filter((l) => toIstMonth(l.createdAt) === selectedMonth);
         lms.totalLeads = ownLeads.length;
+        allOwnLeads.forEach((l) => {
+          if (isLeadOverdue(l)) {
+            lms.pendingFollowups++;
+            lms.pendingFollowupsFunnelValue += Number(l.dealValue || 0) || 0;
+          }
+        });
         ownLeads.forEach((l) => {
           const wLeadIdx = calcWeekIndex(l.createdAt);
           if (wLeadIdx >= 0) weeklyTrend[wLeadIdx].leads += 1;
@@ -1171,10 +1279,6 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           if (['Google/Team Meet', 'Conference Call', 'Physical Meeting'].includes(l.meetingStatus)) {
             lms.meetingsScheduled++;
           }
-          if (isLeadOverdue(l)) {
-            lms.pendingFollowups++;
-            lms.pendingFollowupsFunnelValue += val;
-          }
         });
         lms.conversionRate = lms.totalLeads > 0 ? Math.round((lms.convertedLeads / lms.totalLeads) * 100) : 0;
       } catch (err) {
@@ -1203,6 +1307,9 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
                 trancheNumber: true,
                 coBdmId: true,
                 splitWithCoBdm: true,
+                paymentDate: true,
+                verifiedAt: true,
+                createdAt: true,
               },
             },
             coBdms: { select: { id: true } },
@@ -1233,8 +1340,9 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           let mRemainingDealsAmount = 0;
           let mTotalDealsAmount = 0;
           teamDeals.forEach((d) => {
-            const share = computeMemberDealShare(d, m.id);
-            if (share.participated) {
+            const share = computeMemberDealShare(d, m.id, selectedMonth);
+            const dealInMonth = isAllTime || toIstMonth(d.createdAt) === selectedMonth;
+            if (dealInMonth && share.participated) {
               const dealParticipants = Array.from(
                 new Set([
                   d.bdm?.id || d.bdmId,
@@ -1260,7 +1368,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           const mStatus = mPercent >= 100 ? 'Target Hit' : mPercent >= 70 ? 'On Track' : 'Need Focus';
 
           const mClean = cleanBdmName(m.fullName);
-          const mLeads = rawLeads.filter((l) => {
+          const mAllLeads = rawLeads.filter((l) => {
             const b1 = (l.bdmName1 || '').toLowerCase().trim();
             const b2 = (l.bdmName2 || '').toLowerCase().trim();
             return (
@@ -1269,10 +1377,16 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
               (mClean && b2 && (b2.includes(mClean) || mClean.includes(b2)))
             );
           });
+          const mLeads = isAllTime
+            ? mAllLeads
+            : mAllLeads.filter((l) => toIstMonth(l.createdAt) === selectedMonth);
           let mHot = 0;
           let mConverted = 0;
           let mPendingFollowups = 0;
           let mTotalFunnelValue = 0;
+          mAllLeads.forEach((l) => {
+            if (isLeadOverdue(l)) mPendingFollowups++;
+          });
           mLeads.forEach((l) => {
             const ls = (l.leadStatus || 'OPEN').toUpperCase();
             const cs = (l.clientStatus || 'warm').toLowerCase().trim();
@@ -1282,7 +1396,6 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
               mTotalFunnelValue += Number(l.dealValue || 0) || 0;
               if (cs === 'hot') mHot++;
             }
-            if (isLeadOverdue(l)) mPendingFollowups++;
           });
 
           return {
@@ -1331,6 +1444,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
 
       return res.json({
         role,
+        selectedMonth,
         isLeader,
         incentives: bdmIncentives,
         teamSummary,
@@ -1346,21 +1460,17 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
           monthAchievement: Math.round(monthAchievement),
           pending,
           progressPercent,
-          totalDeals: myDeals.length,
-          activeDeals: myDeals.length - closedWonDeals,
+          totalDeals: monthDeals.length,
+          activeDeals: monthDeals.length - closedWonDeals,
           closedWonDeals,
-          avgDealSize: myDeals.length > 0 ? Math.round(totalRevenue / myDeals.length) : 0,
+          avgDealSize: monthDeals.length > 0 ? Math.round(totalRevenue / monthDeals.length) : 0,
         },
         lms,
         stages,
-        recentDeals: myDeals.slice(0, 5).map((d) => ({
-          id: d.id,
-          dealCode: d.dealCode,
-          companyName: d.client?.companyName || 'N/A',
-          stage: d.stage,
-          totalAmount: Number(d.totalAmount || 0),
-          createdAt: d.createdAt,
-        })),
+        recentDeals: recentDealsList
+          .sort((a, b) => (b._sortTs || 0) - (a._sortTs || 0))
+          .slice(0, 5)
+          .map(({ _sortTs, ...rest }) => rest),
       });
     }
 

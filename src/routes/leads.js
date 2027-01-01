@@ -679,7 +679,7 @@ async function processTodayFollowUpEmails({ force = false } = {}) {
 
     let sentCount = 0;
     for (const lead of candidateLeads) {
-      const status = getLeadFollowUpStatus(lead, todayStr);
+      const status = getLeadOverdueStatus(lead, todayStr);
       if (status.targetDateStr === todayStr) {
         const bdmKey = (lead.bdmName1 || '').trim().toLowerCase();
         const bdmUser = bdmByName.get(bdmKey) || null;
@@ -971,9 +971,12 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       lostFunnelValue: 0,
       pendingFollowupsFunnelValue: 0,
       convertedFunnelValue: 0,
+      monthLostCount: 0,
+      monthWonCount: 0,
       weeklyLeadCounts: (() => {
         const curYm = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
-        const [y, m] = curYm.split('-').map(Number);
+        const targetYm = /^\d{4}-\d{2}$/.test(monthFilter || '') ? monthFilter : curYm;
+        const [y, m] = targetYm.split('-').map(Number);
         const firstDow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
         const daysInM = new Date(Date.UTC(y, m, 0)).getUTCDate();
         return Array(Math.ceil((firstDow + daysInM) / 7)).fill(0);
@@ -1226,16 +1229,24 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
         }
       }
 
-      // Count weekly leads created in the current IST month (real calendar weeks Sun-Sat, incl. closed/won)
+      // Count weekly leads created in the target IST month (real calendar weeks Sun-Sat, incl. closed/won)
       if (l.createdAt) {
         const createdIst = toIstDateStr(l.createdAt);
         const curYm = toIstDateStr(new Date()).slice(0, 7);
-        if (createdIst && createdIst.slice(0, 7) === curYm) {
-          const [y, m] = curYm.split('-').map(Number);
+        const targetYm = /^\d{4}-\d{2}$/.test(monthFilter || '') ? monthFilter : curYm;
+        if (createdIst && createdIst.slice(0, 7) === targetYm) {
+          const [y, m] = targetYm.split('-').map(Number);
           const firstDow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
           const day = Number(createdIst.slice(8, 10)) || 1;
           const wIdx = Math.min(analytics.weeklyLeadCounts.length - 1, Math.floor((firstDow + day - 1) / 7));
           analytics.weeklyLeadCounts[wIdx] += 1;
+        }
+      }
+      if (matchesActiveMonth && matchesTableFilter) {
+        if (stage === 'CLOSED_WON' || rawCs === 'closed') {
+          analytics.monthWonCount += 1;
+        } else if (stage === 'CLOSED_LOST' || rawCs === 'lost') {
+          analytics.monthLostCount += 1;
         }
       }
       if (matchesActiveMonth && matchesTableFilter && isClosedHidden && val > 0) {

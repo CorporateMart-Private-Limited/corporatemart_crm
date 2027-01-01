@@ -197,15 +197,24 @@ async function ensureInvoicesTable() {
   invoicesTableReady = true;
 }
 
+const INVOICE_PREFIX_CONFIG = {
+  CPL: { separator: '/', startAt: 802, padLength: 0 },
+  CMA: { separator: '-', startAt: 13, padLength: 0 },
+  TPL: { separator: '-', startAt: 160, padLength: 0 },
+  CMS: { separator: '/', startAt: 1, padLength: 3 },
+};
+
 async function getNextInvoiceNumber(prefix) {
   await ensureInvoicesTable();
+  const cfg = INVOICE_PREFIX_CONFIG[prefix] || { separator: '/', startAt: 1, padLength: 3 };
   const rows = await prisma.$queryRawUnsafe(
     `SELECT COALESCE(MAX("seqNo"), 0)::int AS max_seq FROM "invoices" WHERE "prefix" = $1`,
     prefix
   );
-  const nextSeq = Number(rows?.[0]?.max_seq || 0) + 1;
-  const padded = String(nextSeq).padStart(3, '0');
-  return { seqNo: nextSeq, invoiceNo: `${prefix}/${padded}` };
+  const maxSeq = Number(rows?.[0]?.max_seq || 0);
+  const nextSeq = Math.max(maxSeq + 1, cfg.startAt);
+  const numStr = cfg.padLength > 0 ? String(nextSeq).padStart(cfg.padLength, '0') : String(nextSeq);
+  return { seqNo: nextSeq, invoiceNo: `${prefix}${cfg.separator}${numStr}` };
 }
 
 /**
