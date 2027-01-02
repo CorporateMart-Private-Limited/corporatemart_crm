@@ -469,6 +469,7 @@ export default function AdminVisualDashboard({
   allDeals = [],
   chartDeals = null,
   selectedMonth = '',
+  selectedBranch = 'ALL',
   bdmPerformance = [],
   accountsPerformance = [],
   legalPerformance = [],
@@ -528,8 +529,22 @@ export default function AdminVisualDashboard({
   ];
   const maxStageVal = Math.max(1, ...stageBars.map((s) => s.count));
 
-  // All BDMs sorted by collected amount
-  const topBdms = [...bdmPerformance]
+  // Filter BDMs by selected branch ('ALL' = Both Branches, 'Ahmedabad', 'Chennai')
+  const branchBdms =
+    !selectedBranch || selectedBranch === 'ALL'
+      ? bdmPerformance
+      : bdmPerformance.filter(
+          (b) => String(b.branch || 'Ahmedabad').trim().toLowerCase() === selectedBranch.toLowerCase()
+        );
+  const branchLabel =
+    !selectedBranch || selectedBranch === 'ALL' ? 'Both Branches' : `${selectedBranch} Branch`;
+  const totalBranchTarget = branchBdms.reduce((s, b) => s + Number(b.salesTarget || 0), 0);
+  const totalBranchAchievement = branchBdms.reduce((s, b) => s + Number(b.totalCollected || 0), 0);
+  const branchAchievementPercent =
+    totalBranchTarget > 0 ? Math.round((totalBranchAchievement / totalBranchTarget) * 100) : 0;
+
+  // All BDMs in selected branch sorted by collected amount
+  const topBdms = [...branchBdms]
     .sort((a, b) => Number(b.totalCollected || 0) - Number(a.totalCollected || 0));
 
   // Ops aggregates
@@ -728,7 +743,7 @@ export default function AdminVisualDashboard({
       {/* Row 1: 4 Executive KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div
-          onClick={() => onNavigateTab?.('deals')}
+          onClick={() => onNavigateTab?.('bdm')}
           className="rounded-2xl border p-5 shadow-2xs cursor-pointer hover:shadow-xs transition space-y-2.5"
           style={{ background: 'linear-gradient(135deg, #eff6ff 0%, #ffffff 70%)', borderColor: '#bfdbfe' }}
         >
@@ -737,18 +752,18 @@ export default function AdminVisualDashboard({
               <Briefcase className="w-5 h-5" />
             </div>
             <div className="text-right min-w-0">
-              <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#1d4ed8' }}>Total Deal Value</div>
-              <div className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums truncate">{fmtInr(totalRevenue)}</div>
+              <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#1d4ed8' }}>Total Branch Target</div>
+              <div className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums truncate">{fmtInr(totalBranchTarget)}</div>
             </div>
           </div>
           <div className="flex items-center justify-between text-xs font-medium" style={{ color: '#1d4ed8' }}>
-            <span><strong>{allDeals.length}</strong> total deals</span>
-            <span className="font-mono">Avg: ₹{fmtShort(allDeals.length > 0 ? totalRevenue / allDeals.length : 0)}</span>
+            <span><strong>{branchLabel}</strong></span>
+            <span><strong>{branchBdms.length}</strong> BDMs</span>
           </div>
         </div>
 
         <div
-          onClick={() => onNavigateTab?.('accounts')}
+          onClick={() => onNavigateTab?.('bdm')}
           className="rounded-2xl border p-5 shadow-2xs cursor-pointer hover:shadow-xs transition space-y-2.5"
           style={{ background: 'linear-gradient(135deg, #ecfdf5 0%, #ffffff 70%)', borderColor: '#a7f3d0' }}
         >
@@ -757,15 +772,15 @@ export default function AdminVisualDashboard({
               <IndianRupee className="w-5 h-5" />
             </div>
             <div className="text-right min-w-0">
-              <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#047857' }}>Total Collected</div>
-              <div className="text-2xl font-extrabold font-mono tabular-nums truncate" style={{ color: '#064e3b' }}>{fmtInr(totalCollected)}</div>
+              <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#047857' }}>Total Branch Achievement</div>
+              <div className="text-2xl font-extrabold font-mono tabular-nums truncate" style={{ color: '#064e3b' }}>{fmtInr(totalBranchAchievement)}</div>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ backgroundColor: '#d1fae5' }}>
-              <div className="h-full rounded-full" style={{ width: `${Math.min(100, collectionRate)}%`, backgroundColor: '#059669' }} />
+              <div className="h-full rounded-full" style={{ width: `${Math.min(100, branchAchievementPercent)}%`, backgroundColor: '#059669' }} />
             </div>
-            <span className="text-xs font-bold font-mono" style={{ color: '#047857' }}>{collectionRate}%</span>
+            <span className="text-xs font-bold font-mono" style={{ color: '#047857' }}>{branchAchievementPercent}%</span>
           </div>
         </div>
 

@@ -435,6 +435,7 @@ export default function AdminDashboard({
   const [loading, setLoading] = useState(true);
   const [overviewLoaded, setOverviewLoaded] = useState(false);
   const [dashboardView, setDashboardView] = useState('sales'); // 'sales' | 'operations'
+  const [selectedBranch, setSelectedBranch] = useState('ALL'); // 'ALL' | 'Ahmedabad' | 'Chennai'
   const [selectedMonth, setSelectedMonth] = useState(() => {
     const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
     return istNow.toISOString().slice(0, 7);
@@ -1871,6 +1872,16 @@ export default function AdminDashboard({
                     <span>Loading...</span>
                   </span>
                 )}
+                <select
+                  value={selectedBranch}
+                  onChange={(e) => setSelectedBranch(e.target.value)}
+                  title="Filter Sales Dashboard by Branch"
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-500 focus:outline-none cursor-pointer"
+                >
+                  <option value="ALL">Both Branches</option>
+                  <option value="Ahmedabad">Ahmedabad</option>
+                  <option value="Chennai">Chennai</option>
+                </select>
                 <input
                   type="month"
                   disabled={loading}
@@ -1935,6 +1946,7 @@ export default function AdminDashboard({
                   allDeals={data?.dashboardDeals || allDeals}
                   chartDeals={allDeals}
                   selectedMonth={selectedMonth}
+                  selectedBranch={selectedBranch}
                   bdmPerformance={bdmPerformance}
                   accountsPerformance={accountsPerformance}
                   legalPerformance={legalPerformance}
@@ -2106,7 +2118,39 @@ export default function AdminDashboard({
                 const legalAgreePct = legalForwardedDeals.length > 0 ? Math.round((legalWithAgreement / legalForwardedDeals.length) * 100) : 0;
 
                 return (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-4">
+                    {/* Moved from Sales Dashboard: Total Deal Value */}
+                    <div
+                      onClick={() => setActiveSubTab('deals')}
+                      className="rounded-2xl border p-5 shadow-2xs cursor-pointer hover:shadow-xs transition flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      style={{ background: 'linear-gradient(135deg, #eff6ff 0%, #ffffff 70%)', borderColor: '#bfdbfe' }}
+                    >
+                      <div className="flex items-center gap-3.5">
+                        <div className="w-11 h-11 rounded-xl text-white flex items-center justify-center shadow-xs shrink-0" style={{ backgroundColor: '#2563eb' }}>
+                          <Briefcase className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#1d4ed8' }}>Total Deal Value</div>
+                          <div className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums">
+                            ₹{Math.round(Number(summary.totalRevenue || 0)).toLocaleString('en-IN')}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-4 text-xs font-medium" style={{ color: '#1d4ed8' }}>
+                        <span><strong>{(data?.dashboardDeals || allDeals).length}</strong> deals</span>
+                        <span className="font-mono">
+                          Avg: ₹{(() => {
+                            const cnt = (data?.dashboardDeals || allDeals).length;
+                            const avg = cnt > 0 ? Number(summary.totalRevenue || 0) / cnt : 0;
+                            if (avg >= 100000) return `${(avg / 100000).toFixed(1)}L`;
+                            if (avg >= 1000) return `${Math.round(avg / 1000)}k`;
+                            return Math.round(avg);
+                          })()}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     {/* Accounts Desk */}
                     <div
                       onClick={() => setActiveSubTab('accounts')}
@@ -2197,6 +2241,7 @@ export default function AdminDashboard({
                         <span>RM Staff: <strong className="text-slate-800">{rmPerformance.length}</strong></span>
                       </div>
                     </div>
+                  </div>
                   </div>
                 );
               })()}
