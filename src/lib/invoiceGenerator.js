@@ -269,11 +269,15 @@ async function getNextInvoiceNumber(prefix) {
   await ensureInvoicesTable();
   const cfg = INVOICE_PREFIX_CONFIG[prefix] || { separator: '/', startAt: 1, padLength: 3 };
   const rows = await prisma.$queryRawUnsafe(
-    `SELECT COALESCE(MAX("seqNo"), 0)::int AS max_seq FROM "invoices" WHERE "prefix" = $1`,
-    prefix
+    `SELECT "seqNo"::int AS seq_no FROM "invoices" WHERE "prefix" = $1 AND "seqNo" >= $2 ORDER BY "seqNo" ASC`,
+    prefix,
+    cfg.startAt
   );
-  const maxSeq = Number(rows?.[0]?.max_seq || 0);
-  const nextSeq = Math.max(maxSeq + 1, cfg.startAt);
+  const used = new Set((rows || []).map((r) => Number(r.seq_no)));
+  let nextSeq = cfg.startAt;
+  while (used.has(nextSeq)) {
+    nextSeq += 1;
+  }
   const numStr = cfg.padLength > 0 ? String(nextSeq).padStart(cfg.padLength, '0') : String(nextSeq);
   return { seqNo: nextSeq, invoiceNo: `${prefix}${cfg.separator}${numStr}` };
 }
@@ -827,7 +831,7 @@ async function previewInvoiceForPayment({ dealId, paymentId }) {
  * Generate, store, record, and email the invoice for a newly verified payment.
  * Safe/idempotent: skips if an invoice already exists for this paymentId.
  */
-async function generateAndSendInvoiceForPayment({ dealId, paymentId, actorUserId }) {
+async function generateAndSendInvoiceForPayment({ dealId, paymentId, actorUserId, sendEmailToClient = true }) {
   try {
     const ctx = await prepareInvoiceContext({ dealId, paymentId });
     if (ctx.skipped) {
@@ -890,7 +894,7 @@ async function generateAndSendInvoiceForPayment({ dealId, paymentId, actorUserId
     let emailedTo = null;
     let emailedAt = null;
     const clientEmail = (deal.client?.email || '').trim();
-    if (clientEmail && clientEmail.includes('@')) {
+    if (sendEmailToClient && clientEmail && clientEmail.includes('@')) {
       try {
         await sendEmail({
           to: clientEmail,
@@ -959,9 +963,72 @@ async function generateAndSendInvoiceForPayment({ dealId, paymentId, actorUserId
   }
 }
 
+/**
+ * When a deal's receiving account changes, release any existing invoice number(s)
+ * allocated under the old account and attach new invoice number(s) under the new account.
+ */
+async function reallocateInvoicesForDealAccountChange({ dealId, newAccount, actorUserId }) {
+  await ensureInvoicesTable();
+  const newSeller = getSellerProfile(newAccount);
+  const existingInvoices = await prisma.$queryRawUnsafe(
+    `SELECT * FROM "invoices" WHERE "dealId" = $1 ORDER BY "trancheNumber" ASC, "createdAt" ASC`,
+    dealId
+  );
+
+  if (!existingInvoices || existingInvoices.length === 0) {
+    return { reallocated: [] };
+  }
+
+  const reallocated = [];
+  for (const inv of existingInvoices) {
+    if (inv.prefix === newSeller.prefix) {
+      continue;
+    }
+
+    const oldInvoiceNo = inv.invoiceNo;
+    const oldPrefix = inv.prefix;
+    const oldFileName = inv.fileName;
+
+    // 1. Delete old invoice row so the old account's invoice number is immediately released for reuse
+    await prisma.$executeRawUnsafe(`DELETE FROM "invoices" WHERE "id" = $1`, inv.id);
+
+    // 2. Remove stale document entry if one was stored for the old invoice PDF
+    if (oldFileName) {
+      await prisma.document.deleteMany({
+        where: {
+          dealId,
+          fileName: oldFileName,
+        },
+      }).catch(() => {});
+    }
+
+    // 3. Allocate the new account's next invoice number, regenerate PDF, and store in "invoices"
+    const gen = await generateAndSendInvoiceForPayment({
+      dealId,
+      paymentId: inv.paymentId,
+      actorUserId,
+      sendEmailToClient: false,
+    });
+
+    reallocated.push({
+      paymentId: inv.paymentId,
+      trancheNumber: inv.trancheNumber,
+      releasedInvoiceNo: oldInvoiceNo,
+      releasedPrefix: oldPrefix,
+      newInvoiceNo: gen?.invoiceNo || null,
+      newPrefix: newSeller.prefix,
+      success: Boolean(gen?.success),
+      error: gen?.error || null,
+    });
+  }
+
+  return { reallocated };
+}
+
 module.exports = {
   generateAndSendInvoiceForPayment,
   previewInvoiceForPayment,
+  reallocateInvoicesForDealAccountChange,
   buildInvoicePdfBuffer,
   numberToIndianWords,
   ensureInvoicesTable,

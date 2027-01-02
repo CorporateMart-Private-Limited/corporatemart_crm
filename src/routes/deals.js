@@ -4213,10 +4213,49 @@ router.patch('/:id/receiving-account', authenticateToken, requireRoles('ADMIN', 
       });
     });
 
+    let reallocatedInvoices = [];
+    if (previousAccount.toLowerCase() !== cleanAccount.toLowerCase()) {
+      try {
+        const { reallocateInvoicesForDealAccountChange } = require('../lib/invoiceGenerator');
+        const result = await reallocateInvoicesForDealAccountChange({
+          dealId: existing.id,
+          newAccount: cleanAccount,
+          actorUserId: req.user.id,
+        });
+        reallocatedInvoices = result.reallocated || [];
+      } catch (invErr) {
+        console.error('Failed to reallocate invoices on receiving account change:', invErr.message);
+      }
+    }
+
+    if (reallocatedInvoices.length > 0) {
+      const summaryText = reallocatedInvoices
+        .map((r) => `${r.releasedInvoiceNo} released → ${r.newInvoiceNo || 'reallocation failed'}`)
+        .join(', ');
+      await prisma.auditLog.create({
+        data: {
+          dealId: existing.id,
+          userId: req.user.id,
+          action: 'INVOICE_REALLOCATED',
+          fromStage: existing.stage,
+          toStage: existing.stage,
+          remarks: `Invoices updated for account change to "${cleanAccount}": ${summaryText}.`,
+        },
+      }).catch(() => {});
+    }
+
+    const invoiceNote =
+      reallocatedInvoices.length > 0
+        ? ` Invoices updated: ${reallocatedInvoices
+            .map((r) => `${r.releasedInvoiceNo} → ${r.newInvoiceNo || 'failed'}`)
+            .join(', ')}.`
+        : '';
+
     return res.json({
       success: true,
       receivingAccount: cleanAccount,
-      message: `Receiving account updated to "${cleanAccount}".`,
+      reallocatedInvoices,
+      message: `Receiving account updated to "${cleanAccount}".${invoiceNote}`,
     });
   } catch (err) {
     console.error('Update receiving account failed:', err);
