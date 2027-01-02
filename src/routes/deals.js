@@ -1625,11 +1625,11 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
       return res.status(400).json({ error: 'Total deal amount must be greater than zero.' });
     }
 
-    if (receivedVal <= 0) {
+    if (!isExtraTrancheEdit && receivedVal <= 0) {
       return res.status(400).json({ error: 'Amount received must be greater than zero.' });
     }
 
-    if (totalSettledVal > totalVal + 0.01) {
+    if (!isExtraTrancheEdit && totalSettledVal > totalVal + 0.01) {
       return res.status(400).json({ error: 'Prior collected amount + current amount received cannot exceed total deal amount.' });
     }
 

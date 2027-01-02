@@ -847,6 +847,77 @@ export default function SectorDashboard({ currentUser, onNavigateTab, onOpenDoss
             </div>
           </div>
 
+          {/* Row 3.25: Monthly Prospects Target (BDM: 40) / Monthly Meetings Target (Leader: 150) */}
+          {data.prospectTarget && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+                    <Target className="w-4.5 h-4.5 text-emerald-700" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm font-bold text-slate-900">{data.prospectTarget.label}</h3>
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 font-mono">
+                        {data.prospectTarget.month}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {data.prospectTarget.type === 'MEETINGS'
+                        ? 'Includes both Meetings & Conference Calls (preserved even if released)'
+                        : 'Qualified Docs & Meeting proof leads (preserved even if released)'}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-left sm:text-right">
+                  <div className="text-xl font-extrabold font-mono text-slate-900">
+                    {data.prospectTarget.achieved}{' '}
+                    <span className="text-sm font-semibold text-slate-400">/ {data.prospectTarget.target}</span>
+                  </div>
+                  <div className="text-[11px] font-semibold text-emerald-700">
+                    {data.prospectTarget.remaining === 0
+                      ? 'Target Achieved!'
+                      : `${data.prospectTarget.remaining} remaining`}
+                  </div>
+                </div>
+              </div>
+              <div className="w-full h-3 rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    data.prospectTarget.percent >= 100
+                      ? 'bg-emerald-600'
+                      : data.prospectTarget.percent >= 60
+                        ? 'bg-blue-600'
+                        : 'bg-amber-500'
+                  }`}
+                  style={{ width: `${Math.min(100, data.prospectTarget.percent)}%` }}
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                {data.prospectTarget.type === 'MEETINGS' ? (
+                  <div className="flex items-center gap-4">
+                    <span>
+                      Meetings: <strong className="font-mono text-slate-900">{data.prospectTarget.breakdown?.meetings ?? 0}</strong>
+                    </span>
+                    <span>
+                      Conference Calls: <strong className="font-mono text-slate-900">{data.prospectTarget.breakdown?.conferenceCalls ?? 0}</strong>
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-4">
+                    <span>
+                      Docs Collected: <strong className="font-mono text-slate-900">{data.prospectTarget.breakdown?.docs ?? 0}</strong>
+                    </span>
+                    <span>
+                      Meetings: <strong className="font-mono text-slate-900">{data.prospectTarget.breakdown?.meetings ?? 0}</strong>
+                    </span>
+                  </div>
+                )}
+                <span className="font-mono font-bold text-slate-900">{data.prospectTarget.percent}%</span>
+              </div>
+            </div>
+          )}
+
           {/* Row 3.5: Branch-Wise Weekly & Monthly Incentive Breakdown */}
           {data.incentives && (
             <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">

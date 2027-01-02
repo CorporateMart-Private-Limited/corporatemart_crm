@@ -198,7 +198,7 @@ export default function OverdueLeadsPoolTab({ bdmList = [], onCountsChange }) {
             <h2 className="text-base font-extrabold text-slate-900">Overdue Leads Pool (Released Leads)</h2>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Leads that are 1+ day overdue are automatically released from BDM lists so their phone &amp; company name can be reused, while preserving original BDM attribution and qualified prospect counts.
+            Hot leads (5 days) and Warm leads (11 days) are automatically released from BDM lists so their phone &amp; company name can be reused, while preserving original BDM attribution and qualified prospect counts.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

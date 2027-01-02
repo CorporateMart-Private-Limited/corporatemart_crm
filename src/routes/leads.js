@@ -520,7 +520,10 @@ async function ensureLeadsTable() {
         ALTER TABLE "leads" ADD COLUMN IF NOT EXISTS "hotMarkedAt" TIMESTAMPTZ;
       `);
       await prisma.$executeRawUnsafe(`
-        ALTER TABLE "overdue_leads_pool" ADD COLUMN IF NOT EXISTS "removalReason" TEXT DEFAULT 'FOLLOW_UP_OVERDUE';
+        ALTER TABLE "leads" ADD COLUMN IF NOT EXISTS "warmMarkedAt" TIMESTAMPTZ;
+      `);
+      await prisma.$executeRawUnsafe(`
+        ALTER TABLE "overdue_leads_pool" ADD COLUMN IF NOT EXISTS "removalReason" TEXT DEFAULT 'WARM_EXPIRED_11D';
       `);
     } catch (e) {
       // Columns might already exist
@@ -829,31 +832,47 @@ async function archiveOverdueLeadsToPool({ force = false } = {}) {
 
     let archivedCount = 0;
     const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
-    const calcDaysSince = (dateVal) => {
-      if (!dateVal) return 0;
-      const ds = toIstDateStr(dateVal);
-      if (!ds) return 0;
-      const dtMs = new Date(`${ds}T00:00:00Z`).getTime();
+    const currentMonthStr = todayStr.slice(0, 7);
+    const calcDaysFromDateStr = (dateStr) => {
+      if (!dateStr) return 0;
+      const dtMs = new Date(`${dateStr}T00:00:00Z`).getTime();
       return Math.floor((todayMs - dtMs) / (1000 * 60 * 60 * 24));
+    };
+    const getEffectiveDateStr = (l) => {
+      if (l.nextFollowUpDate) return toIstDateStr(l.nextFollowUpDate);
+      if (l.meetingDate) return toIstDateStr(l.meetingDate);
+      return toIstDateStr(l.createdAt);
     };
 
     for (const lead of openLeads) {
-      const overdue = getLeadOverdueStatus(lead, todayStr);
+      const effDateStr = getEffectiveDateStr(lead);
+      const effMonthStr = effDateStr ? effDateStr.slice(0, 7) : currentMonthStr;
+
+      // Exception: if a lead is scheduled for next month (or any future month),
+      // its countdown starts on the 1st of that month — do NOT revoke in the current month!
+      if (effMonthStr > currentMonthStr) {
+        continue;
+      }
+
+      const firstOfEffMonthStr = `${effMonthStr}-01`;
       const csLower = String(lead.clientStatus || 'warm').trim().toLowerCase();
       let removalReason = null;
-      let daysMetric = overdue.daysOverdue || 0;
+      let daysMetric = 0;
 
-      if (overdue.isOverdue && overdue.daysOverdue >= 1) {
-        removalReason = 'FOLLOW_UP_OVERDUE';
-        daysMetric = overdue.daysOverdue;
-      } else if (csLower === 'hot') {
-        const hotDays = calcDaysSince(lead.hotMarkedAt || lead.createdAt);
+      if (csLower === 'hot') {
+        const hotBaseStr = toIstDateStr(lead.hotMarkedAt || lead.createdAt);
+        const effectiveHotStart =
+          hotBaseStr && hotBaseStr < firstOfEffMonthStr ? firstOfEffMonthStr : hotBaseStr;
+        const hotDays = calcDaysFromDateStr(effectiveHotStart);
         if (hotDays >= 5) {
           removalReason = 'HOT_EXPIRED_5D';
           daysMetric = hotDays;
         }
       } else if (csLower === 'warm' || !csLower) {
-        const warmDays = calcDaysSince(lead.createdAt);
+        const warmBaseStr = toIstDateStr(lead.warmMarkedAt || lead.createdAt);
+        const effectiveWarmStart =
+          warmBaseStr && warmBaseStr < firstOfEffMonthStr ? firstOfEffMonthStr : warmBaseStr;
+        const warmDays = calcDaysFromDateStr(effectiveWarmStart);
         if (warmDays >= 11) {
           removalReason = 'WARM_EXPIRED_11D';
           daysMetric = warmDays;
@@ -907,7 +926,7 @@ async function archiveOverdueLeadsToPool({ force = false } = {}) {
         lead.closerStatus || null,
         lead.expectedClosureDate ? new Date(lead.expectedClosureDate) : null,
         lead.nextFollowUpDate ? new Date(lead.nextFollowUpDate) : null,
-        overdue.targetDateStr || null,
+        effDateStr || null,
         daysMetric || 1,
         lead.createdById || null,
         lead.bdmName1 || null,
@@ -1106,7 +1125,7 @@ router.post('/overdue-pool/:id/resurface', authenticateToken, requireRoles('ADMI
         "documentReceived", "receivedDocUrl", "sourcingStatus", "closerStatus",
         "expectedClosureDate", "nextFollowUpDate",
         "bdmName1", "bdmName2", "leaderName", "createdById",
-        "followUps", "hotMarkedAt", "createdAt", "updatedAt"
+        "followUps", "hotMarkedAt", "warmMarkedAt", "createdAt", "updatedAt"
       ) VALUES (
         $1, $2, $3, $4, $5,
         $6, $7, $8, $9, $10,
@@ -1114,7 +1133,7 @@ router.post('/overdue-pool/:id/resurface', authenticateToken, requireRoles('ADMI
         $15, $16, $17, $18,
         $19, $20,
         $21, NULL, $22, $23,
-        $24::jsonb, $25, NOW(), NOW()
+        $24::jsonb, $25, $26, NOW(), NOW()
       )`,
       newLeadId,
       companyName || 'Unnamed Company',
@@ -1149,7 +1168,8 @@ router.post('/overdue-pool/:id/resurface', authenticateToken, requireRoles('ADMI
           addedBy: req.user.fullName || 'Admin',
         },
       ]),
-      String(row.clientStatus || raw.clientStatus || '').trim().toLowerCase() === 'hot' ? new Date() : null
+      String(row.clientStatus || raw.clientStatus || '').trim().toLowerCase() === 'hot' ? new Date() : null,
+      String(row.clientStatus || raw.clientStatus || 'warm').trim().toLowerCase() === 'warm' ? new Date() : null
     );
 
     await prisma.$executeRawUnsafe(
@@ -1481,11 +1501,8 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
         ? new Date(l.nextFollowUpDate)
         : (l.meetingDate ? new Date(l.meetingDate) : new Date(l.createdAt));
       if (isCustomYearMonth) {
-        const createdIstMonth = l.createdAt
-          ? new Date(new Date(l.createdAt).getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7)
-          : '';
         const effDateIstMonth = new Date(effDate.getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
-        return createdIstMonth === monthFilter || effDateIstMonth === monthFilter;
+        return effDateIstMonth === monthFilter;
       }
       const isThisM = effDate >= startOfThisMonth && effDate <= endOfThisMonth;
       const isNextM = effDate >= startOfNextMonth && effDate <= endOfNextMonth;
@@ -2605,8 +2622,8 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
         "remarks", "quotationFileUrl", "quotationFileName", "quotationFileSize",
         "meetingProofUrl", "meetingProofName", "meetingProofSize",
         "documentReceived", "receivedDocUrl", "receivedDocName", "receivedDocSize",
-        "createdById", "nextFollowUpDate", "parentLeadId", "hotMarkedAt", "createdAt", "updatedAt"
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, NOW(), NOW())`,
+        "createdById", "nextFollowUpDate", "parentLeadId", "hotMarkedAt", "warmMarkedAt", "createdAt", "updatedAt"
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, NOW(), NOW())`,
       id,
       companyName.trim().toUpperCase(),
       directorName ? directorName.trim().toUpperCase() : null,
@@ -2637,7 +2654,8 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
       req.user.id,
       initialFollowUpDate,
       cleanParentLeadId,
-      String(finalClientStatus || '').trim().toLowerCase() === 'hot' ? new Date() : null
+      String(finalClientStatus || '').trim().toLowerCase() === 'hot' ? new Date() : null,
+      String(finalClientStatus || 'warm').trim().toLowerCase() === 'warm' ? new Date() : null
     );
 
     const [created] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);

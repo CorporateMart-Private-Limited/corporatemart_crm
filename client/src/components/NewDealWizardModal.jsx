@@ -102,6 +102,7 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
 
   useEffect(() => {
     if (isOpen) {
+      setExtraTrancheInput('');
       if (dealToEdit) {
         // Pre-fill every detail from dealToEdit
         setForm({
@@ -297,6 +298,8 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
   }, [isOpen, isEditMode]);
 
   // Form State
+  const [extraTrancheInput, setExtraTrancheInput] = useState('');
+
   const [form, setForm] = useState({
     companyName: '',
     clientName: '',
@@ -580,7 +583,10 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
   }, [dealToEdit]);
 
   const isVerifiedDealEdit = Boolean(dealToEdit && verifiedPaymentsTotal > 0);
-  const extraAmountAdded = isVerifiedDealEdit ? Math.max(0, totalVal - verifiedPaymentsTotal) : 0;
+  const maxExtraTranche = isVerifiedDealEdit ? Math.max(0, totalVal - verifiedPaymentsTotal) : 0;
+  const extraAmountAdded = isVerifiedDealEdit
+    ? Math.min(maxExtraTranche, Math.max(0, parseFloat(extraTrancheInput) || 0))
+    : 0;
   const effectiveDisplayReceived = isVerifiedDealEdit ? verifiedPaymentsTotal + extraAmountAdded : receivedVal;
   const pendingVal = isVerifiedDealEdit
     ? Math.max(0, totalVal - effectiveDisplayReceived)
@@ -838,17 +844,26 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
       toast.warning(msg, 'Invalid Deal Value');
       return false;
     }
-    if (receivedVal <= 0) {
-      const msg = 'Advance amount received from client must be greater than ₹0.';
-      setError(msg);
-      toast.warning(msg, 'Advance Payment Required');
-      return false;
-    }
-    if (receivedVal > totalVal) {
-      const msg = `Amount received (₹${receivedVal.toLocaleString('en-IN')}) cannot exceed the deal amount (₹${totalVal.toLocaleString('en-IN')}).`;
-      setError(msg);
-      toast.warning(msg, 'Amount Limit Exceeded');
-      return false;
+    if (isVerifiedDealEdit) {
+      if (totalVal < verifiedPaymentsTotal) {
+        const msg = `Total Deal Amount (₹${totalVal.toLocaleString('en-IN')}) cannot be less than already verified amount (₹${verifiedPaymentsTotal.toLocaleString('en-IN')}).`;
+        setError(msg);
+        toast.warning(msg, 'Invalid Deal Value');
+        return false;
+      }
+    } else {
+      if (receivedVal <= 0) {
+        const msg = 'Advance amount received from client must be greater than ₹0.';
+        setError(msg);
+        toast.warning(msg, 'Advance Payment Required');
+        return false;
+      }
+      if (receivedVal > totalVal) {
+        const msg = `Amount received (₹${receivedVal.toLocaleString('en-IN')}) cannot exceed the deal amount (₹${totalVal.toLocaleString('en-IN')}).`;
+        setError(msg);
+        toast.warning(msg, 'Amount Limit Exceeded');
+        return false;
+      }
     }
     if (form.paymentMode === 'CASH') {
       if (!form.cashCollectorName || !form.cashCollectorName.trim()) {
@@ -2115,31 +2130,42 @@ export default function NewDealWizardModal({ isOpen, onClose, onSuccess, initial
                   <div>
                     <label className="text-xs text-slate-700 font-semibold block mb-1">
                       {isVerifiedDealEdit ? 'Extra Amount / Next Tranche (₹)' : 'Amount Received (₹) *'}{' '}
-                      <span className="text-[10px] text-slate-400 font-normal">(Max: ₹{totalVal.toLocaleString('en-IN')})</span>
+                      <span className="text-[10px] text-slate-400 font-normal">
+                        (Max: ₹{(isVerifiedDealEdit ? maxExtraTranche : totalVal).toLocaleString('en-IN')})
+                      </span>
                     </label>
                     <input
                       type="number"
                       min={0}
-                      max={totalVal}
-                      value={isVerifiedDealEdit ? extraAmountAdded : form.amountReceived}
-                      readOnly={isVerifiedDealEdit}
-                      placeholder={`Max ₹${totalVal.toLocaleString('en-IN')}`}
+                      max={isVerifiedDealEdit ? maxExtraTranche : totalVal}
+                      value={isVerifiedDealEdit ? extraTrancheInput : form.amountReceived}
+                      placeholder={
+                        isVerifiedDealEdit
+                          ? `0 (Leave blank if no new payment)`
+                          : `Max ₹${totalVal.toLocaleString('en-IN')}`
+                      }
                       onChange={(e) => {
-                        if (!isVerifiedDealEdit) handleAmountReceivedChange(e.target.value);
+                        if (isVerifiedDealEdit) {
+                          const raw = e.target.value;
+                          if (raw === '') {
+                            setExtraTrancheInput('');
+                            return;
+                          }
+                          const num = Math.max(0, parseFloat(raw) || 0);
+                          setExtraTrancheInput(String(Math.min(maxExtraTranche, num)));
+                        } else {
+                          handleAmountReceivedChange(e.target.value);
+                        }
                       }}
                       onWheel={(e) => e.target.blur()}
-                      className={`w-full border rounded-lg px-3 py-2 text-xs font-bold font-mono focus:outline-none ${
-                        isVerifiedDealEdit
-                          ? 'bg-slate-100 border-slate-200 text-indigo-700 cursor-not-allowed'
-                          : 'bg-white border-slate-300 text-emerald-700 focus:border-slate-800'
-                      }`}
+                      className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold font-mono text-emerald-700 focus:outline-none focus:border-slate-800"
                     />
                     {isVerifiedDealEdit && (
                       <p className="text-[10px] font-semibold text-indigo-700 mt-1">
                         Already Verified: ₹{verifiedPaymentsTotal.toLocaleString('en-IN')}
                         {extraAmountAdded > 0
                           ? ` • Extra ₹${extraAmountAdded.toLocaleString('en-IN')} will be sent as next tranche`
-                          : ' • Increase Deal Amount to log extra tranche'}
+                          : ' • Leave blank if no new payment was collected'}
                       </p>
                     )}
                   </div>

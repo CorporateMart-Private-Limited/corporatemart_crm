@@ -1228,7 +1228,7 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
       try {
         const cleanName = myCleanName;
         rawLeads = await prisma.$queryRawUnsafe(`
-          SELECT "id", "bdmName1", "bdmName2", "createdById", "clientStatus", "leadStatus", "closerStatus", "dealValue", "meetingStatus", "followUps", "nextFollowUpDate", "meetingDate", "createdAt"
+          SELECT "id", "bdmName1", "bdmName2", "createdById", "clientStatus", "leadStatus", "closerStatus", "dealValue", "meetingStatus", "meetingProofUrl", "documentReceived", "receivedDocUrl", "followUps", "nextFollowUpDate", "meetingDate", "createdAt"
           FROM "leads"
         `);
         const allOwnLeads = rawLeads.filter((l) => {
@@ -1442,10 +1442,104 @@ router.get('/sector-metrics', authenticateToken, async (req, res) => {
         monthlyAchievement: monthAchievement,
       });
 
+      // Compute Monthly Prospects Target (40 for regular BDM) or Monthly Meetings Target (150 for Team Leader)
+      let prospectTarget = null;
+      try {
+        const cleanSelf = myCleanName;
+        const poolRows = await prisma.$queryRawUnsafe(`
+          SELECT "id", "sourceBdmId", "sourceBdmName", "sourceBdmName2", "meetingStatus",
+                 "meetingProofUrl", "documentReceived", "receivedDocUrl", "isQualifiedProspect",
+                 "originalCreatedAt"
+          FROM "overdue_leads_pool"
+        `).catch(() => []);
+
+        const matchesSelfLead = (b1Raw, b2Raw, createdByIdVal) => {
+          const b1 = String(b1Raw || '').toLowerCase().trim();
+          const b2 = String(b2Raw || '').toLowerCase().trim();
+          return (
+            createdByIdVal === userId ||
+            Boolean(cleanSelf && b1 && (b1.includes(cleanSelf) || cleanSelf.includes(b1))) ||
+            Boolean(cleanSelf && b2 && (b2.includes(cleanSelf) || cleanSelf.includes(b2)))
+          );
+        };
+
+        const activeMonthOwnLeads = rawLeads.filter(
+          (l) =>
+            matchesSelfLead(l.bdmName1, l.bdmName2, l.createdById) &&
+            toIstMonth(l.createdAt) === activeCalendarMonth
+        );
+        const poolMonthOwnLeads = (poolRows || []).filter(
+          (pr) =>
+            matchesSelfLead(pr.sourceBdmName, pr.sourceBdmName2, pr.sourceBdmId) &&
+            toIstMonth(pr.originalCreatedAt) === activeCalendarMonth
+        );
+        const combinedForTarget = [...activeMonthOwnLeads, ...poolMonthOwnLeads];
+
+        if (isLeader) {
+          let meetingsOnly = 0;
+          let conferenceCalls = 0;
+          combinedForTarget.forEach((l) => {
+            const ms = String(l.meetingStatus || '').trim().toLowerCase();
+            if (ms === 'meeting' || ms === 'physical meeting' || ms === 'google/team meet') {
+              meetingsOnly += 1;
+            } else if (ms === 'conference call') {
+              conferenceCalls += 1;
+            }
+          });
+          const achieved = meetingsOnly + conferenceCalls;
+          const targetVal = 150;
+          prospectTarget = {
+            type: 'MEETINGS',
+            label: 'Monthly Meetings Target',
+            target: targetVal,
+            achieved,
+            remaining: Math.max(0, targetVal - achieved),
+            percent: Math.min(100, Math.round((achieved / targetVal) * 100)),
+            month: activeCalendarMonth,
+            breakdown: {
+              meetings: meetingsOnly,
+              conferenceCalls,
+            },
+          };
+        } else {
+          let docsCount = 0;
+          let meetingsCount = 0;
+          let achieved = 0;
+          combinedForTarget.forEach((l) => {
+            const ms = String(l.meetingStatus || '').trim().toLowerCase();
+            const hasDoc =
+              String(l.documentReceived || '').toUpperCase() === 'YES' &&
+              Boolean(l.receivedDocUrl);
+            const hasMeeting = ms === 'meeting' && Boolean(l.meetingProofUrl);
+            const qualified = hasDoc || hasMeeting || Boolean(l.isQualifiedProspect);
+            if (hasDoc) docsCount += 1;
+            if (hasMeeting) meetingsCount += 1;
+            if (qualified) achieved += 1;
+          });
+          const targetVal = 40;
+          prospectTarget = {
+            type: 'PROSPECTS',
+            label: 'Monthly Prospects Target',
+            target: targetVal,
+            achieved,
+            remaining: Math.max(0, targetVal - achieved),
+            percent: Math.min(100, Math.round((achieved / targetVal) * 100)),
+            month: activeCalendarMonth,
+            breakdown: {
+              docs: docsCount,
+              meetings: meetingsCount,
+            },
+          };
+        }
+      } catch (e) {
+        console.error('[SectorDashboard] Failed to compute prospectTarget:', e.message);
+      }
+
       return res.json({
         role,
         selectedMonth,
         isLeader,
+        prospectTarget,
         incentives: bdmIncentives,
         teamSummary,
         teamPerformance,
