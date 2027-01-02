@@ -19,6 +19,7 @@ import {
   Calendar,
   Clock,
   AlertCircle,
+  AlertTriangle,
   Award,
   Presentation,
   Code,
