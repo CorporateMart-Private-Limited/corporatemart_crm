@@ -1127,6 +1127,21 @@ router.get('/:id', authenticateToken, async (req, res) => {
 
     await syncCompletedDealStage(deal, req.user?.id);
     formatDealDocuments(deal);
+    try {
+      const { ensureInvoicesTable } = require('../lib/invoiceGenerator');
+      await ensureInvoicesTable();
+      const invoiceRows = await prisma.$queryRawUnsafe(
+        `SELECT "id", "invoiceNo", "prefix", "seqNo", "paymentId", "trancheNumber", "accountName", "isGst", "totalAmount", "fileUrl", "fileName", "emailedTo", "emailedAt", "createdAt"
+         FROM "invoices"
+         WHERE "dealId" = $1
+         ORDER BY "trancheNumber" ASC, "createdAt" ASC`,
+        deal.id
+      );
+      deal.invoices = invoiceRows || [];
+    } catch {
+      deal.invoices = [];
+    }
+
     return res.json({ deal });
   } catch (error) {
     console.error('Fetch deal error:', error);
@@ -1367,7 +1382,7 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, re
           serviceName: s.serviceName ? s.serviceName.trim().toUpperCase() : s.serviceName,
           standardAmount: s.standardAmount ? parseFloat(s.standardAmount) : null,
           serviceFee: parseFloat(s.serviceFee || s.dealAmount) || 0,
-          govtFee: ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.trim().toLowerCase())
+          govtFee: ['tendermart private limited', 'cm services', 'corporatemart advisory', 'corporatemart advisory private limited'].includes(selectedAccount.trim().toLowerCase())
             ? 0
             : (s.gstAmount !== undefined ? parseFloat(s.gstAmount) : (s.govtFee ? parseFloat(s.govtFee) : null)),
           status: 'PENDING',
@@ -1706,7 +1721,7 @@ router.put('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, 
             serviceName: s.serviceName ? s.serviceName.trim().toUpperCase() : s.serviceName,
             standardAmount: s.standardAmount ? parseFloat(s.standardAmount) : null,
             serviceFee: parseFloat(s.serviceFee || s.dealAmount) || 0,
-            govtFee: ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.trim().toLowerCase())
+            govtFee: ['tendermart private limited', 'cm services', 'corporatemart advisory', 'corporatemart advisory private limited'].includes(selectedAccount.trim().toLowerCase())
               ? 0
               : (s.gstAmount !== undefined ? parseFloat(s.gstAmount) : (s.govtFee ? parseFloat(s.govtFee) : null)),
             status: prevSvc ? prevSvc.status : 'PENDING',
@@ -2384,7 +2399,7 @@ router.post(
       const selectedAccount = (accountName || 'Corporatemart private limited').trim();
       const isNonGstWaiver =
         (waiveRemainingGst === true || waiveRemainingGst === 'true') &&
-        ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(selectedAccount.toLowerCase());
+        ['tendermart private limited', 'cm services', 'corporatemart advisory', 'corporatemart advisory private limited'].includes(selectedAccount.toLowerCase());
 
       if (!file && !filePath) {
         return res.status(400).json({ error: 'Payment screenshot / proof is mandatory. Please attach the payment screenshot.' });
@@ -2670,7 +2685,7 @@ router.post(
         }, 0);
         const hasNonGstWaiver =
           String(paymentToVerify.remarks || '').includes('[NON_GST_SETTLEMENT_WAIVER]') &&
-          ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(paymentToVerify.accountName || '').trim().toLowerCase());
+          ['tendermart private limited', 'cm services', 'corporatemart advisory', 'corporatemart advisory private limited'].includes(String(paymentToVerify.accountName || '').trim().toLowerCase());
         const effectiveTotalAmount = hasNonGstWaiver
           ? Math.min(totalDealAmount, newAmountReceived)
           : totalDealAmount;
@@ -3601,7 +3616,7 @@ router.patch('/:id/services/:serviceId', authenticateToken, requireRoles('OPERAT
           where: { dealId: req.params.id },
         }),
       ]);
-      const isNonGstAcc = ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(
+      const isNonGstAcc = ['tendermart private limited', 'cm services', 'corporatemart advisory', 'corporatemart advisory private limited'].includes(
         String(dealMeta?.receivingAccount || '').trim().toLowerCase()
       );
       const sumServiceFee = allServices.reduce((sum, s) => sum + (parseFloat(s.serviceFee) || 0), 0);
@@ -4178,7 +4193,7 @@ router.patch('/:id/receiving-account', authenticateToken, requireRoles('ADMIN', 
     }
 
     const previousAccount = existing.receivingAccount || 'Not Set';
-    const isNonGst = ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(
+    const isNonGst = ['tendermart private limited', 'cm services', 'corporatemart advisory', 'corporatemart advisory private limited'].includes(
       cleanAccount.toLowerCase()
     );
 

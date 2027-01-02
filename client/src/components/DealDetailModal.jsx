@@ -845,9 +845,16 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                           ))}
                         </select>
                       ) : (
-                        <span className="font-bold text-slate-900 truncate">
-                          {deal.receivingAccount || RECEIVING_ACCOUNTS[0]}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="font-bold text-slate-900 truncate">
+                            {deal.receivingAccount || RECEIVING_ACCOUNTS[0]}
+                          </span>
+                          {Array.isArray(deal.invoices) && deal.invoices.length > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono text-[11px] font-bold shrink-0">
+                              Invoice: {deal.invoices.map((inv) => inv.invoiceNo).join(', ')}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -1288,7 +1295,7 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                         }`}
                       >
                         <div>
-                          <div className="flex items-center gap-2.5">
+                          <div className="flex flex-wrap items-center gap-2.5">
                             <span className="font-bold text-slate-900 text-sm">
                               Tranche #{p.trancheNumber}: ₹{Number(p.amount).toLocaleString('en-IN')}
                             </span>
@@ -1306,6 +1313,17 @@ export default function DealDetailModal({ dealId, isOpen, onClose, currentUser, 
                             >
                               {p.status === 'VERIFIED' ? '✓ VERIFIED' : p.status.replace('_', ' ')}
                             </span>
+                            {p.status === 'VERIFIED' && (() => {
+                              const inv = (deal.invoices || []).find(
+                                (i) => i.paymentId === p.id || Number(i.trancheNumber) === Number(p.trancheNumber)
+                              );
+                              if (!inv?.invoiceNo) return null;
+                              return (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono text-xs font-bold">
+                                  Invoice: {inv.invoiceNo}
+                                </span>
+                              );
+                            })()}
                           </div>
                           <div className="text-xs text-slate-600 font-mono mt-1 space-y-0.5">
                             <div>

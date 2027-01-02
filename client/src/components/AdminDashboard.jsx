@@ -71,7 +71,7 @@ const STAGE_LABELS = {
 };
 
 function getAccountGstDivisor(accountName) {
-  return ['tendermart private limited', 'cm services', 'corporatemart advisory'].includes(String(accountName || '').trim().toLowerCase()) ? 1 : 1.18;
+  return ['tendermart private limited', 'cm services', 'corporatemart advisory', 'corporatemart advisory private limited'].includes(String(accountName || '').trim().toLowerCase()) ? 1 : 1.18;
 }
 
 function getDealBaseVerifiedCollected(d) {
