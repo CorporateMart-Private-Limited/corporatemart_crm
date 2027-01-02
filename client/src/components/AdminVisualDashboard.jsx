@@ -569,6 +569,117 @@ export default function AdminVisualDashboard({
   const legalWithoutAgreement = Math.max(0, legalForwardedDeals.length - legalWithAgreement);
   const legalAgreePct = legalForwardedDeals.length > 0 ? Math.round((legalWithAgreement / legalForwardedDeals.length) * 100) : 0;
 
+  const repeatCustomerStats = (() => {
+    const sourceDeals = Array.isArray(chartDeals) && chartDeals.length > 0 ? chartDeals : allDeals;
+    const istOffsetMs = 5.5 * 60 * 60 * 1000;
+    const toIstMonth = (dt) => (dt ? new Date(new Date(dt).getTime() + istOffsetMs).toISOString().slice(0, 7) : '');
+    const isAll = !selectedMonth || selectedMonth === 'ALL';
+
+    const sorted = [...sourceDeals].sort(
+      (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+    );
+    const firstDealByClient = new Map();
+    const totalDealsByClient = new Map();
+    sorted.forEach((d) => {
+      const cKey =
+        d.client?.id ||
+        d.clientId ||
+        String(d.client?.companyName || '').trim().toLowerCase() ||
+        null;
+      if (!cKey) return;
+      if (!firstDealByClient.has(cKey)) firstDealByClient.set(cKey, d.id);
+      totalDealsByClient.set(cKey, (totalDealsByClient.get(cKey) || 0) + 1);
+    });
+
+    const repeatMap = new Map();
+    let repeatDealsCount = 0;
+    let repeatDealValue = 0;
+    let repeatCollected = 0;
+
+    sorted.forEach((d) => {
+      const cKey =
+        d.client?.id ||
+        d.clientId ||
+        String(d.client?.companyName || '').trim().toLowerCase() ||
+        null;
+      if (!cKey) return;
+      if (firstDealByClient.get(cKey) === d.id) return;
+
+      const dealMonth = toIstMonth(d.createdAt);
+      const inSelectedMonth = isAll || dealMonth === selectedMonth;
+
+      let dealVerifiedInPeriod = 0;
+      if (Array.isArray(d.payments) && d.payments.length > 0) {
+        d.payments
+          .filter((p) => p.status === 'VERIFIED' && p.trancheNumber !== 0)
+          .forEach((p) => {
+            const pDate = p.paymentDate || p.verifiedAt || p.createdAt || d.createdAt;
+            if (isAll || toIstMonth(pDate) === selectedMonth) {
+              dealVerifiedInPeriod += Number(p.amount || 0);
+            }
+          });
+      } else if (d.isAccountsVerified && inSelectedMonth) {
+        dealVerifiedInPeriod = Number(d.amountReceived || 0);
+      }
+
+      if (!inSelectedMonth && dealVerifiedInPeriod <= 0) return;
+
+      if (!repeatMap.has(cKey)) {
+        repeatMap.set(cKey, {
+          clientKey: cKey,
+          companyName: d.client?.companyName || 'Unknown Client',
+          clientName: d.client?.clientName || '',
+          phone: d.client?.phone || '',
+          email: d.client?.email || '',
+          totalDealsAllTime: totalDealsByClient.get(cKey) || 1,
+          repeatDealsCount: 0,
+          repeatDealValue: 0,
+          repeatCollected: 0,
+          deals: [],
+        });
+      }
+      const entry = repeatMap.get(cKey);
+      if (inSelectedMonth) {
+        entry.repeatDealsCount += 1;
+        entry.repeatDealValue += Number(d.totalAmount || 0);
+        repeatDealsCount += 1;
+        repeatDealValue += Number(d.totalAmount || 0);
+      }
+      entry.repeatCollected += dealVerifiedInPeriod;
+      repeatCollected += dealVerifiedInPeriod;
+      entry.deals.push({
+        id: d.id,
+        dealCode: d.dealCode,
+        totalAmount: Number(d.totalAmount || 0),
+        collectedInPeriod: Math.round(dealVerifiedInPeriod),
+        bdmName: d.bdm?.fullName || 'N/A',
+        createdAt: d.createdAt,
+        isPriorMonthBalance: !inSelectedMonth,
+        services: (d.services || []).map((s) => s.serviceName).filter(Boolean).join(', '),
+      });
+    });
+
+    const clientsList = Array.from(repeatMap.values())
+      .map((c) => ({
+        ...c,
+        repeatDealValue: Math.round(c.repeatDealValue),
+        repeatCollected: Math.round(c.repeatCollected),
+      }))
+      .sort((a, b) => b.repeatCollected - a.repeatCollected || b.repeatDealValue - a.repeatDealValue);
+
+    const sharePercent =
+      totalRevenue > 0 ? Math.min(100, Math.round((repeatDealValue / totalRevenue) * 100)) : 0;
+
+    return {
+      repeatClientsCount: clientsList.length,
+      repeatDealsCount,
+      repeatDealValue: Math.round(repeatDealValue),
+      repeatCollected: Math.round(repeatCollected),
+      sharePercent,
+      clients: clientsList,
+    };
+  })();
+
   const recentDeals = (() => {
     if (!selectedMonth || selectedMonth === 'ALL') {
       return allDeals.slice(0, 6);
@@ -1355,6 +1466,128 @@ export default function AdminVisualDashboard({
             Total Archived: <strong className="text-slate-800">{deletedCounts?.total ?? 0}</strong>
           </div>
         </div>
+      </div>
+
+      {/* Row 4.5: Repeat / Existing Customer Revenue Tracker */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <Building2 className="w-4 h-4 text-indigo-600" />
+              <h3 className="text-base font-bold text-slate-900">Repeat / Existing Customer Revenue</h3>
+              <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold font-mono">
+                {selectedMonth === 'ALL' ? 'All Time' : selectedMonth || 'This Month'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Clients returning for a 2nd or subsequent service deal and the revenue generated from them
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateTab?.('clients')}
+            className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            Client Directory <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200/70">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700">Repeat Clients</div>
+            <div className="text-2xl font-extrabold font-mono text-indigo-950 mt-0.5">
+              {repeatCustomerStats.repeatClientsCount}
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200/70">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-blue-700">Repeat Deals</div>
+            <div className="text-2xl font-extrabold font-mono text-blue-950 mt-0.5">
+              {repeatCustomerStats.repeatDealsCount}
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/70">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-800">Repeat Deal Value</div>
+            <div className="text-xl font-extrabold font-mono text-amber-950 mt-0.5 truncate">
+              {fmtInr(repeatCustomerStats.repeatDealValue)}
+            </div>
+            <div className="text-[10px] font-semibold text-amber-700 mt-0.5">
+              {repeatCustomerStats.sharePercent}% of period deal value
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">Verified Collected</div>
+            <div className="text-xl font-extrabold font-mono text-emerald-950 mt-0.5 truncate">
+              {fmtInr(repeatCustomerStats.repeatCollected)}
+            </div>
+          </div>
+        </div>
+
+        {repeatCustomerStats.clients.length === 0 ? (
+          <div className="flex items-center gap-2 text-xs text-slate-400 py-3">
+            <AlertCircle className="w-4 h-4" /> No repeat customer deals found for this period.
+          </div>
+        ) : (
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-3.5 py-2.5 font-bold">Client</th>
+                  <th className="px-3.5 py-2.5 font-bold text-center">Total Deals</th>
+                  <th className="px-3.5 py-2.5 font-bold">Repeat Deal(s) &amp; Services</th>
+                  <th className="px-3.5 py-2.5 font-bold text-right">Deal Value</th>
+                  <th className="px-3.5 py-2.5 font-bold text-right">Collected</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {repeatCustomerStats.clients.map((c) => (
+                  <tr key={c.clientKey} className="hover:bg-slate-50/70 transition">
+                    <td className="px-3.5 py-2.5 align-top">
+                      <div className="font-bold text-slate-900">{c.companyName}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {c.clientName}{c.phone ? ` • ${c.phone}` : ''}
+                      </div>
+                    </td>
+                    <td className="px-3.5 py-2.5 text-center align-top">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono font-bold text-[11px]">
+                        {c.totalDealsAllTime}
+                      </span>
+                    </td>
+                    <td className="px-3.5 py-2.5 align-top">
+                      <div className="space-y-1">
+                        {c.deals.map((d) => (
+                          <div key={d.id} className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onOpenDossier?.(d.id)}
+                              className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-800 border border-slate-200 cursor-pointer"
+                            >
+                              {d.dealCode}
+                            </button>
+                            {d.isPriorMonthBalance && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[9px] font-bold">
+                                Balance Rcvd
+                              </span>
+                            )}
+                            <span className="text-[11px] text-slate-600 truncate max-w-[260px]" title={d.services}>
+                              {d.services || 'Service'}
+                            </span>
+                            <span className="text-[10px] text-slate-400">({d.bdmName})</span>
+                          </div>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right font-mono font-bold text-slate-900 align-top">
+                      {fmtInr(c.repeatDealValue)}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right font-mono font-extrabold text-emerald-700 align-top">
+                      {fmtInr(c.repeatCollected)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Row 5: Recent Deals */}
