@@ -5,6 +5,7 @@ import DealsTable from './DealsTable';
 import PortalLoader from './PortalLoader';
 import AdminVisualDashboard from './AdminVisualDashboard';
 import OpsManagerVisualDashboard from './OpsManagerVisualDashboard';
+import OverdueLeadsPoolTab from './OverdueLeadsPoolTab';
 import {
   TrendingUp,
   UserPlus,
@@ -455,6 +456,7 @@ export default function AdminDashboard({
   };
   const [lmsCount, setLmsCount] = useState(0);
   const [lmsAnalytics, setLmsAnalytics] = useState(null);
+  const [overduePoolCount, setOverduePoolCount] = useState(0);
   
   // Master Pipeline tab filter & search
   const [pipelineFilterId, setPipelineFilterId] = useState('ALL');
@@ -720,12 +722,13 @@ export default function AdminDashboard({
     try {
       setLoading(true);
 
-      // Parallelize admin overview, clients, leads, and deleted record counts
-      const [overviewResult, clientsResult, leadsResult, deletedResult] = await Promise.allSettled([
+      // Parallelize admin overview, clients, leads, deleted record counts, and overdue pool counts
+      const [overviewResult, clientsResult, leadsResult, deletedResult, overduePoolResult] = await Promise.allSettled([
         api.get('/dashboard/admin-overview', { params: { month: monthParam } }),
         api.get('/dashboard/clients'),
         api.get('/leads', { params: { monthFilter: monthParam === 'ALL' ? 'ALL' : monthParam } }),
         api.get('/dashboard/deleted-records', { params: { type: 'ALL' } }),
+        api.get('/leads/overdue-pool'),
       ]);
 
       const overviewData = overviewResult.status === 'fulfilled' ? overviewResult.value.data : null;
@@ -733,6 +736,10 @@ export default function AdminDashboard({
 
       if (deletedResult.status === 'fulfilled' && deletedResult.value.data?.counts) {
         setDeletedCounts(deletedResult.value.data.counts);
+      }
+
+      if (overduePoolResult.status === 'fulfilled' && overduePoolResult.value.data?.counts) {
+        setOverduePoolCount(overduePoolResult.value.data.counts.available ?? overduePoolResult.value.data.counts.total ?? 0);
       }
       
       if (leadsResult.status === 'fulfilled' && leadsResult.value.data) {
@@ -1786,6 +1793,7 @@ export default function AdminDashboard({
           { id: 'dashboard', label: 'Dashboard', icon: Layers, count: allDeals.length },
           { id: 'deals', label: 'Deals Monitor', icon: Briefcase, count: allDeals.length },
           { id: 'lms', label: 'Lead Management (LMS)', icon: UserPlus, count: lmsCount },
+          { id: 'overdue_pool', label: 'Overdue Pool', icon: Clock, count: overduePoolCount },
           { id: 'bdm', label: 'BDM Team', icon: TrendingUp, count: bdmPerformance.length },
           { id: 'accounts', label: 'Accounts Desk', icon: CreditCard, count: accountsPerformance.length },
           { id: 'legal', label: 'Legal Scrutiny', icon: Scale, count: legalPerformance.length },
@@ -3923,6 +3931,13 @@ export default function AdminDashboard({
       )}
 
       {/* -------------------- TAB: DELETED RECORDS (DEALS & LEADS) -------------------- */}
+      {activeSubTab === 'overdue_pool' && (
+        <OverdueLeadsPoolTab
+          bdmList={bdmPerformance}
+          onCountsChange={(cnts) => setOverduePoolCount(cnts?.available ?? cnts?.total ?? 0)}
+        />
+      )}
+
       {activeSubTab === 'deleted' && (
         <div className="space-y-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">

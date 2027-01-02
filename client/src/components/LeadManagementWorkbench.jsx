@@ -338,6 +338,9 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
   const [selectedCockpitLeader, setSelectedCockpitLeader] = useState('ALL');
   const [adminCockpitSearch, setAdminCockpitSearch] = useState('');
   const [dailyProspectDate, setDailyProspectDate] = useState(() => new Date().toLocaleDateString('en-CA'));
+  const [dailyProspectMonth, setDailyProspectMonth] = useState(() =>
+    new Date().toLocaleDateString('en-CA').slice(0, 7)
+  );
   const [bdmDetailModalTab, setBdmDetailModalTab] = useState('FOLLOWUPS'); // 'FOLLOWUPS' | 'METRICS' | 'PROSPECT_REPORT'
   const [prospectReportMonth, setProspectReportMonth] = useState(() => {
     const now = new Date();
@@ -367,6 +370,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
   // Expandable lead rows state (Set of lead IDs)
   const [expandedLeadIds, setExpandedLeadIds] = useState(new Set());
   const [editingLeadId, setEditingLeadId] = useState(null);
+  const [editingOriginalClientStatus, setEditingOriginalClientStatus] = useState(null);
 
   // Auto-expand lead when navigated from notification
   useEffect(() => {
@@ -597,6 +601,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
 
   const isManagementMember = (fetchedLeaderName || '').trim().toLowerCase() === 'management';
   const isSelfCloserOnly = isLeader || isManagementMember;
+  const canUseConferenceCall = isAdmin || isLeader || isManagementMember;
 
   // Lost Reason Modal & Inline Deal Value Edit State
   const [lostReasonModal, setLostReasonModal] = useState(null); // { lead, reason, submitting }
@@ -616,7 +621,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
     closerStatus: isSelfCloserOnly ? 'Self Closer' : LMS_CLOSER_STATUSES[0],
     clientStatus: 'Warm',
     sourcingStatus: LMS_SOURCING_STATUSES[0],
-    meetingStatus: LMS_MEETING_STATUSES[0],
+    meetingStatus: canUseConferenceCall ? LMS_MEETING_STATUSES[0] : 'No',
     meetingDate: '',
     expectedDateOfCloser: '',
     leadStatus: 'OPEN',
@@ -1811,8 +1816,9 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
   };
 
   const getMemberDailyProspectLeads = useCallback((member, dateStr) => {
-    if (!dateStr || !member?.leads) return [];
-    return member.leads.filter((l) => {
+    if (!dateStr || !member) return [];
+    const combined = [...(member.leads || []), ...(member.archivedProspects || [])];
+    return combined.filter((l) => {
       if (!l.createdAt) return false;
       const parsed = new Date(l.createdAt);
       if (Number.isNaN(parsed.getTime())) return false;
@@ -1828,6 +1834,22 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
     });
     return seen.size;
   }, [adminBdmCards, dailyProspectDate, getMemberDailyProspectLeads]);
+
+  const monthlyProspectTotalCount = useMemo(() => {
+    const seen = new Set();
+    const prefix = dailyProspectMonth || new Date().toLocaleDateString('en-CA').slice(0, 7);
+    adminBdmCards.forEach((c) => {
+      const combined = [...(c.leads || []), ...(c.archivedProspects || [])];
+      combined.forEach((l) => {
+        if (!l.createdAt) return;
+        const parsed = new Date(l.createdAt);
+        if (Number.isNaN(parsed.getTime())) return;
+        if (!parsed.toLocaleDateString('en-CA').startsWith(prefix)) return;
+        if (isQualifiedProspect(l)) seen.add(l.id);
+      });
+    });
+    return seen.size;
+  }, [adminBdmCards, dailyProspectMonth]);
 
   // Filtered cards for display in Cockpit based on Tab, Sort and Search
   const filteredAdminCards = useMemo(() => {
@@ -2788,7 +2810,10 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                 value={dailyProspectDate}
                 max={new Date().toLocaleDateString('en-CA')}
                 onChange={(e) => {
-                  if (e.target.value) setDailyProspectDate(e.target.value);
+                  if (e.target.value) {
+                    setDailyProspectDate(e.target.value);
+                    setDailyProspectMonth(e.target.value.slice(0, 7));
+                  }
                 }}
                 className="bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-500 cursor-pointer"
                 title="Select a date to view prospects filled by each BDM & Leader on that day"
@@ -2796,27 +2821,69 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
               {dailyProspectDate !== new Date().toLocaleDateString('en-CA') && (
                 <button
                   type="button"
-                  onClick={() => setDailyProspectDate(new Date().toLocaleDateString('en-CA'))}
+                  onClick={() => {
+                    const today = new Date().toLocaleDateString('en-CA');
+                    setDailyProspectDate(today);
+                    setDailyProspectMonth(today.slice(0, 7));
+                  }}
                   className="px-2 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-semibold transition cursor-pointer"
                 >
                   Today
                 </button>
               )}
+              <div className="h-4 w-px bg-slate-300 mx-1 hidden sm:block" />
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                <span>Month:</span>
+              </div>
+              <input
+                type="month"
+                value={dailyProspectMonth}
+                max={new Date().toLocaleDateString('en-CA').slice(0, 7)}
+                onChange={(e) => {
+                  if (e.target.value) setDailyProspectMonth(e.target.value);
+                }}
+                className="bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                title="Select a month to view total prospects, docs, and meetings for each BDM & Leader"
+              />
+              {dailyProspectMonth !== new Date().toLocaleDateString('en-CA').slice(0, 7) && (
+                <button
+                  type="button"
+                  onClick={() => setDailyProspectMonth(new Date().toLocaleDateString('en-CA').slice(0, 7))}
+                  className="px-2 py-1 bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-semibold transition cursor-pointer"
+                >
+                  This Month
+                </button>
+              )}
             </div>
-            <div className="flex items-center gap-2 text-xs text-slate-600">
-              <span>
-                Total on{' '}
-                <strong className="text-slate-800">
-                  {new Date(`${dailyProspectDate}T00:00:00`).toLocaleDateString('en-IN', {
-                    day: '2-digit',
-                    month: 'short',
-                    year: 'numeric',
-                  })}
-                </strong>:
-              </span>
-              <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white font-bold font-mono text-[11px]">
-                {dailyProspectTotalCount} {dailyProspectTotalCount === 1 ? 'Lead' : 'Leads'}
-              </span>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+              <div className="flex items-center gap-1.5">
+                <span>
+                  On{' '}
+                  <strong className="text-slate-800">
+                    {new Date(`${dailyProspectDate}T00:00:00`).toLocaleDateString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                    })}
+                  </strong>:
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white font-bold font-mono text-[11px]">
+                  {dailyProspectTotalCount} {dailyProspectTotalCount === 1 ? 'Lead' : 'Leads'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span>
+                  In{' '}
+                  <strong className="text-slate-800">
+                    {new Date(`${dailyProspectMonth}-01T00:00:00`).toLocaleDateString('en-IN', {
+                      month: 'short',
+                      year: 'numeric',
+                    })}
+                  </strong>:
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white font-bold font-mono text-[11px]">
+                  {monthlyProspectTotalCount} {monthlyProspectTotalCount === 1 ? 'Prospect' : 'Prospects'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -2985,16 +3052,25 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                       {(() => {
                         const dayLeads = getMemberDailyProspectLeads(member, dailyProspectDate);
                         const dayCount = dayLeads.length;
-                        const selectedMonthPrefix = (dailyProspectDate || new Date().toLocaleDateString('en-CA')).slice(0, 7);
+                        const selectedMonthPrefix = (
+                          dailyProspectMonth ||
+                          dailyProspectDate ||
+                          new Date().toLocaleDateString('en-CA')
+                        ).slice(0, 7);
                         const selectedMonthLabel = new Date(`${selectedMonthPrefix}-01T00:00:00`).toLocaleDateString('en-IN', {
                           month: 'short',
                         });
-                        const monthLeads = (member.leads || []).filter((l) => {
+                        const combinedMemberLeads = [
+                          ...(member.leads || []),
+                          ...(member.archivedProspects || []),
+                        ];
+                        const monthLeads = combinedMemberLeads.filter((l) => {
                           if (!l.createdAt) return false;
                           const parsed = new Date(l.createdAt);
                           if (Number.isNaN(parsed.getTime())) return false;
                           return parsed.toLocaleDateString('en-CA').startsWith(selectedMonthPrefix);
                         });
+                        const monthProspectsCount = monthLeads.filter(isQualifiedProspect).length;
                         const docsCount = monthLeads.filter(
                           (l) =>
                             String(l.documentReceived || '').toUpperCase() === 'YES' &&
@@ -3022,7 +3098,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                               setSelectedProspectDay(dailyProspectDate);
                             }}
                             className={`mt-2.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition space-y-1.5 ${
-                              dayCount > 0
+                              dayCount > 0 || monthProspectsCount > 0
                                 ? 'bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100/70'
                                 : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
                             }`}
@@ -3035,6 +3111,14 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                               </span>
                               <span className={`font-mono font-extrabold text-sm ${dayCount > 0 ? 'text-emerald-700' : 'text-slate-500'}`}>
                                 {dayCount}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between text-[11px] pt-1 border-t border-black/5">
+                              <span className="font-semibold text-slate-700">
+                                {selectedMonthLabel} Total Prospects
+                              </span>
+                              <span className={`font-mono font-extrabold ${monthProspectsCount > 0 ? 'text-emerald-700' : 'text-slate-500'}`}>
+                                {monthProspectsCount}
                               </span>
                             </div>
                             <div className="flex items-center justify-between text-[11px] pt-1 border-t border-black/5">
@@ -3477,20 +3561,35 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                 <div className="grid grid-cols-3 gap-1.5 bg-slate-50 p-1 rounded-xl border border-slate-300">
                   {LMS_CLIENT_STATUSES.map((cs) => {
                     const active = normalizeClientStatus(form.clientStatus) === cs.id;
+                    const isHotLockedToNoWarm =
+                      Boolean(editingLeadId) &&
+                      String(editingOriginalClientStatus || '').toLowerCase() === 'hot' &&
+                      cs.id === 'Warm';
                     return (
                       <button
                         key={cs.id}
                         type="button"
-                        onClick={() => setForm({ ...form, clientStatus: cs.id })}
-                        className={`py-2 px-1.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer ${active
-                          ? cs.id === 'Hot'
-                            ? 'bg-rose-600 text-white shadow-xs'
-                            : cs.id === 'Warm'
-                              ? 'bg-amber-500 text-white shadow-xs'
-                              : 'bg-slate-700 text-white shadow-xs'
-                          : 'text-slate-600 hover:bg-white hover:text-slate-900'
-                          }`}
-                        title={cs.description}
+                        disabled={isHotLockedToNoWarm}
+                        onClick={() => {
+                          if (isHotLockedToNoWarm) return;
+                          setForm({ ...form, clientStatus: cs.id });
+                        }}
+                        className={`py-2 px-1.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 ${
+                          isHotLockedToNoWarm
+                            ? 'text-slate-300 bg-slate-100 cursor-not-allowed opacity-60'
+                            : active
+                              ? cs.id === 'Hot'
+                                ? 'bg-rose-600 text-white shadow-xs cursor-pointer'
+                                : cs.id === 'Warm'
+                                  ? 'bg-amber-500 text-white shadow-xs cursor-pointer'
+                                  : 'bg-slate-700 text-white shadow-xs cursor-pointer'
+                              : 'text-slate-600 hover:bg-white hover:text-slate-900 cursor-pointer'
+                        }`}
+                        title={
+                          isHotLockedToNoWarm
+                            ? 'A Hot lead cannot be converted back to Warm'
+                            : cs.description
+                        }
                       >
                         <span>{cs.iconText}</span>
                         <span>{cs.label}</span>
@@ -3498,6 +3597,11 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                     );
                   })}
                 </div>
+                {Boolean(editingLeadId) && String(editingOriginalClientStatus || '').toLowerCase() === 'hot' && (
+                  <p className="text-[10px] text-rose-600 font-medium mt-1">
+                    Hot leads cannot be reverted to Warm.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -3518,26 +3622,47 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
 
               <div>
                 <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                  Meeting Status <span className="text-rose-500">*</span>
+                  {canUseConferenceCall ? 'Meeting Status' : 'Meeting'}{' '}
+                  <span className="text-rose-500">*</span>
                 </label>
-                <select
-                  required
-                  value={form.meetingStatus}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setForm({ ...form, meetingStatus: nextVal });
-                    if (nextVal !== 'Meeting') {
-                      setMeetingProofFile(null);
-                      setMeetingProofError(null);
-                      if (meetingProofInputRef.current) meetingProofInputRef.current.value = '';
-                    }
-                  }}
-                  className="w-full h-10 bg-slate-50 border border-slate-300 rounded-xl px-3 text-xs text-slate-900 font-medium focus:bg-white focus:border-slate-800 focus:outline-none transition-colors"
-                >
-                  {LMS_MEETING_STATUSES.map((ms) => (
-                    <option key={ms} value={ms}>{ms}</option>
-                  ))}
-                </select>
+                {canUseConferenceCall ? (
+                  <select
+                    required
+                    value={form.meetingStatus}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setForm({ ...form, meetingStatus: nextVal });
+                      if (nextVal !== 'Meeting') {
+                        setMeetingProofFile(null);
+                        setMeetingProofError(null);
+                        if (meetingProofInputRef.current) meetingProofInputRef.current.value = '';
+                      }
+                    }}
+                    className="w-full h-10 bg-slate-50 border border-slate-300 rounded-xl px-3 text-xs text-slate-900 font-medium focus:bg-white focus:border-slate-800 focus:outline-none transition-colors"
+                  >
+                    {LMS_MEETING_STATUSES.map((ms) => (
+                      <option key={ms} value={ms}>{ms}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <select
+                    required
+                    value={form.meetingStatus === 'Meeting' ? 'Meeting' : 'No'}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setForm({ ...form, meetingStatus: nextVal });
+                      if (nextVal !== 'Meeting') {
+                        setMeetingProofFile(null);
+                        setMeetingProofError(null);
+                        if (meetingProofInputRef.current) meetingProofInputRef.current.value = '';
+                      }
+                    }}
+                    className="w-full h-10 bg-slate-50 border border-slate-300 rounded-xl px-3 text-xs text-slate-900 font-medium focus:bg-white focus:border-slate-800 focus:outline-none transition-colors"
+                  >
+                    <option value="No">No</option>
+                    <option value="Meeting">Yes</option>
+                  </select>
+                )}
               </div>
 
               {/* MEETING DATE */}
@@ -4710,7 +4835,9 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                         {/* Meeting Status (Read-only — updated via Edit button) */}
                         <td className="py-2.5 px-2 align-middle">
                           <div className="inline-flex items-center h-7 px-2 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-800 truncate max-w-full">
-                            {lead.meetingStatus || LMS_MEETING_STATUSES[0]}
+                            {String(lead.meetingStatus || '').toUpperCase() === 'NO'
+                              ? 'No Meeting'
+                              : lead.meetingStatus || (canUseConferenceCall ? LMS_MEETING_STATUSES[0] : 'No Meeting')}
                           </div>
                           <div className="text-[10px] text-slate-500 font-medium mt-0.5 flex items-center gap-1 whitespace-nowrap overflow-hidden text-ellipsis flex-wrap">
                             {lead.meetingDate && (
@@ -4768,6 +4895,7 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                               type="button"
                               onClick={() => {
                                 setEditingLeadId(lead.id);
+                                setEditingOriginalClientStatus(normalizeClientStatus(lead.clientStatus) || 'Warm');
                                 setForm({
                                   ...initialFormState,
                                   parentLeadId: '',
@@ -4781,7 +4909,11 @@ export default function LeadManagementWorkbench({ currentUser, onConvertToDeal, 
                                   closerStatus: lead.closerStatus || initialFormState.closerStatus,
                                   clientStatus: normalizeClientStatus(lead.clientStatus) || 'Warm',
                                   sourcingStatus: lead.sourcingStatus || initialFormState.sourcingStatus,
-                                  meetingStatus: lead.meetingStatus || initialFormState.meetingStatus,
+                                  meetingStatus: !canUseConferenceCall
+                                    ? String(lead.meetingStatus || '').toUpperCase() === 'MEETING'
+                                      ? 'Meeting'
+                                      : 'No'
+                                    : lead.meetingStatus || initialFormState.meetingStatus,
                                   meetingDate: lead.meetingDate ? new Date(lead.meetingDate).toISOString().split('T')[0] : '',
                                   expectedDateOfCloser: lead.expectedDateOfCloser
                                     ? new Date(lead.expectedDateOfCloser).toISOString().split('T')[0]

@@ -75,6 +75,7 @@ import {
   User,
   Trash2,
   LifeBuoy,
+  Clock,
 } from 'lucide-react';
 
 export default function App() {
@@ -459,6 +460,7 @@ export default function App() {
       return [
         { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
         { id: 'lms', label: 'Lead Management (LMS)', icon: UserPlus },
+        { id: 'overdue_pool', label: 'Overdue Pool', icon: Clock },
         { id: 'deals', label: 'Deals Monitor', icon: Briefcase, badge: stats?.counts?.totalDeals },
         { id: 'bdm', label: 'BDM Team', icon: TrendingUp },
         { id: 'accounts', label: 'Accounts Desk', icon: CreditCard, badge: stats?.counts?.pendingAccounts },

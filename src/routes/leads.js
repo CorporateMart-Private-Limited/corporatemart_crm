@@ -448,6 +448,56 @@ async function ensureLeadsTable() {
       // Index might already exist
     }
 
+    // Ensure overdue_leads_pool table exists for 1-day-overdue released leads
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "overdue_leads_pool" (
+        "id" TEXT PRIMARY KEY,
+        "originalLeadId" TEXT UNIQUE NOT NULL,
+        "companyName" TEXT,
+        "contactPerson" TEXT,
+        "mobileNo" TEXT,
+        "emailId" TEXT,
+        "city" TEXT,
+        "state" TEXT,
+        "businessType" TEXT,
+        "serviceName" TEXT,
+        "dealValue" DECIMAL(12, 2),
+        "clientStatus" TEXT,
+        "leadStatus" TEXT,
+        "meetingStatus" TEXT,
+        "meetingDate" TIMESTAMPTZ,
+        "meetingProofUrl" TEXT,
+        "documentReceived" TEXT,
+        "receivedDocUrl" TEXT,
+        "sourcingStatus" TEXT,
+        "closerStatus" TEXT,
+        "expectedClosureDate" TIMESTAMPTZ,
+        "nextFollowUpDate" TIMESTAMPTZ,
+        "lastFollowUpDate" TEXT,
+        "daysOverdueAtRemoval" INTEGER DEFAULT 1,
+        "sourceBdmId" TEXT,
+        "sourceBdmName" TEXT,
+        "sourceBdmName2" TEXT,
+        "sourceLeaderName" TEXT,
+        "isQualifiedProspect" BOOLEAN DEFAULT FALSE,
+        "originalCreatedAt" TIMESTAMPTZ,
+        "removedAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "status" TEXT NOT NULL DEFAULT 'AVAILABLE',
+        "resurfacedAt" TIMESTAMPTZ,
+        "resurfacedToLeadId" TEXT,
+        "rawPayload" JSONB
+      )
+    `);
+
+    try {
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "idx_overdue_pool_status" ON "overdue_leads_pool"("status")`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "idx_overdue_pool_source_bdm" ON "overdue_leads_pool"("sourceBdmName")`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "idx_overdue_pool_created" ON "overdue_leads_pool"("originalCreatedAt" DESC)`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "idx_overdue_pool_prospect" ON "overdue_leads_pool"("isQualifiedProspect")`);
+    } catch (e) {
+      // Indexes might already exist
+    }
+
     try {
       await prisma.$executeRawUnsafe(`
         DROP INDEX IF EXISTS "idx_leads_mobile_no_unique"
@@ -463,6 +513,17 @@ async function ensureLeadsTable() {
       `);
     } catch (e) {
       // Index might already exist
+    }
+
+    try {
+      await prisma.$executeRawUnsafe(`
+        ALTER TABLE "leads" ADD COLUMN IF NOT EXISTS "hotMarkedAt" TIMESTAMPTZ;
+      `);
+      await prisma.$executeRawUnsafe(`
+        ALTER TABLE "overdue_leads_pool" ADD COLUMN IF NOT EXISTS "removalReason" TEXT DEFAULT 'FOLLOW_UP_OVERDUE';
+      `);
+    } catch (e) {
+      // Columns might already exist
     }
 
     try {
@@ -733,6 +794,379 @@ async function processTodayFollowUpEmails({ force = false } = {}) {
   }
 }
 
+let lastOverduePoolSweepAt = 0;
+let overduePoolSweepInFlight = false;
+
+function isLeadQualifiedProspectServer(lead) {
+  if (!lead) return false;
+  const ms = String(lead.meetingStatus || '').toLowerCase().trim();
+  const hasMeetingWithProof = ms === 'meeting' && Boolean(lead.meetingProofUrl);
+  const hasDocWithProof =
+    String(lead.documentReceived || '').toUpperCase() === 'YES' && Boolean(lead.receivedDocUrl);
+  return hasMeetingWithProof || hasDocWithProof;
+}
+
+async function archiveOverdueLeadsToPool({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && (overduePoolSweepInFlight || now - lastOverduePoolSweepAt < 2 * 60 * 1000)) {
+    return { skipped: true, archived: 0 };
+  }
+  overduePoolSweepInFlight = true;
+  lastOverduePoolSweepAt = now;
+  try {
+    await ensureLeadsTable();
+    const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+    const openLeads = await prisma.$queryRawUnsafe(`
+      SELECT * FROM "leads"
+      WHERE COALESCE("leadStatus", 'OPEN') NOT IN ('CLOSED_WON', 'CLOSED_LOST')
+        AND LOWER(COALESCE("clientStatus", 'warm')) NOT IN ('lost', 'closed')
+    `);
+
+    if (!openLeads || openLeads.length === 0) {
+      return { checked: 0, archived: 0, date: todayStr };
+    }
+
+    let archivedCount = 0;
+    const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
+    const calcDaysSince = (dateVal) => {
+      if (!dateVal) return 0;
+      const ds = toIstDateStr(dateVal);
+      if (!ds) return 0;
+      const dtMs = new Date(`${ds}T00:00:00Z`).getTime();
+      return Math.floor((todayMs - dtMs) / (1000 * 60 * 60 * 24));
+    };
+
+    for (const lead of openLeads) {
+      const overdue = getLeadOverdueStatus(lead, todayStr);
+      const csLower = String(lead.clientStatus || 'warm').trim().toLowerCase();
+      let removalReason = null;
+      let daysMetric = overdue.daysOverdue || 0;
+
+      if (overdue.isOverdue && overdue.daysOverdue >= 1) {
+        removalReason = 'FOLLOW_UP_OVERDUE';
+        daysMetric = overdue.daysOverdue;
+      } else if (csLower === 'hot') {
+        const hotDays = calcDaysSince(lead.hotMarkedAt || lead.createdAt);
+        if (hotDays >= 5) {
+          removalReason = 'HOT_EXPIRED_5D';
+          daysMetric = hotDays;
+        }
+      } else if (csLower === 'warm' || !csLower) {
+        const warmDays = calcDaysSince(lead.createdAt);
+        if (warmDays >= 11) {
+          removalReason = 'WARM_EXPIRED_11D';
+          daysMetric = warmDays;
+        }
+      }
+
+      if (!removalReason) continue;
+
+      const isProspect = isLeadQualifiedProspectServer(lead);
+      const poolId = require('crypto').randomUUID();
+      const rawJson = JSON.stringify(lead);
+
+      const inserted = await prisma.$executeRawUnsafe(
+        `INSERT INTO "overdue_leads_pool" (
+          "id", "originalLeadId", "companyName", "contactPerson", "mobileNo", "emailId",
+          "city", "state", "businessType", "serviceName", "dealValue",
+          "clientStatus", "leadStatus", "meetingStatus", "meetingDate", "meetingProofUrl",
+          "documentReceived", "receivedDocUrl", "sourcingStatus", "closerStatus",
+          "expectedClosureDate", "nextFollowUpDate", "lastFollowUpDate", "daysOverdueAtRemoval",
+          "sourceBdmId", "sourceBdmName", "sourceBdmName2", "sourceLeaderName",
+          "isQualifiedProspect", "originalCreatedAt", "status", "removalReason", "rawPayload"
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6,
+          $7, $8, $9, $10, $11,
+          $12, $13, $14, $15, $16,
+          $17, $18, $19, $20,
+          $21, $22, $23, $24,
+          $25, $26, $27, $28,
+          $29, $30, 'AVAILABLE', $31, $32::jsonb
+        )
+        ON CONFLICT ("originalLeadId") DO NOTHING`,
+        poolId,
+        lead.id,
+        lead.companyName || null,
+        lead.contactPerson || null,
+        lead.mobileNo || null,
+        lead.emailId || null,
+        lead.city || null,
+        lead.state || null,
+        lead.businessType || null,
+        lead.serviceName || null,
+        lead.dealValue !== null && lead.dealValue !== undefined ? Number(lead.dealValue) : null,
+        lead.clientStatus || null,
+        lead.leadStatus || null,
+        lead.meetingStatus || null,
+        lead.meetingDate ? new Date(lead.meetingDate) : null,
+        lead.meetingProofUrl || null,
+        lead.documentReceived || null,
+        lead.receivedDocUrl || null,
+        lead.sourcingStatus || null,
+        lead.closerStatus || null,
+        lead.expectedClosureDate ? new Date(lead.expectedClosureDate) : null,
+        lead.nextFollowUpDate ? new Date(lead.nextFollowUpDate) : null,
+        overdue.targetDateStr || null,
+        daysMetric || 1,
+        lead.createdById || null,
+        lead.bdmName1 || null,
+        lead.bdmName2 || null,
+        lead.leaderName || null,
+        isProspect,
+        lead.createdAt ? new Date(lead.createdAt) : new Date(),
+        removalReason,
+        rawJson
+      );
+
+      if (inserted > 0) {
+        await prisma.$executeRawUnsafe(`DELETE FROM "leads" WHERE "id" = $1`, lead.id);
+        archivedCount++;
+      } else {
+        // Already archived in pool previously — ensure removed from active leads table
+        await prisma.$executeRawUnsafe(`DELETE FROM "leads" WHERE "id" = $1`, lead.id);
+      }
+    }
+
+    return { checked: openLeads.length, archived: archivedCount, date: todayStr };
+  } catch (err) {
+    console.error('[LMS] Overdue leads pool sweep error:', err.message);
+    return { error: err.message, archived: 0 };
+  } finally {
+    overduePoolSweepInFlight = false;
+  }
+}
+
+router.get('/overdue-pool', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
+  try {
+    await ensureLeadsTable();
+    if (req.query.refresh === '1' || req.query.refresh === 'true') {
+      await archiveOverdueLeadsToPool({ force: true });
+    } else {
+      await archiveOverdueLeadsToPool({ force: false });
+    }
+
+    const statusFilter = String(req.query.status || 'ALL').toUpperCase();
+    const bdmFilter = String(req.query.bdm || '').trim().toLowerCase();
+    const search = String(req.query.search || '').trim().toLowerCase();
+
+    const rows = await prisma.$queryRawUnsafe(`
+      SELECT
+        "id", "originalLeadId", "companyName", "contactPerson", "mobileNo", "emailId",
+        "city", "state", "businessType", "serviceName", "dealValue",
+        "clientStatus", "leadStatus", "meetingStatus", "meetingDate", "meetingProofUrl",
+        "documentReceived", "receivedDocUrl", "sourcingStatus", "closerStatus",
+        "expectedClosureDate", "nextFollowUpDate", "lastFollowUpDate", "daysOverdueAtRemoval",
+        "sourceBdmId", "sourceBdmName", "sourceBdmName2", "sourceLeaderName",
+        "isQualifiedProspect", "originalCreatedAt", "removedAt", "status", "removalReason",
+        "resurfacedAt", "resurfacedToLeadId"
+      FROM "overdue_leads_pool"
+      ORDER BY "removedAt" DESC
+    `);
+
+    const allRows = rows || [];
+    const counts = {
+      total: allRows.length,
+      available: allRows.filter((r) => r.status === 'AVAILABLE').length,
+      resurfaced: allRows.filter((r) => r.status === 'RESURFACED').length,
+      qualifiedProspects: allRows.filter((r) => r.isQualifiedProspect).length,
+    };
+
+    const filtered = allRows.filter((r) => {
+      if (statusFilter !== 'ALL' && String(r.status || '').toUpperCase() !== statusFilter) return false;
+      if (bdmFilter && bdmFilter !== 'all') {
+        const b1 = String(r.sourceBdmName || '').toLowerCase();
+        const b2 = String(r.sourceBdmName2 || '').toLowerCase();
+        if (!b1.includes(bdmFilter) && !b2.includes(bdmFilter)) return false;
+      }
+      if (search) {
+        const hay = [
+          r.companyName,
+          r.contactPerson,
+          r.mobileNo,
+          r.emailId,
+          r.sourceBdmName,
+          r.sourceLeaderName,
+          r.serviceName,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    return res.json({ leads: filtered, counts });
+  } catch (err) {
+    console.error('[LMS] GET /overdue-pool error:', err);
+    return res.status(500).json({ error: err.message || 'Failed to load overdue leads pool.' });
+  }
+});
+
+router.post('/overdue-pool/sync', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
+  try {
+    const result = await archiveOverdueLeadsToPool({ force: true });
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    console.error('[LMS] POST /overdue-pool/sync error:', err);
+    return res.status(500).json({ error: err.message || 'Failed to sync overdue leads pool.' });
+  }
+});
+
+router.post('/overdue-pool/:id/resurface', authenticateToken, requireRoles('ADMIN'), async (req, res) => {
+  try {
+    await ensureLeadsTable();
+    const poolId = req.params.id;
+    const { assignToBdmName, assignToBdmId, nextFollowUpDate } = req.body || {};
+
+    const poolRows = await prisma.$queryRawUnsafe(
+      `SELECT * FROM "overdue_leads_pool" WHERE "id" = $1 LIMIT 1`,
+      poolId
+    );
+    if (!poolRows || poolRows.length === 0) {
+      return res.status(404).json({ error: 'Overdue pool lead not found.' });
+    }
+    const row = poolRows[0];
+    if (row.status === 'RESURFACED') {
+      return res.status(400).json({ error: 'This lead has already been resurfaced.' });
+    }
+
+    const raw = row.rawPayload && typeof row.rawPayload === 'object' ? row.rawPayload : {};
+    const companyName = String(row.companyName || raw.companyName || '').trim();
+    const mobileNo = String(row.mobileNo || raw.mobileNo || '').trim();
+    const normCompanyName = companyName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const phoneDigits = mobileNo.replace(/\D/g, '');
+    const coreDigits = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : phoneDigits;
+
+    if (normCompanyName) {
+      const existingCompany = await prisma.$queryRawUnsafe(
+        `SELECT "id", "companyName", "bdmName1" FROM "leads" WHERE REGEXP_REPLACE(LOWER("companyName"), '[^a-z0-9]', '', 'g') = $1 LIMIT 1`,
+        normCompanyName
+      );
+      if (existingCompany && existingCompany.length > 0) {
+        return res.status(400).json({
+          error: `Company "${existingCompany[0].companyName}" is already active in LMS under ${existingCompany[0].bdmName1 || 'another BDM'}.`,
+        });
+      }
+    }
+    if (coreDigits) {
+      const existingPhone = await prisma.$queryRawUnsafe(
+        `SELECT "id", "companyName", "bdmName1" FROM "leads"
+         WHERE "mobileNo" = $1
+            OR REGEXP_REPLACE("mobileNo", '\\D', '', 'g') = $2
+            OR (LENGTH($3) >= 10 AND RIGHT(REGEXP_REPLACE("mobileNo", '\\D', '', 'g'), 10) = $3)
+         LIMIT 1`,
+        mobileNo,
+        phoneDigits,
+        coreDigits
+      );
+      if (existingPhone && existingPhone.length > 0) {
+        return res.status(400).json({
+          error: `Mobile number ${mobileNo} is already active in LMS under ${existingPhone[0].bdmName1 || 'another BDM'}.`,
+        });
+      }
+    }
+
+    let finalBdmName = String(assignToBdmName || row.sourceBdmName || '').trim();
+    let finalBdmId = assignToBdmId || row.sourceBdmId || null;
+    let finalLeaderName = row.sourceLeaderName || raw.leaderName || null;
+
+    if (assignToBdmId) {
+      const targetUser = await prisma.user.findUnique({
+        where: { id: assignToBdmId },
+        select: { id: true, fullName: true, leaderName: true },
+      });
+      if (targetUser) {
+        finalBdmName = targetUser.fullName;
+        finalBdmId = targetUser.id;
+        finalLeaderName = targetUser.leaderName || finalLeaderName;
+      }
+    } else if (assignToBdmName) {
+      const targetUser = await prisma.user.findFirst({
+        where: { fullName: { equals: assignToBdmName, mode: 'insensitive' }, role: 'BDM' },
+        select: { id: true, fullName: true, leaderName: true },
+      });
+      if (targetUser) {
+        finalBdmName = targetUser.fullName;
+        finalBdmId = targetUser.id;
+        finalLeaderName = targetUser.leaderName || finalLeaderName;
+      }
+    }
+
+    const newLeadId = require('crypto').randomUUID();
+    const tomorrowDate = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const followUpDateObj = nextFollowUpDate ? new Date(nextFollowUpDate) : tomorrowDate;
+
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO "leads" (
+        "id", "companyName", "contactPerson", "mobileNo", "emailId",
+        "city", "state", "businessType", "serviceName", "dealValue",
+        "clientStatus", "leadStatus", "meetingStatus", "meetingDate", "meetingProofUrl",
+        "documentReceived", "receivedDocUrl", "sourcingStatus", "closerStatus",
+        "expectedClosureDate", "nextFollowUpDate",
+        "bdmName1", "bdmName2", "leaderName", "createdById",
+        "followUps", "hotMarkedAt", "createdAt", "updatedAt"
+      ) VALUES (
+        $1, $2, $3, $4, $5,
+        $6, $7, $8, $9, $10,
+        $11, 'OPEN', $12, $13, $14,
+        $15, $16, $17, $18,
+        $19, $20,
+        $21, NULL, $22, $23,
+        $24::jsonb, $25, NOW(), NOW()
+      )`,
+      newLeadId,
+      companyName || 'Unnamed Company',
+      row.contactPerson || raw.contactPerson || null,
+      mobileNo || null,
+      row.emailId || raw.emailId || null,
+      row.city || raw.city || null,
+      row.state || raw.state || null,
+      row.businessType || raw.businessType || null,
+      row.serviceName || raw.serviceName || null,
+      row.dealValue !== null && row.dealValue !== undefined ? Number(row.dealValue) : null,
+      row.clientStatus || raw.clientStatus || 'Warm',
+      row.meetingStatus || raw.meetingStatus || null,
+      row.meetingDate ? new Date(row.meetingDate) : null,
+      row.meetingProofUrl || raw.meetingProofUrl || null,
+      row.documentReceived || raw.documentReceived || null,
+      row.receivedDocUrl || raw.receivedDocUrl || null,
+      row.sourcingStatus || raw.sourcingStatus || null,
+      row.closerStatus || raw.closerStatus || null,
+      row.expectedClosureDate ? new Date(row.expectedClosureDate) : null,
+      followUpDateObj,
+      finalBdmName || null,
+      finalLeaderName || null,
+      finalBdmId || req.user.id,
+      JSON.stringify([
+        {
+          id: require('crypto').randomUUID(),
+          date: followUpDateObj.toISOString(),
+          note: `Resurfaced from Overdue Pool by Admin (originally from ${row.sourceBdmName || 'Unknown BDM'}, overdue since ${row.lastFollowUpDate || 'N/A'}).`,
+          status: 'Open',
+          addedAt: new Date().toISOString(),
+          addedBy: req.user.fullName || 'Admin',
+        },
+      ]),
+      String(row.clientStatus || raw.clientStatus || '').trim().toLowerCase() === 'hot' ? new Date() : null
+    );
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE "overdue_leads_pool"
+       SET "status" = 'RESURFACED', "resurfacedAt" = NOW(), "resurfacedToLeadId" = $1
+       WHERE "id" = $2`,
+      newLeadId,
+      poolId
+    );
+
+    return res.json({ ok: true, newLeadId, assignedTo: finalBdmName });
+  } catch (err) {
+    console.error('[LMS] POST /overdue-pool/:id/resurface error:', err);
+    return res.status(500).json({ error: err.message || 'Failed to resurface lead.' });
+  }
+});
+
 router.all('/cron/follow-up-emails', async (req, res) => {
   try {
     const cronSecret = process.env.CRON_SECRET;
@@ -755,6 +1189,7 @@ router.all('/cron/follow-up-emails', async (req, res) => {
 router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res) => {
   try {
     await ensureLeadsTable();
+    await archiveOverdueLeadsToPool();
     processTodayFollowUpEmails().catch(() => {});
 
     const {
@@ -935,8 +1370,9 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
     // 1. Fetch lightweight summary rows for 100% accurate full-dataset analytics across ALL months & BDM Cockpit tracker
     const summarySql = `
       SELECT 
-        "id", "companyName", "bdmName1", "bdmName2", "leaderName", "createdById",
-        "closerStatus", "sourcingStatus", "meetingStatus", "meetingDate", 
+        "id", "companyName", "directorName", "mobileNo", "bdmName1", "bdmName2", "leaderName", "createdById",
+        "closerStatus", "sourcingStatus", "meetingStatus", "meetingDate",
+        "meetingProofUrl", "meetingProofName", "documentReceived", "receivedDocUrl", "receivedDocName",
         "clientStatus", "leadStatus", "dealValue", "expectedDateOfCloser",
         "followUps", "nextFollowUpDate", "createdAt"
       FROM "leads" ${scopeWhereClause}
@@ -1631,6 +2067,55 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
       }
     });
 
+    // Fetch archived qualified prospects from overdue_leads_pool so BDM/Admin prospect counts remain unchanged
+    const archivedProspectsByBdm = {};
+    if (isAdmin) {
+      try {
+        const poolProspectRows = await prisma.$queryRawUnsafe(`
+          SELECT
+            "id", "originalLeadId", "companyName", "contactPerson", "mobileNo",
+            "meetingStatus", "meetingProofUrl", "documentReceived", "receivedDocUrl",
+            "sourceBdmName", "sourceBdmName2", "sourceLeaderName", "clientStatus",
+            "dealValue", "originalCreatedAt"
+          FROM "overdue_leads_pool"
+          WHERE "isQualifiedProspect" = TRUE
+        `);
+        (poolProspectRows || []).forEach((pr) => {
+          const synth = {
+            id: `pool_${pr.id}`,
+            companyName: pr.companyName,
+            contactPerson: pr.contactPerson,
+            mobileNo: pr.mobileNo,
+            meetingStatus: pr.meetingStatus,
+            meetingProofUrl: pr.meetingProofUrl,
+            documentReceived: pr.documentReceived,
+            receivedDocUrl: pr.receivedDocUrl,
+            bdmName1: pr.sourceBdmName,
+            bdmName2: pr.sourceBdmName2,
+            leaderName: pr.sourceLeaderName,
+            clientStatus: pr.clientStatus,
+            leadStatus: 'OVERDUE_RELEASED',
+            dealValue: pr.dealValue,
+            createdAt: pr.originalCreatedAt,
+            fromOverduePool: true,
+          };
+          const assignName = (raw) => {
+            const c = getCanonicalBdmName(raw);
+            if (!c || c.toLowerCase() === 'management') return;
+            const k = c.toLowerCase();
+            if (!archivedProspectsByBdm[k]) archivedProspectsByBdm[k] = [];
+            archivedProspectsByBdm[k].push(synth);
+          };
+          assignName(pr.sourceBdmName);
+          if (pr.sourceBdmName2 && pr.sourceBdmName2 !== pr.sourceBdmName) {
+            assignName(pr.sourceBdmName2);
+          }
+        });
+      } catch (e) {
+        console.error('[LMS] Failed to load archived prospects:', e.message);
+      }
+    }
+
     // 3. Transform into rich card objects
     const todayStr = new Date().toISOString().split('T')[0];
     const allBdmPerformance = Object.values(allBdmMap).map((entry) => {
@@ -1829,6 +2314,7 @@ router.get('/', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req, res
         selfNotSharingOverdue,
         selfNotSharingFunnel,
         leads: modalLeads,
+        archivedProspects: archivedProspectsByBdm[entry.name.toLowerCase()] || [],
       };
     });
 
@@ -2119,8 +2605,8 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
         "remarks", "quotationFileUrl", "quotationFileName", "quotationFileSize",
         "meetingProofUrl", "meetingProofName", "meetingProofSize",
         "documentReceived", "receivedDocUrl", "receivedDocName", "receivedDocSize",
-        "createdById", "nextFollowUpDate", "parentLeadId", "createdAt", "updatedAt"
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, NOW(), NOW())`,
+        "createdById", "nextFollowUpDate", "parentLeadId", "hotMarkedAt", "createdAt", "updatedAt"
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, NOW(), NOW())`,
       id,
       companyName.trim().toUpperCase(),
       directorName ? directorName.trim().toUpperCase() : null,
@@ -2150,7 +2636,8 @@ router.post('/', authenticateToken, requireRoles('BDM', 'ADMIN'), upload.single(
       bodyReceivedDocSize ? parseInt(bodyReceivedDocSize, 10) || null : null,
       req.user.id,
       initialFollowUpDate,
-      cleanParentLeadId
+      cleanParentLeadId,
+      String(finalClientStatus || '').trim().toLowerCase() === 'hot' ? new Date() : null
     );
 
     const [created] = await prisma.$queryRawUnsafe(`SELECT * FROM "leads" WHERE "id" = $1`, id);
@@ -2421,13 +2908,25 @@ router.patch('/:id', authenticateToken, requireRoles('BDM', 'ADMIN'), async (req
       params.push(closerStatus ? closerStatus.trim().toUpperCase() : closerStatus);
     }
     if (clientStatus !== undefined) {
+      const prevNorm = String(existing.clientStatus || 'Warm').trim().toLowerCase();
       const raw = (clientStatus || 'Warm').trim().toLowerCase();
       let norm = 'Warm';
       if (raw === 'hot') norm = 'Hot';
       else if (raw === 'lost') norm = 'Lost';
       else if (raw === 'warm') norm = 'Warm';
+
+      if (prevNorm === 'hot' && norm === 'Warm') {
+        return res.status(400).json({
+          error: 'A Hot lead cannot be converted back to Warm.',
+        });
+      }
+
       updates.push(`"clientStatus" = $${pIdx++}`);
       params.push(norm);
+
+      if (prevNorm !== 'hot' && norm === 'Hot') {
+        updates.push(`"hotMarkedAt" = NOW()`);
+      }
     }
     if (sourcingStatus !== undefined) {
       updates.push(`"sourcingStatus" = $${pIdx++}`);
